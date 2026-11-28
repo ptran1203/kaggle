@@ -1,0 +1,27 @@
+# Generalist Gaming Agent (Kaggle)
+
+Competition: https://www.kaggle.com/competitions/generalist-gaming-agent (Research, $50k, deadline 2027-03-01)
+
+## Objective
+Build ONE offline agent that plays 32 browser games (10 genres) using only screen frames + mouse/keyboard input.
+- Each game scored 0–1 (1 = matches human baseline); 10 min game time per game, real-time (game doesn't wait for the agent).
+- 4 games public for practice, 28 hidden at evaluation.
+- Everything before the server listens (installs, model server, `Agent.__init__`) must fit in 15 min.
+- Details above are from public search snippets; re-check the competition Overview/Rules/Data pages before relying on them.
+
+## Environment
+- Windows 10, PowerShell (give PowerShell commands, e.g. `Get-Content -Wait`). Working dir: `d:\kaggle\gaming_agent`.
+- 1 GPU: RTX 3060 12GB.
+- `kaggle` CLI is set up (e.g. `kaggle competitions files|download|submit|submissions generalist-gaming-agent`).
+
+## Workflow
+- Code and run locally on this machine by default.
+- Use Kaggle notebooks only when the user says so.
+- Push code to git: https://github.com/ptran1203/kaggle
+- Give a tracking command whenever launching a background job.
+
+## Data (`data/`, 738 MB, extracted from the competition zip; don't commit — gitignore it)
+- `games.json` / `dataset_provenance.json`: metadata for the 4 public games (asteroid_capitalist [Action], blarglike [Adventure], cavebots [Strategy], off_line [Racing]); 1600x1000 viewport, 10 min each, per-game scoring metric + human reference.
+- `assets/<Genre>/<game>/web_build/dist/`: playable web builds of the 4 games.
+- `submission/agent.py`: the file to submit; implement `Agent.step(obs, tools) -> Action` (docstring there documents the full contract: 20 fps, 200 ms action grid, JPEG frames, tools like click/press_key/hold_keys/sequence/skip). `Agent()` is built once and plays every game (reset state when `obs.elapsed_s` restarts).
+- `gga/`: harness (browser, runner, scoring, protocol); `kaggle_evaluation/`: inference server/gateway; `kit/`: Linux Chromium build (not usable on Windows as-is).
