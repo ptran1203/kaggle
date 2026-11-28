@@ -1,0 +1,187 @@
+"""Minimal Windows-friendly runner (the official gga.runner needs Linux).
+
+    python play.py --game off_line --agent agent.py --minutes 1
+
+Plays one game in headless Chromium at 1600x1000: every 200 ms it screenshots the page,
+hands an Observation to Agent.step (in a worker thread; the game never waits), and plays the
+returned Action with the real keyboard/mouse. Writes runs/<stamp>_<game>/ with frames, steps.js
+and viewer.html (open it in a browser to watch the replay). Not scored, not lockstep: close to,
+but not identical with, the real evaluation timing.
+"""
+import argparse, functools, http.server, importlib.util, io, json, shutil, sys, threading, time, traceback
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+DATA = HERE / "data"
+sys.path.insert(0, str(DATA))
+from gga.protocol import Action, Observation, tools as make_tools, validate, normalize_key  # noqa: E402
+from PIL import Image  # noqa: E402
+from playwright.sync_api import sync_playwright  # noqa: E402
+
+W, H, FPS, TICK = 1600, 1000, 20, 0.2
+
+
+def load_agent(path):
+    spec = importlib.util.spec_from_file_location("user_agent", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.Agent()
+
+
+def serve(root):
+    class Quiet(http.server.SimpleHTTPRequestHandler):
+        def log_message(self, *a, **k): pass
+    handler = functools.partial(Quiet, directory=str(root))
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+
+def to_program(action, held_keys):
+    """Action -> list of (keys, buttons, xy|None, duration_s). Single tools keep held_keys."""
+    p, base = action.params, list(held_keys)
+    t = action.tool
+    if t == "sequence":
+        return [(list(s.get("keys") or []), list(s.get("buttons") or []),
+                 (s["x"], s["y"]) if s.get("x") is not None else None,
+                 (s.get("duration_ms") / 1000 if s.get("duration_ms") is not None
+                  else s.get("duration_frames", 0) / FPS)) for s in p["steps"]]
+    xy = (p["x"], p["y"]) if "x" in p and t != "drag" else None
+    if t == "click":
+        return [(base, [], xy, 0.03), (base, [p.get("button") or "left"], xy, 0.08), (base, [], xy, 0)]
+    if t == "move":
+        return [(base, [], xy, 0)]
+    if t == "drag":
+        a, b = (p["x"], p["y"]), (p["x2"], p["y2"])
+        n = 6
+        mid = [(a[0] + (b[0] - a[0]) * i / n, a[1] + (b[1] - a[1]) * i / n) for i in range(1, n + 1)]
+        btn = [p.get("button") or "left"]
+        return ([(base, [], a, 0.03), (base, btn, a, p.get("hold_ms", 100) / 1000)]
+                + [(base, btn, m, 0.05) for m in mid] + [(base, [], b, 0)])
+    if t == "press_key":
+        return [(base + [p["key"]], [], None, p.get("hold_ms", 100) / 1000), (base, [], None, 0)]
+    if t == "hold_keys":
+        return [(base + p["keys"], [], None, p["duration_ms"] / 1000), (base, [], None, 0)]
+    if t == "key_down":
+        return [(base + [p["key"]], [], None, 0)]
+    if t == "key_up":
+        return [([k for k in base if k != p["key"]], [], None, 0)]
+    if t == "wait":
+        return [([] if p.get("release_inputs") else base, [], None, p["duration_ms"] / 1000), (base, [], None, 0)]
+    return None  # skip, scroll handled elsewhere
+
+
+class Player:
+    def __init__(self, page):
+        self.page, self.keys, self.buttons, self.xy = page, set(), set(), None
+        self.events = []            # [(due_wall, keys, buttons, xy)]
+
+    def set_state(self, keys, buttons, xy):
+        kb, ms = self.page.keyboard, self.page.mouse
+        keys = {normalize_key(k) for k in keys}
+        for k in self.keys - keys: kb.up(k)
+        for k in keys - self.keys: kb.down(k)
+        self.keys = keys
+        if xy is not None:
+            ms.move(xy[0], xy[1]); self.xy = xy
+        for b in self.buttons - set(buttons): ms.up(button=b)
+        for b in set(buttons) - self.buttons: ms.down(button=b)
+        self.buttons = set(buttons)
+
+    def start(self, program, now):
+        self.events, t = [], now
+        for keys, buttons, xy, dur in program:
+            self.events.append((t, keys, buttons, xy)); t += dur
+
+    def pump(self, now):
+        while self.events and self.events[0][0] <= now:
+            _, k, b, xy = self.events.pop(0)
+            self.set_state(k, b, xy)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--game", required=True)
+    ap.add_argument("--agent", default="agent.py")
+    ap.add_argument("--minutes", type=float, default=1.0)
+    ap.add_argument("--out", default=None)
+    ap.add_argument("--headed", action="store_true", help="show the browser window")
+    a = ap.parse_args()
+
+    games = json.loads((DATA / "games.json").read_text())["games"]
+    g = games[a.game]
+    run = Path(a.out) if a.out else HERE / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}_{a.game}"
+    (run / "frames").mkdir(parents=True, exist_ok=True)
+    agent = load_agent(a.agent)
+    tool_specs = make_tools(W, H)
+    srv = serve(DATA / "assets")
+    url = f"http://127.0.0.1:{srv.server_address[1]}/{g['entry']}"
+    steps, last_action, pool, fut = [], {}, ThreadPoolExecutor(1), None
+    pending_obs_i = None
+
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(headless=not a.headed, args=["--autoplay-policy=no-user-gesture-required"])
+        page = br.new_context(viewport={"width": W, "height": H}).new_page()
+        page.goto(url)
+        page.wait_for_timeout(1500)
+        pl = Player(page)
+        t0 = time.time(); n = 0
+        total = a.minutes * 60
+        while True:
+            now = time.time() - t0
+            if now >= total:
+                break
+            pl.pump(now)
+            if n * TICK > now:                       # between ticks: keep pumping the program
+                time.sleep(0.01); continue
+            jpg = page.screenshot(type="jpeg", quality=70)
+            elapsed = now
+            (run / "frames" / f"{n:05d}.jpg").write_bytes(
+                (lambda im: (lambda b: (im.save(b, "JPEG", quality=55), b.getvalue())[1])(io.BytesIO()))(
+                    Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
+            rec = {"n": n, "t": round(elapsed, 2), "tool": None}
+            if fut is not None and fut.done():
+                try:
+                    act = fut.result()
+                    params = validate(act.tool, act.params, W, H)
+                    steps[pending_obs_i].update(tool=act.tool, params=params, meta=act.meta or {})
+                    prog = to_program(Action(act.tool, params), pl.keys) if act.tool != "scroll" else None
+                    if act.tool == "scroll":
+                        page.mouse.move(params["x"], params["y"]); page.mouse.wheel(params.get("dx", 0), params["dy"])
+                    elif prog is not None:
+                        pl.start(prog, now)
+                    last_action = {"tool": act.tool, "ok": True, "error": None}
+                except Exception as e:
+                    last_action = {"tool": None, "ok": False, "error": str(e)[:200]}
+                    steps[pending_obs_i]["error"] = str(e)[:200]
+                    traceback.print_exc()
+                fut = None
+            if fut is None:
+                info = {"description": g["description"], "controls": g["controls"],
+                        "remaining_s": total - elapsed, "width": W, "height": H, "fps": FPS,
+                        "grid_frames": 4, "watchdog_frames": 200, "max_keys": 8, "max_steps": 200,
+                        "game_id": a.game, "title": g["title"], "genre": g["genre"]}
+                obs = Observation(image=jpg, elapsed_s=elapsed, info=info, frames=[(elapsed, jpg)],
+                                  held={"keys": sorted(pl.keys), "buttons": sorted(pl.buttons),
+                                        "pointer": list(pl.xy) if pl.xy else None},
+                                  last_action=last_action, frame=int(elapsed * FPS))
+                fut = pool.submit(agent.step, obs, tool_specs)
+                pending_obs_i = len(steps)
+                rec["handout"] = True
+            steps.append(rec)
+            n += 1
+        pl.set_state([], [], None)
+        br.close()
+    srv.shutdown()
+    pool.shutdown(wait=False, cancel_futures=True)
+
+    decided = [s for s in steps if s.get("tool")]
+    (run / "steps.js").write_text("const GAME=" + json.dumps({"id": a.game, "title": g["title"], "tick": TICK})
+                                  + ";\nconst STEPS=" + json.dumps(steps) + ";\n")
+    shutil.copy(HERE / "viewer.html", run / "viewer.html")
+    print(f"{len(steps)} frames, {len(decided)} decisions -> {run / 'viewer.html'}")
+
+
+if __name__ == "__main__":
+    main()

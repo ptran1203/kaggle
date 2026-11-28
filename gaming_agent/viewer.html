@@ -1,0 +1,35 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Agent replay</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#111;color:#ddd;font:14px system-ui,sans-serif}
+#wrap{max-width:1000px;margin:0 auto;padding:12px}
+img{width:100%;background:#000;display:block;border-radius:6px}
+#bar{display:flex;gap:10px;align-items:center;margin:10px 0}
+#seek{flex:1}button,select{background:#333;color:#eee;border:1px solid #555;border-radius:4px;padding:4px 10px}
+#act{background:#1b1b1b;border-radius:6px;padding:8px 12px;font-family:ui-monospace,Consolas,monospace;min-height:3.2em;white-space:pre-wrap;word-break:break-all}
+#log{height:180px;overflow:auto;background:#1b1b1b;border-radius:6px;padding:6px 12px;margin-top:10px;font:12px ui-monospace,Consolas,monospace}
+#log div{cursor:pointer;opacity:.75}#log div:hover{opacity:1}
+</style></head><body><div id="wrap">
+<h3 id="title"></h3>
+<img id="img">
+<div id="bar"><button id="play">Pause</button><input id="seek" type="range" min="0" value="0">
+<span id="time"></span><select id="spd"><option>0.5</option><option selected>1</option><option>2</option><option>4</option></select></div>
+<div id="act"></div><div id="log"></div></div>
+<script src="steps.js"></script>
+<script>
+const $=id=>document.getElementById(id);let i=0,playing=true,last=0;
+$("title").textContent=GAME.title+" — agent replay";$("seek").max=STEPS.length-1;
+const decisions=STEPS.filter(s=>s.tool||s.error);
+$("log").innerHTML=decisions.map(s=>`<div data-n="${s.n}">${s.t.toFixed(1)}s ${s.tool||"ERR"} ${s.tool?JSON.stringify(s.params):s.error}</div>`).join("");
+$("log").onclick=e=>{if(e.target.dataset.n){i=+e.target.dataset.n;show()}};
+function describe(n){ // latest decision at or before frame n
+  for(let k=n;k>=0;k--){const s=STEPS[k];if(s.tool||s.error)return s}return null}
+function show(){const s=STEPS[i];$("img").src=`frames/${String(s.n).padStart(5,"0")}.jpg`;$("seek").value=i;
+ $("time").textContent=`${s.t.toFixed(1)}s / ${STEPS[STEPS.length-1].t.toFixed(0)}s`;
+ const d=describe(i);$("act").textContent=d?(d.error?"error: "+d.error:`#${d.n} ${d.tool} ${JSON.stringify(d.params)}`+(d.meta&&Object.keys(d.meta).length?"\n"+JSON.stringify(d.meta):"")):"(no action yet)"}
+$("seek").oninput=e=>{i=+e.target.value;show()};
+$("play").onclick=()=>{playing=!playing;$("play").textContent=playing?"Pause":"Play"};
+function loop(ts){if(playing&&ts-last>=(((STEPS[i+1]||STEPS[i]).t-STEPS[i].t)*1000)/ +$("spd").value){last=ts;if(i<STEPS.length-1){i++;show()}else{playing=false;$("play").textContent="Play"}}requestAnimationFrame(loop)}
+show();requestAnimationFrame(loop);
+</script></body></html>

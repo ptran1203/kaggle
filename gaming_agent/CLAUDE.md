@@ -25,3 +25,9 @@ Build ONE offline agent that plays 32 browser games (10 genres) using only scree
 - `assets/<Genre>/<game>/web_build/dist/`: playable web builds of the 4 games.
 - `submission/agent.py`: the file to submit; implement `Agent.step(obs, tools) -> Action` (docstring there documents the full contract: 20 fps, 200 ms action grid, JPEG frames, tools like click/press_key/hold_keys/sequence/skip). `Agent()` is built once and plays every game (reset state when `obs.elapsed_s` restarts).
 - `gga/`: harness (browser, runner, scoring, protocol); `kaggle_evaluation/`: inference server/gateway; `kit/`: Linux Chromium build (not usable on Windows as-is).
+
+## Local running (Windows)
+- Official `gga.runner` is Linux-only (setsid/killpg/xvfb); WSL here fails to start. Use our runner instead:
+  `python play.py --game off_line --agent agent.py --minutes 1` (games: asteroid_capitalist, blarglike, cavebots, off_line)
+- It plays in headless Chromium (Playwright), calls `Agent.step` with real `gga.protocol` types, and writes `runs/<stamp>_<game>/viewer.html` (frames + action overlay replay; open in browser). Unscored; ~2-3 frames/s because screenshots are slow, so timing differs from the real harness.
+- `agent.py` = our agent (currently a random baseline); `viewer.html` = replay template; runs/ and data/ are gitignored.
