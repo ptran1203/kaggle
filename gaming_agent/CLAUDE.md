@@ -10,14 +10,14 @@ Build ONE offline agent that plays 32 browser games (10 genres) using only scree
 - Details above are from public search snippets; re-check the competition Overview/Rules/Data pages before relying on them.
 
 ## Environment
-- Windows 10, PowerShell (give PowerShell commands, e.g. `Get-Content -Wait`). Working dir: `d:\kaggle\gaming_agent`.
+- Windows 10, PowerShell (give PowerShell commands, e.g. `Get-Content -Wait`). Working dir: `d:\kaggle\gaming_agent\gaming_agent`.
 - 1 GPU: RTX 3060 12GB.
 - `kaggle` CLI is set up (e.g. `kaggle competitions files|download|submit|submissions generalist-gaming-agent`).
 
 ## Workflow
 - Code and run locally on this machine by default.
 - Use Kaggle notebooks only when the user says so.
-- Push code to git: https://github.com/ptran1203/kaggle (branch `main`). One repo for all competitions: git root is `d:kagglegaming_agent`, each competition lives in its own subfolder (this one: `gaming_agent/`). Root `.gitignore` ignores `data/`.
+- Push code to git: https://github.com/ptran1203/kaggle (branch `main`). One repo for all competitions: git root is `d:\kaggle\gaming_agent`, each competition lives in its own subfolder (this one: `gaming_agent/`). Root `.gitignore` ignores `data/`.
 - Give a tracking command whenever launching a background job.
 
 ## Data (`data/`, 738 MB, extracted from the competition zip; don't commit — gitignore it)
