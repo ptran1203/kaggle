@@ -17,7 +17,7 @@ Build ONE offline agent that plays 32 browser games (10 genres) using only scree
 ## Workflow
 - Code and run locally on this machine by default.
 - Use Kaggle notebooks only when the user says so.
-- Push code to git: https://github.com/ptran1203/kaggle
+- Push code to git: https://github.com/ptran1203/kaggle (branch `main`). One repo for all competitions: git root is `d:kagglegaming_agent`, each competition lives in its own subfolder (this one: `gaming_agent/`). Root `.gitignore` ignores `data/`.
 - Give a tracking command whenever launching a background job.
 
 ## Data (`data/`, 738 MB, extracted from the competition zip; don't commit — gitignore it)
