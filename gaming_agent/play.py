@@ -109,6 +109,7 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--headed", action="store_true", help="show the browser window (watch live)")
     ap.add_argument("--no-open", action="store_true", help="don't open viewer.html when finished")
+    ap.add_argument("--video", action="store_true", help="also record gameplay.webm (800x500)")
     a = ap.parse_args()
 
     games = json.loads((DATA / "games.json").read_text())["games"]
@@ -124,7 +125,9 @@ def main():
 
     with sync_playwright() as pw:
         br = pw.chromium.launch(headless=not a.headed, args=["--autoplay-policy=no-user-gesture-required"])
-        page = br.new_context(viewport={"width": W, "height": H}).new_page()
+        vid = {"record_video_dir": str(run / "video"), "record_video_size": {"width": 800, "height": 500}} if a.video else {}
+        ctx = br.new_context(viewport={"width": W, "height": H}, **vid)
+        page = ctx.new_page()
         page.goto(url)
         page.wait_for_timeout(1500)
         pl = Player(page)
@@ -178,6 +181,12 @@ def main():
             n += 1
         pl.set_state([], [], None)
         sc.update(page, page.screenshot(type="jpeg", quality=70))
+        ctx.close()                                  # finalises the video file
+        if a.video:
+            vids = list((run / "video").glob("*.webm"))
+            if vids:
+                vids[0].rename(run / "gameplay.webm")
+            shutil.rmtree(run / "video", ignore_errors=True)
         br.close()
     srv.shutdown()
     pool.shutdown(wait=False, cancel_futures=True)

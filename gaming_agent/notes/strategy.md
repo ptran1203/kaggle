@@ -35,3 +35,24 @@ Sources: `notes/kernel_ideas.md` (public kernels) and the earlier literature sea
 2. Build the scaffolding with a small local VLM (frame prep, DSL, start step, program-to-end execution) and check it on the four games with `play.py`.
 3. Add the coach and feedback loop; compare against the baseline in `experiments.csv`.
 4. Decide on the large model (Qwen3.8-Flash-Next stack vs alternatives) once scaffolding works and the 15 min startup budget is measured.
+
+## v1 plan (decided 2026-11-29)
+Scope: fast actor only (no background coach, no practice-game solvers), built on the local scorer so every change is measured.
+
+Order:
+1. Local scorer (done): `scorer.py`, run 001 random baseline logged (0.016).
+2. Actor v1:
+   - Start step: scripted Space / Enter / centre click, then find the Play button.
+   - Frame prep: crop game canvas, 0-999 grid overlay.
+   - Prompt: brief + controls, last 4 inputs with % screen change and "these did nothing" warning, plus the **reflection note** (below).
+   - Output: one command line (`click X Y`, `hold KEYS MS`, `tap KEY N`, `;`) compiled to `sequence`; programs run to their end, `skip` in between.
+   - Model: small local VLM (7-8B, 4-bit) behind a swappable backend; pick after checking what is installed.
+3. **Death-triggered reflection (learn from mistakes):** scoring keeps the best life per game, so every death is a free experiment.
+   - Detect death/restart screen (game-over text, score reset, restart prompt) and restart fast.
+   - On each death write one short note ("died to X; Y worked") and keep the best attempt's score and style; later prompts see the notes (cap a few hundred tokens).
+   - Vary one thing per life (aim/movement style) and keep what scored best (bandit over a few styles).
+   - Notes are per game and reset when `elapsed_s` restarts; only general lessons (e.g. "press R after game over") carry across games.
+   - v1 uses the actor's own model call between lives (death is a natural pause); the background coach comes in v2.
+4. Compare to run 001 in `experiments/experiments.csv`; one change per run.
+
+Success criteria: v1 beats the random baseline on all three locally scored games, never sits on a menu or game-over screen for more than ~10 s of game time, and reflection notes visibly change behaviour after a death (check in the replay).
