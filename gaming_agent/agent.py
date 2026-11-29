@@ -13,6 +13,7 @@ import io
 import re
 import time
 
+import cv2
 import numpy as np
 from PIL import Image, ImageDraw
 
@@ -23,6 +24,8 @@ IMG_W, IMG_H = 640, 400
 MAX_PROGRAM_MS = 1500          # a program runs to its end up to this long
 CHANGE_BIG = 40.0              # % of pixels changed that counts as "something big happened"
 REFLECT_GAP_S = 6.0            # min game seconds between reflections
+EXPLORE_HIT = 12.0             # % of screen changed by a probe input = it did something real
+RETRY_GAP_S = 20.0             # min game seconds between explorer re-runs
 
 RULES = """You play a real-time browser game from screenshots. The game keeps running while you think, so answer fast.
 Goal: the highest score described in the brief. Menus/start/game-over screens: start or restart the game first.
@@ -77,6 +80,28 @@ def small_gray(jpeg: bytes):
 
 def change_pct(a, b) -> float:
     return float((np.abs(a - b) > 24).mean() * 100)
+
+
+def ui_blobs(jpeg: bytes, k=4):
+    """Generic click candidates (0-999 grid): compact, edge-rich regions that look like buttons or
+    widgets. No text or game knowledge needed."""
+    g = np.asarray(Image.open(io.BytesIO(jpeg)).convert("L").resize((400, 250)))
+    e = cv2.dilate(cv2.Canny(g, 60, 160), np.ones((5, 9), np.uint8))
+    cnts, _ = cv2.findContours(e, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    scored = []
+    for c in cnts:
+        x, y, w, h = cv2.boundingRect(c)
+        if 20 <= w <= 200 and 8 <= h <= 60 and 1.3 <= w / h <= 12:
+            scored.append((cv2.contourArea(c) / (w * h) * min(w * h, 4000), x + w // 2, y + h // 2))
+    scored.sort(reverse=True)
+    out = []
+    for _, cx, cy in scored:
+        pt = (cx * 999 // 399, cy * 999 // 249)
+        if all(abs(pt[0] - q[0]) + abs(pt[1] - q[1]) > 80 for q in out):
+            out.append(pt)
+        if len(out) == k:
+            break
+    return out
 
 
 def _xy(x, y, w, h):
@@ -143,6 +168,17 @@ class Agent:
         self.last_cmd = None
         self.last_reflect = -99.0
         self.last_gray = None
+        self.queue = None          # explorer probes still to try (command lines)
+        self.probing = None        # (command, frame before) of the probe being judged
+        self.last_retry = -99.0
+
+    def build_queue(self, jpeg):
+        return (["tap Space", "tap Enter", "click 500 500"]
+                + [f"click {x} {y}" for x, y in ui_blobs(jpeg)] + ["tap ArrowUp"])
+
+    def run_cmd(self, line, w, h, meta):
+        steps, total = compile_commands(line, w, h)
+        return Action("sequence", validate("sequence", {"steps": steps}, w, h), meta)
 
     def step(self, obs, tools):
         if obs.elapsed_s < self.last_elapsed or (obs.elapsed_s == self.last_elapsed and not obs.last_action):
@@ -155,9 +191,23 @@ class Agent:
         jump = change_pct(self.last_gray, gray) if self.last_gray is not None else 0.0
         self.last_gray = gray
 
-        # start step: cheap key presses before the model has a say
-        if self.turn <= 2:
-            return Action("press_key", {"key": ("Space", "Enter")[self.turn - 1]}, {"note": "start step"})
+        # explorer: generic probes (no model, no game knowledge); stop when one changes the screen
+        if self.queue is None:
+            self.queue = self.build_queue(obs.image)
+        if self.probing:
+            cmd, before = self.probing
+            self.probing = None
+            ch = change_pct(before, gray)
+            if ch >= EXPLORE_HIT:
+                self.queue = []
+                self.notes = (self.notes + [f"t={t:.0f}s '{cmd}' changed the screen {ch:.0f}% (it advanced/started the game)"])[-4:]
+        if self.queue:
+            cmd = self.queue.pop(0)
+            self.probing = (cmd, gray)
+            try:
+                return self.run_cmd(cmd, w, h, {"explore": cmd})
+            except Exception:
+                self.probing = None
 
         big = jump >= CHANGE_BIG
         if t < self.busy_until and not big:
@@ -169,6 +219,13 @@ class Agent:
         if self.last_cmd is not None and self.prev_gray is not None:
             self.recent.append((self.last_cmd_t, self.last_cmd, change_pct(self.prev_gray, gray)))
             self.recent = self.recent[-4:]
+        if (len(self.recent) >= 3 and all(r[2] < 0.5 for r in self.recent[-3:])
+                and t - self.last_retry >= RETRY_GAP_S):
+            self.last_retry = t
+            self.queue = self.build_queue(obs.image)
+            self.recent = []
+            self.busy_until = 0.0
+            return Action("skip", {}, {"stuck": "re-running explorer"})
         # death/level/menu: write a one-sentence note
         if big and t - self.last_reflect >= REFLECT_GAP_S and self.prev_jpeg is not None:
             self.last_reflect = t
