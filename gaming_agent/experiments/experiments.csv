@@ -1,0 +1,2 @@
+run_id,date,method,cv_score,lb_score,note
+001,2026-11-29,"random baseline (agent.py probe: start clicks + random keys/mouse)",0.016,,"local approx mean over 3 scored games (off_line 0.017, asteroid 0.030, blarglike 0.0; cavebots unscored); 30-40 s runs not 10 min; unsubmitted"

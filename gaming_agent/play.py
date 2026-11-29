@@ -8,7 +8,7 @@ returned Action with the real keyboard/mouse. Writes runs/<stamp>_<game>/ with f
 and viewer.html (open it in a browser to watch the replay). Not scored, not lockstep: close to,
 but not identical with, the real evaluation timing.
 """
-import argparse, functools, http.server, importlib.util, io, json, shutil, sys, threading, time, traceback
+import argparse, functools, http.server, importlib.util, io, json, shutil, sys, threading, time, traceback, webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -17,6 +17,7 @@ DATA = HERE / "data"
 sys.path.insert(0, str(DATA))
 from gga.protocol import Action, Observation, tools as make_tools, validate, normalize_key  # noqa: E402
 from PIL import Image  # noqa: E402
+from scorer import Scorer  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 W, H, FPS, TICK = 1600, 1000, 20, 0.2
@@ -106,7 +107,8 @@ def main():
     ap.add_argument("--agent", default="agent.py")
     ap.add_argument("--minutes", type=float, default=1.0)
     ap.add_argument("--out", default=None)
-    ap.add_argument("--headed", action="store_true", help="show the browser window")
+    ap.add_argument("--headed", action="store_true", help="show the browser window (watch live)")
+    ap.add_argument("--no-open", action="store_true", help="don't open viewer.html when finished")
     a = ap.parse_args()
 
     games = json.loads((DATA / "games.json").read_text())["games"]
@@ -126,6 +128,7 @@ def main():
         page.goto(url)
         page.wait_for_timeout(1500)
         pl = Player(page)
+        sc = Scorer(a.game)
         t0 = time.time(); n = 0
         total = a.minutes * 60
         while True:
@@ -140,7 +143,9 @@ def main():
             (run / "frames" / f"{n:05d}.jpg").write_bytes(
                 (lambda im: (lambda b: (im.save(b, "JPEG", quality=55), b.getvalue())[1])(io.BytesIO()))(
                     Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
-            rec = {"n": n, "t": round(elapsed, 2), "tool": None}
+            if n % 5 == 0:
+                sc.update(page, jpg)
+            rec = {"n": n, "t": round(elapsed, 2), "tool": None, "score": sc.best}
             if fut is not None and fut.done():
                 try:
                     act = fut.result()
@@ -172,6 +177,7 @@ def main():
             steps.append(rec)
             n += 1
         pl.set_state([], [], None)
+        sc.update(page, page.screenshot(type="jpeg", quality=70))
         br.close()
     srv.shutdown()
     pool.shutdown(wait=False, cancel_futures=True)
@@ -180,7 +186,13 @@ def main():
     (run / "steps.js").write_text("const GAME=" + json.dumps({"id": a.game, "title": g["title"], "tick": TICK})
                                   + ";\nconst STEPS=" + json.dumps(steps) + ";\n")
     shutil.copy(HERE / "viewer.html", run / "viewer.html")
+    result = {"game": a.game, "agent": a.agent, "minutes": a.minutes, "raw_best": sc.best,
+              "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
+    (run / "result.json").write_text(json.dumps(result, indent=1))
     print(f"{len(steps)} frames, {len(decided)} decisions -> {run / 'viewer.html'}")
+    print(f"raw_best={sc.best} normalized={sc.normalized()}" + ("" if sc.supported else " (game not scored locally)"))
+    if not a.no_open:
+        webbrowser.open((run / "viewer.html").resolve().as_uri())
 
 
 if __name__ == "__main__":
