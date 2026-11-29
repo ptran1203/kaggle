@@ -10,6 +10,7 @@ Command language (coordinates on a 0-999 grid):
 Contract: data/submission/agent.py docstring. Model is swappable via MODEL_ID.
 """
 import io
+import os
 import re
 import time
 
@@ -19,7 +20,7 @@ from PIL import Image, ImageDraw
 
 from gga.protocol import Action, valid_key, normalize_key, validate
 
-MODEL_ID = "Qwen/Qwen2.5-VL-3B-Instruct"
+MODEL_ID = os.environ.get("GGA_MODEL", "Qwen/Qwen2.5-VL-3B-Instruct")   # e.g. Qwen/Qwen2.5-VL-7B-Instruct (4-bit)
 IMG_W, IMG_H = 640, 400
 MAX_PROGRAM_MS = 1500          # a program runs to its end up to this long
 CHANGE_BIG = 40.0              # % of pixels changed that counts as "something big happened"
@@ -46,8 +47,13 @@ class Backend:
         from transformers import AutoProcessor, Qwen2_5_VLForConditionalGeneration
         self.torch = torch
         self.processor = AutoProcessor.from_pretrained(model_id)
+        kw = {}
+        if "7B" in model_id or os.environ.get("GGA_4BIT"):      # 7B bf16 does not fit 12 GB
+            from transformers import BitsAndBytesConfig
+            kw["quantization_config"] = BitsAndBytesConfig(
+                load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_quant_type="nf4")
         self.model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-            model_id, torch_dtype=torch.bfloat16, device_map="cuda").eval()
+            model_id, torch_dtype=torch.bfloat16, device_map="cuda", **kw).eval()
 
     def generate(self, images, system, user, max_new=28):
         content = [{"type": "image"} for _ in images] + [{"type": "text", "text": user}]
@@ -55,7 +61,7 @@ class Backend:
         text = self.processor.apply_chat_template(messages, add_generation_prompt=True)
         inputs = self.processor(text=[text], images=images, return_tensors="pt").to(self.model.device)
         with self.torch.inference_mode():
-            out = self.model.generate(**inputs, max_new_tokens=max_new, do_sample=False)
+            out = self.model.generate(**inputs, max_new_tokens=max_new, do_sample=True, temperature=0.6, top_p=0.9)
         return self.processor.decode(out[0, inputs["input_ids"].shape[1]:], skip_special_tokens=True)
 
 
@@ -200,7 +206,7 @@ class Agent:
             ch = change_pct(before, gray)
             if ch >= EXPLORE_HIT:
                 self.queue = []
-                self.notes = (self.notes + [f"t={t:.0f}s '{cmd}' changed the screen {ch:.0f}% (it advanced/started the game)"])[-4:]
+                self.notes = (self.notes + [f"t={t:.0f}s a start probe changed the screen {ch:.0f}%: the game was probably started, now play it"])[-4:]
         if self.queue:
             cmd = self.queue.pop(0)
             self.probing = (cmd, gray)
