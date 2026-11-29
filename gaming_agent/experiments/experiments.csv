@@ -1,2 +1,3 @@
 run_id,date,method,cv_score,lb_score,note
 001,2026-11-29,"random baseline (agent.py probe: start clicks + random keys/mouse)",0.016,,"local approx mean over 3 scored games (off_line 0.017, asteroid 0.030, blarglike 0.0; cavebots unscored); 30-40 s runs not 10 min; unsubmitted"
+002,2026-11-29,"agent v1: Qwen2.5-VL-3B actor + command DSL + reflection notes (no coach)",0.013,,"local approx mean of off_line 0.027 and asteroid 0.0 only (blarglike/cavebots not run); 90 s runs; model parrots one command, never pressed Play in asteroid; 1.4-3.5 s per reply; unsubmitted"

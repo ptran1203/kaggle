@@ -185,7 +185,7 @@ def main():
         if a.video:
             vids = list((run / "video").glob("*.webm"))
             if vids:
-                vids[0].rename(run / "gameplay.webm")
+                vids[0].replace(run / "gameplay.webm")
             shutil.rmtree(run / "video", ignore_errors=True)
         br.close()
     srv.shutdown()
