@@ -67,6 +67,11 @@ Chain commands with ";" to make a short program that runs in order, e.g.
   hold w+Mouse 610 340 600; hold d+Mouse 650 330
 A hold without MS at the end lasts until your next reply. The game keeps running until your reply arrives. A new input replaces the running program; continue preserves it.'''
 
+MARKS = __import__('os').environ.get('GGA_MARKS', '0') == '1'  # LOCAL: numbered boxes (set-of-mark) on/off
+if MARKS:
+    COMMANDS += '''
+  mark N                  click the centre of numbered box N drawn on the screenshot (exact; use it for buttons, icons and other targets that have a box; the list of boxes is given with each screenshot)'''
+
 SYSTEM_ACT = f'''You are an expert video-game player controlling a real-time browser game from screenshots. The game keeps running while you think, so act decisively and keep inputs going. The score counts in-game progress (points, money, levels, distance, ...); doing nothing scores 0.
 
 {COMMANDS}
@@ -494,6 +499,47 @@ def _refusal(last):
     return ''
 
 
+# ---- numbered boxes (LOCAL: set-of-mark; CPU blob detector, no model) --------------------------------------
+def find_marks(frame, limit=8):
+    """Button-like regions as [(n, x, y, (x0, y0, x1, y1))]: centre on the 0-999 grid, box as 0-1 fractions.
+    A region is a compact area whose colour/brightness differs from its surroundings (buttons, icons, sprites)."""
+    from scipy import ndimage
+    small = frame.convert('L').resize((160, 100), Image.BILINEAR)
+    g = np.asarray(small, dtype=np.float32)
+    mask = np.abs(ndimage.uniform_filter(g, 3) - ndimage.uniform_filter(g, 15)) > 28
+    mask = ndimage.binary_closing(mask, np.ones((3, 3)))
+    lab, _ = ndimage.label(mask)
+    h, w = g.shape
+    found = []
+    for i, box in enumerate(ndimage.find_objects(lab), 1):
+        if box is None:
+            continue
+        ys, xs = box
+        bh, bw = ys.stop - ys.start, xs.stop - xs.start
+        area = int((lab[box] == i).sum())
+        if 4 <= bh <= h * 0.35 and 8 <= bw <= w * 0.6 and area >= 0.4 * bh * bw:
+            found.append((area, (xs.start / w, ys.start / h, xs.stop / w, ys.stop / h)))
+    found.sort(reverse=True)
+    found = sorted(found[:limit], key=lambda f: (round(f[1][1] * 8), f[1][0]))     # reading order
+    out = []
+    for n, (_, b) in enumerate(found, 1):
+        out.append((n, int((b[0] + b[2]) / 2 * 999), int((b[1] + b[3]) / 2 * 999), b))
+    return out
+
+
+def draw_marks(img, marks):
+    im = img.copy()
+    d = ImageDraw.Draw(im)
+    w, h = im.size
+    font = _font(max(12, min(w, h) // 28))
+    for n, _, _, (x0, y0, x1, y1) in marks:
+        box = (x0 * w, y0 * h, x1 * w, y1 * h)
+        d.rectangle(box, outline=(255, 220, 0), width=2)
+        d.rectangle([box[0], box[1], box[0] + 16, box[1] + 18], fill=(255, 220, 0))
+        d.text((box[0] + 3, box[1] + 1), str(n), fill=(0, 0, 0), font=font)
+    return im
+
+
 # ---- brief reader (new) ---------------------------------------------------------------------------------
 ARROWS = ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight']
 WASD = ['w', 's', 'a', 'd']                     # same order as ARROWS: up, down, left, right
@@ -625,6 +671,7 @@ class Agent:
         self.brief = None                   # read_brief(info), on the first observation of the game
         self.buttons = {}                   # screen_key -> click points found on that screen
         self.last_good = None               # the last program after which the screen moved
+        self.marks = []
 
     # -- public interface ------------------------------------------------------------------------------
     def step(self, obs, tools):
@@ -684,6 +731,13 @@ class Agent:
         img.thumbnail((IMG_SIDE, IMG_SIDE))
         if GRID_OVERLAY:
             img = grid_overlay(img)
+        self.marks = []
+        if MARKS:                                    # LOCAL: numbered boxes on the current frame
+            try:
+                self.marks = find_marks(frame)
+                img = draw_marks(img, self.marks)
+            except Exception as e:
+                print('marks error:', repr(e)[:120])
         self.frames.append((el, img))
         self.steps += 1
         self._frame, self._skey = frame, skey
@@ -727,6 +781,9 @@ class Agent:
             text = MANAGER.generate(SYSTEM_ACT, [img], self._act_prompt(info, el, refused, skey), '',
                                     T('ACT_MAX_TOKENS'), 'line')
 
+        if MARKS and self.marks:                     # LOCAL: mark N -> click at the box centre
+            by_n = {n: (x, y) for n, x, y, _ in self.marks}
+            text = re.sub(r'mark\s+(\d)', lambda m: 'click %d %d' % by_n[int(m.group(1))] if int(m.group(1)) in by_n else '', text)
         ops = adapt_keys(parse_program(text), self.brief)
         if not ops:                          # empty / unparseable reply: keep playing instead of skip
             if self.last_good and self.frozen < 2:
@@ -819,6 +876,12 @@ class Agent:
         rem = info.get('remaining_s')
         return f'Game time: {el:.0f} s played' + (f', {float(rem):.0f} s left.' if rem is not None else '.') + ('\n' + self.input_feedback if self.input_feedback else '')
 
+    def _marks_text(self):
+        if not (MARKS and self.marks):
+            return ''
+        return ('Numbered boxes on the NOW screenshot (use "mark N"): '
+                + '; '.join(f'{n}=({x},{y})' for n, x, y, _ in self.marks))
+
     def _act_prompt(self, info, el, refused, skey):
         text = [self._brief(info), self._time(info, el)]
         if self.notes:
@@ -827,6 +890,9 @@ class Agent:
         w = self._warnings(refused, skey)
         if w:
             text.append('WARNING: ' + w)
+        mt = self._marks_text()
+        if mt:
+            text.append(mt)
         text.append('The screenshot is NOW. Your commands:')
         return '\n'.join(text)
 
@@ -843,6 +909,9 @@ class Agent:
             text.append('WARNING: ' + w)
         ages = ', '.join(f'{el - t:.0f} s ago' for t, _ in imgs[:-1])
         text.append(f'Screenshots: {ages + ", " if ages else ""}and NOW (last).')
+        mt = self._marks_text()
+        if mt:
+            text.append(mt + ' (boxes on older screenshots may differ)')
         return PLAN_WORKER.submit(MANAGER.generate, SYSTEM_PLAN, [im for _, im in imgs], '\n'.join(text), 'SCREEN:',
                                T('PLAN_MAX_TOKENS'), 'plan')
 

@@ -19,6 +19,7 @@ MMPROJ = Path(os.environ.get("GGA_MMPROJ", HERE / "data" / "models" / "mmproj-In
 NP = int(os.environ.get("GGA_NP", "1"))
 CTX = int(os.environ.get("GGA_CTX", "8192")) * NP   # context per slot x slots
 
+_MARKS = os.environ.get('GGA_MARKS', '0') == '1'   # LOCAL: allow the `mark N` command
 ACTION_GRAMMAR = r'''root ::= "continue" | command ("; " command){0,3}
 command ::= ("click" | "rclick" | "dblclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key (" " count)? | "hold " chord (point duration? | duration)? | "wait" duration | "type " printable
 point ::= " " coord " " coord
@@ -30,6 +31,8 @@ button ::= key | "Mouse" | "RightMouse"
 key ::= "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space" | "Enter" | "Escape" | "Shift" | "Tab" | "Backspace" | "Control" | "Alt" | "Digit" [0-9] | [a-zA-Z]
 printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
 '''
+if _MARKS:
+    ACTION_GRAMMAR = ACTION_GRAMMAR.replace('| "type " printable', '| "type " printable | "mark " [1-9]')
 
 
 def server_json(path, body=None, timeout=60):
