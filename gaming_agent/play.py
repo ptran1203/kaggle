@@ -8,12 +8,12 @@ returned Action with the real keyboard/mouse. Writes runs/<stamp>_<game>/ with f
 and viewer.html (open it in a browser to watch the replay). Not scored, not lockstep: close to,
 but not identical with, the real evaluation timing.
 """
-import argparse, functools, http.server, importlib.util, io, json, shutil, sys, threading, time, traceback, webbrowser
+import argparse, functools, os, http.server, importlib.util, io, json, shutil, sys, threading, time, traceback, webbrowser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-DATA = HERE / "data"
+DATA = Path(os.environ.get("GGA_ROOT") or HERE / "data")   # Kaggle: the competition input folder
 sys.path.insert(0, str(DATA))
 from gga.protocol import Action, Observation, tools as make_tools, validate, normalize_key  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -110,6 +110,8 @@ def main():
     ap.add_argument("--headed", action="store_true", help="show the browser window (watch live)")
     ap.add_argument("--no-open", action="store_true", help="don't open viewer.html when finished")
     ap.add_argument("--video", action="store_true", help="also record gameplay.webm (800x500)")
+    ap.add_argument("--score-frames", action="store_true",
+                    help="keep every scoring-tick screenshot (full size) in score/, to re-score by OCR later (rescore.py)")
     a = ap.parse_args()
 
     games = json.loads((DATA / "games.json").read_text())["games"]
@@ -124,7 +126,11 @@ def main():
     pending_obs_i = None
 
     with sync_playwright() as pw:
-        br = pw.chromium.launch(headless=not a.headed, args=["--autoplay-policy=no-user-gesture-required"])
+        cargs = ["--autoplay-policy=no-user-gesture-required"]
+        if sys.platform.startswith("linux"):         # Kaggle: the official harness's Chromium flags
+            from gga.browser import chromium_args
+            cargs += chromium_args(not a.headed)
+        br = pw.chromium.launch(headless=not a.headed, args=cargs)
         vid = {"record_video_dir": str(run / "video"), "record_video_size": {"width": 800, "height": 500}} if a.video else {}
         ctx = br.new_context(viewport={"width": W, "height": H}, **vid)
         page = ctx.new_page()
@@ -148,6 +154,9 @@ def main():
                     Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
             if n % 5 == 0:
                 sc.update(page, jpg, now)
+                if a.score_frames and a.game != "off_line":
+                    (run / "score").mkdir(exist_ok=True)
+                    (run / "score" / f"{n:05d}_{now:.2f}.jpg").write_bytes(jpg)
             rec = {"n": n, "t": round(elapsed, 2), "tool": None, "score": sc.best}
             if fut is not None and fut.done():
                 try:

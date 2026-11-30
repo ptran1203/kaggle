@@ -1,0 +1,101 @@
+"""Kaggle (Linux, RTX PRO 6000) setup shared by the experiment and the submission notebook.
+
+install_kit(): Playwright + Chromium from the competition kit (recipe of the host's starter notebooks).
+start_server(): llama.cpp `llama-server` with Inkling-2-Mini, from the public inputs used by lightningv08's
+notebook (dataset lightningv08/generalist-gaming-agent-artifacts + model paulter/inkling-2-mini-mirror).
+Both notebooks attach those inputs; nothing here runs locally on Windows.
+"""
+import os, re, shutil, site, subprocess, sys, time, urllib.request, zipfile
+from pathlib import Path
+
+ROOT = Path("/kaggle/input")
+PORT = 8891
+SERVER_DIR = Path("/tmp/gga-inkling")
+RELEASE = "app-b12649-mix-c7059d6-linux-x64-cuda13-newer"
+
+
+def harness():
+    for p in (ROOT / "competitions/generalist-gaming-agent", ROOT / "generalist-gaming-agent"):
+        if (p / "gga/protocol.py").is_file():
+            return p
+    return next(ROOT.rglob("gga/protocol.py")).parents[1]
+
+
+def install_kit():
+    """Chromium (copied out: the input folder drops executable bits), its debs, Playwright wheel, Xvfb."""
+    h = harness()
+    kit = next(ROOT.rglob("kit/wheels")).parent
+    chromium = subprocess.Popen(f"cp -r {kit}/browsers /tmp && chmod -R +x /tmp/browsers"
+                                f" && dpkg -i {kit}/debs/*.deb > /dev/null 2>&1", shell=True)
+    subprocess.run(f"pip install -q --no-index --find-links {kit}/wheels playwright", shell=True, check=True)
+    subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1920x1080x24"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if chromium.wait():
+        raise RuntimeError("Installing Chromium failed")
+    os.environ.update(GGA_ROOT=str(h), GGA_SEED="0", DISPLAY=":99", PLAYWRIGHT_BROWSERS_PATH="/tmp/browsers")
+    if str(h) not in sys.path:
+        sys.path.insert(0, str(h))
+    return h
+
+
+def _healthy():
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def start_server(ctx=8192, parallel=1, timeout_s=620):
+    if _healthy():
+        return None
+    gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], text=True).strip()
+    print("GPU:", gpu, flush=True)
+    weights = next(ROOT.rglob("Inkling-2-Mini-UD-Q4_K_XL.gguf"))
+    projector = weights.with_name("mmproj-F16.gguf")
+    assert projector.is_file(), projector
+    source = next(p for p in ROOT.rglob(RELEASE) if "generalist-gaming-agent-artifacts" in str(p))
+    SERVER_DIR.mkdir(exist_ok=True)
+    for f in source.iterdir():
+        if f.is_file():
+            shutil.copyfile(f, SERVER_DIR / f.name)
+            (SERVER_DIR / f.name).chmod(0o755)
+    for f in list(SERVER_DIR.glob("*.so.*.*.*")):                       # libX.so.1.0.0 -> libX.so.1
+        link = SERVER_DIR / re.sub(r"(\.so\.\d+)\.\d+\.\d+$", r"\1", f.name)
+        if not link.exists():
+            link.symlink_to(f.name)
+    binary = SERVER_DIR / "llama-server"
+    lib_dirs = [str(p) for s in site.getsitepackages() for p in Path(s).glob("nvidia/*/lib")]
+    env = os.environ.copy()
+    env["LD_LIBRARY_PATH"] = ":".join([str(SERVER_DIR), *lib_dirs, "/usr/local/cuda/lib64", env.get("LD_LIBRARY_PATH", "")])
+
+    def missing():
+        rep = subprocess.check_output(["ldd", str(binary), str(SERVER_DIR / "libggml-cuda.so"),
+                                       str(SERVER_DIR / "libllama-server-impl.so")], env=env, text=True)
+        return {s.split()[0] for s in rep.splitlines() if "=> not found" in s}
+
+    gone = missing()
+    for wheel_prefix, lib_prefix in [("nvidia_cublas-13.1.1.3-", "libcublas"), ("nvidia_cuda_runtime-13.0.96-", "libcudart")]:
+        if any(m.startswith(lib_prefix) for m in gone):
+            with zipfile.ZipFile(next(ROOT.rglob(wheel_prefix + "*.whl"))) as z:
+                for member in z.namelist():
+                    name = Path(member).name
+                    if name.startswith(lib_prefix) and ".so." in name:
+                        with z.open(member) as src, (SERVER_DIR / name).open("wb") as dst:
+                            shutil.copyfileobj(src, dst)
+    assert not missing(), missing()
+    flags = ["--model", str(weights), "--mmproj", str(projector), "--alias", "inkling", "--host", "127.0.0.1",
+             "--port", str(PORT), "--gpu-layers", "all", "--ctx-size", str(ctx), "--parallel", str(parallel),
+             "--flash-attn", "on", "--jinja", "--reasoning-budget", "0",
+             "--chat-template-kwargs", '{"reasoning_effort":"none"}', "--no-webui"]
+    log_path = Path("/kaggle/working/inkling-server.log")
+    with log_path.open("w") as log:
+        proc = subprocess.Popen([str(binary), *flags], cwd=SERVER_DIR, env=env, stdout=log, stderr=subprocess.STDOUT)
+    until = time.monotonic() + timeout_s
+    while time.monotonic() < until:
+        if proc.poll() is not None:
+            raise RuntimeError(log_path.read_text(errors="replace")[-9000:])
+        if _healthy():
+            print("Inkling vision server ready", flush=True)
+            return proc
+        time.sleep(0.5)
+    raise TimeoutError(log_path.read_text(errors="replace")[-9000:])

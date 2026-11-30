@@ -11,8 +11,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 # Local-hardware profile (RTX 3060 12GB, ~10x slower prefill than the 96GB eval card); Kaggle keeps the defaults.
-for k, v in {"GGA_IMG_SIDE": "512", "GGA_MAX_PLAN_AGE": "12", "GGA_PLAN_TOKENS": "160", "GGA_NP": "2"}.items():
-    os.environ.setdefault(k, v)
+if os.environ.get("GGA_PROFILE") != "kaggle":    # kaggle: RTX Pro 6000, keep the kernel's own defaults
+    for k, v in {"GGA_IMG_SIDE": "512", "GGA_MAX_PLAN_AGE": "12", "GGA_PLAN_TOKENS": "160", "GGA_NP": "2"}.items():
+        os.environ.setdefault(k, v)
 from lv.backend import MANAGER  # noqa: E402
 from lv.core import Agent as GeneralAgent  # noqa: E402
 

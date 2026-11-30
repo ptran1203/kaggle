@@ -1,0 +1,7 @@
+{
+  "games": ["off_line", "asteroid_capitalist", "blarglike", "cavebots"],
+  "minutes": 10,
+  "configs": {
+    "base": {}
+  }
+}
