@@ -56,7 +56,7 @@ def start_server(ctx=8192, parallel=1, timeout_s=620):
     source = next(p for p in ROOT.rglob(RELEASE) if "generalist-gaming-agent-artifacts" in str(p))
     SERVER_DIR.mkdir(exist_ok=True)
     for f in source.iterdir():
-        if f.is_file():
+        if f.is_file() and not re.search(r"\.so\.\d+$", f.name):        # skip soname stubs (libX.so.1): links are made below
             shutil.copyfile(f, SERVER_DIR / f.name)
             (SERVER_DIR / f.name).chmod(0o755)
     for f in list(SERVER_DIR.glob("*.so.*.*.*")):                       # libX.so.1.0.0 -> libX.so.1
