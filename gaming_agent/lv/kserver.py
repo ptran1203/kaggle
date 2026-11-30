@@ -68,11 +68,18 @@ def start_server(ctx=8192, parallel=1, timeout_s=620):
     env = os.environ.copy()
     env["LD_LIBRARY_PATH"] = ":".join([str(SERVER_DIR), *lib_dirs, "/usr/local/cuda/lib64", env.get("LD_LIBRARY_PATH", "")])
 
-    def missing():
-        rep = subprocess.check_output(["ldd", str(binary), str(SERVER_DIR / "libggml-cuda.so"),
-                                       str(SERVER_DIR / "libllama-server-impl.so")], env=env, text=True)
-        return {s.split()[0] for s in rep.splitlines() if "=> not found" in s}
+    def missing(show=False):
+        gone = set()
+        for target in (binary, SERVER_DIR / "libggml-cuda.so", SERVER_DIR / "libllama-server-impl.so"):
+            r = subprocess.run(["ldd", str(target)], env=env, capture_output=True, text=True)
+            if r.returncode and show:
+                print("ldd", target.name, "rc", r.returncode, (r.stdout + r.stderr).strip()[:300], flush=True)
+            gone |= {l.split()[0] for l in r.stdout.splitlines() if "=> not found" in l}
+        return gone
 
+    print("server dir:", sorted(p.name for p in SERVER_DIR.iterdir()), flush=True)
+    print("source dir:", sorted(p.name for p in source.iterdir()), flush=True)
+    missing(show=True)
     gone = missing()
     for wheel_prefix, lib_prefix in [("nvidia_cublas-13.1.1.3-", "libcublas"), ("nvidia_cuda_runtime-13.0.96-", "libcudart")]:
         if any(m.startswith(lib_prefix) for m in gone):

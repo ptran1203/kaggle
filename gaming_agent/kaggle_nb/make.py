@@ -60,25 +60,8 @@ from lv import kserver
 harness = kserver.install_kit()
 server = kserver.start_server()
 ''', '''
-import json, os, shutil, subprocess, time
-CFG = json.loads(r\'\'\'%(cfg)s\'\'\')
-out_root = Path('/kaggle/working/runs'); out_root.mkdir(exist_ok=True)
-results = []
-for name, extra in CFG['configs'].items():
-    for game in CFG['games']:
-        out = out_root / f'{name}__{game}'
-        env = dict(os.environ, GGA_PROFILE='kaggle', PYTHONUNBUFFERED='1', **extra)
-        t0 = time.time()
-        p = subprocess.run([sys.executable, str(code / 'play.py'), '--game', game, '--agent', str(code / 'agent_lv.py'),
-                            '--minutes', str(CFG['minutes']), '--no-open', '--score-frames', '--out', str(out)],
-                           cwd=code, env=env, capture_output=True, text=True, timeout=CFG['minutes'] * 60 + 600)
-        (out / 'play.log').write_text(p.stdout[-6000:] + p.stderr[-6000:])
-        shutil.rmtree(out / 'frames', ignore_errors=True)               # keep result.json, steps.js, score/ frames
-        res = json.loads((out / 'result.json').read_text()) if (out / 'result.json').exists() else {'error': p.stderr[-500:]}
-        results.append(dict(config=name, game=game, seconds=round(time.time() - t0), **res))
-        print(name, game, {k: res.get(k) for k in ('raw_best', 'score', 'error')}, flush=True)
-Path('/kaggle/working/results.json').write_text(json.dumps(dict(version=(code / 'VERSION').read_text().strip(), results=results), indent=1))
-print('DONE. Download with `kaggle kernels output`, then `python rescore.py <dir>` for the OCR-scored games.')
+import exp_run                      # from the code dataset: settings in exp_config.json, report at the end
+exp_run.main(code)
 ''']
 
 SUBMISSION = [SETUP, '''
@@ -113,12 +96,12 @@ def build():
     (code / "VERSION").write_text(version_tag() + "\n")
     (code / "dataset-metadata.json").write_text(json.dumps(
         {"title": CODE_SLUG, "id": f"{USER}/{CODE_SLUG}", "licenses": [{"name": "CC0-1.0"}]}, indent=1))
-    cfg = (HERE / "exp_config.json").read_text()
-    for kind, slug, title, cells in (("exp", "gga-experiment", "GGA experiment (public games)", EXPERIMENT),
+    shutil.copy(HERE / "exp_run.py", code / "exp_run.py")
+    shutil.copy(HERE / "exp_config.json", code / "exp_config.json")
+    for kind, slug, title, cells in (("exp", "gga-experiment-public-games", "GGA experiment public games", EXPERIMENT),
                                      ("sub", "gga-submission", "GGA submission", SUBMISSION)):
         d = BUILD / kind
         d.mkdir()
-        cells = [c % {"cfg": cfg} if "%(cfg)s" in c else c for c in cells]
         (d / f"{slug}.ipynb").write_text(json.dumps(nb(cells), indent=1))
         (d / "kernel-metadata.json").write_text(json.dumps(meta(slug, title, f"{slug}.ipynb"), indent=1))
     print("built", BUILD, "| code version", version_tag())
