@@ -67,6 +67,7 @@ Chain commands with ";" to make a short program that runs in order, e.g.
   hold w+Mouse 610 340 600; hold d+Mouse 650 330
 A hold without MS at the end lasts until your next reply. The game keeps running until your reply arrives. A new input replaces the running program; continue preserves it.'''
 
+OCR = __import__('os').environ.get('GGA_OCR', '0') == '1'  # LOCAL: on-screen text (lv/ocr.py) on/off
 MARKS = __import__('os').environ.get('GGA_MARKS', '0') == '1'  # LOCAL: numbered boxes (set-of-mark) on/off
 if MARKS:
     COMMANDS += '''
@@ -633,9 +634,11 @@ UNSTICK = [
 
 from concurrent.futures import ThreadPoolExecutor
 from lv.explorer import Explorer  # LOCAL: package import
+from lv import ocr as _ocr  # LOCAL
 
 # Game state is owned by step(). The worker only receives a frozen prompt and images.
 PLAN_WORKER = ThreadPoolExecutor(max_workers=1)
+OCR_WORKER = ThreadPoolExecutor(max_workers=1)   # LOCAL
 MAX_PLAN_AGE_S = float(__import__('os').environ.get('GGA_MAX_PLAN_AGE', 4.0))  # LOCAL: env override
 
 
@@ -672,6 +675,7 @@ class Agent:
         self.buttons = {}                   # screen_key -> click points found on that screen
         self.last_good = None               # the last program after which the screen moved
         self.marks = []
+        self.texts, self.ocr_future, self.ocr_t, self.ocr_tried = [], None, -99.0, {}   # LOCAL: OCR state
 
     # -- public interface ------------------------------------------------------------------------------
     def step(self, obs, tools):
@@ -741,6 +745,16 @@ class Agent:
         self.frames.append((el, img))
         self.steps += 1
         self._frame, self._skey = frame, skey
+        if OCR:                                      # LOCAL: non-blocking text read, refreshed about every 1.5 s
+            if self.ocr_future is not None and self.ocr_future.done():
+                try:
+                    self.texts = self.ocr_future.result()
+                except Exception as e:
+                    print('ocr error:', repr(e)[:120])
+                self.ocr_future = None
+            if self.ocr_future is None and el - self.ocr_t >= 1.5:
+                self.ocr_t = el
+                self.ocr_future = OCR_WORKER.submit(_ocr.read, frame.copy())
 
         if not MANAGER.ready():
             return self._scout_action(obs, tools, el, skey)
@@ -800,7 +814,28 @@ class Agent:
                          'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None})
         return action
 
+    def _ocr_action(self, obs, tools, el, skey):
+        """A frozen screen that names a way forward (a Play button, 'press Space'): try that exactly, once each."""
+        tried = self.ocr_tried.setdefault(skey, set())
+        for cand in _ocr.actions(self.texts):
+            if cand in tried:
+                continue
+            tried.add(cand)
+            ops = adapt_keys(parse_program(cand), self.brief)
+            info = getattr(obs, 'info', None) or {}
+            comp = Compiler(int(info.get('width') or 1600), int(info.get('height') or 1000), self.table, self.pointer)
+            action = comp.compile(ops, self.use_sequence)
+            self.pointer = (comp.px, comp.py)
+            self.mode, self.last_tool, self.last_action = 'ocr', action.tool, f'[ocr] {cand}'
+            self.log.append({'t': el, 'cmd': cand, 'change': None, 'key': skey})
+            return action
+        return None
+
     def _scout_action(self, obs, tools, el, skey):
+        if OCR and self.frozen >= 2:                 # LOCAL: exact start targets from OCR before blind probing
+            a = self._ocr_action(obs, tools, el, skey)
+            if a is not None:
+                return a
         # Credit a screen change to the explorer only after one of its own turns.
         if self.scout_step != self.steps - 1:
             self.scout.arm = None
@@ -876,6 +911,12 @@ class Agent:
         rem = info.get('remaining_s')
         return f'Game time: {el:.0f} s played' + (f', {float(rem):.0f} s left.' if rem is not None else '.') + ('\n' + self.input_feedback if self.input_feedback else '')
 
+    def _ocr_text(self):
+        if not (OCR and self.texts):
+            return ''
+        return 'Text read from the screen (OCR, may contain typos; x,y on the 0-999 grid): ' + '; '.join(
+            f'"{s}"({x},{y})' for s, x, y in self.texts)
+
     def _marks_text(self):
         if not (MARKS and self.marks):
             return ''
@@ -893,6 +934,9 @@ class Agent:
         mt = self._marks_text()
         if mt:
             text.append(mt)
+        ot = self._ocr_text()
+        if ot:
+            text.append(ot)
         text.append('The screenshot is NOW. Your commands:')
         return '\n'.join(text)
 
@@ -912,6 +956,9 @@ class Agent:
         mt = self._marks_text()
         if mt:
             text.append(mt + ' (boxes on older screenshots may differ)')
+        ot = self._ocr_text()
+        if ot:
+            text.append(ot)
         return PLAN_WORKER.submit(MANAGER.generate, SYSTEM_PLAN, [im for _, im in imgs], '\n'.join(text), 'SCREEN:',
                                T('PLAN_MAX_TOKENS'), 'plan')
 
