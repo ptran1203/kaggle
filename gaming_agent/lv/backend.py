@@ -1,0 +1,139 @@
+"""Model backend: llama.cpp `llama-server` running Inkling-2-Mini (Windows, local GPU).
+
+Request code (action_prefix, grammar, /completion, /v1/chat/completions) follows lightningv08's notebook; the
+server launch is new (that notebook launches a Linux binary from Kaggle inputs).
+
+`MANAGER.start()` reuses a server that is already listening on PORT (start one once with
+`python -m lv.backend` and every play.py run attaches to it), otherwise it launches one and stops it at exit.
+Override files with GGA_GGUF / GGA_MMPROJ, the binary with GGA_LLAMA_SERVER.
+"""
+import atexit, base64, io, json, os, subprocess, sys, time, urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent.parent
+PORT = int(os.environ.get("GGA_LLAMA_PORT", "8891"))
+ADDRESS = f"http://127.0.0.1:{PORT}"
+SERVER_EXE = Path(os.environ.get("GGA_LLAMA_SERVER", HERE / "data" / "llama" / "bin" / "llama-server.exe"))
+GGUF = Path(os.environ.get("GGA_GGUF", HERE / "data" / "models" / "Inkling-2-Mini-8GB-32K.gguf"))
+MMPROJ = Path(os.environ.get("GGA_MMPROJ", HERE / "data" / "models" / "mmproj-Inkling-2-Mini-F16.gguf"))
+NP = int(os.environ.get("GGA_NP", "1"))
+CTX = int(os.environ.get("GGA_CTX", "8192")) * NP   # context per slot x slots
+
+ACTION_GRAMMAR = r'''root ::= "continue" | command ("; " command){0,3}
+command ::= ("click" | "rclick" | "dblclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key (" " count)? | "hold " chord (point duration? | duration)? | "wait" duration | "type " printable
+point ::= " " coord " " coord
+coord ::= [0-9]{1,3}
+duration ::= " " [0-9]{1,4}
+count ::= [1-9] [0-9]?
+chord ::= button ("+" button){0,3}
+button ::= key | "Mouse" | "RightMouse"
+key ::= "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space" | "Enter" | "Escape" | "Shift" | "Tab" | "Backspace" | "Control" | "Alt" | "Digit" [0-9] | [a-zA-Z]
+printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
+'''
+
+
+def server_json(path, body=None, timeout=60):
+    encoded = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(ADDRESS + path, data=encoded, headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        return json.load(response)
+
+
+def healthy():
+    try:
+        with urllib.request.urlopen(ADDRESS + "/health", timeout=2) as r:
+            return r.status == 200
+    except OSError:
+        return False
+
+
+def server_args():
+    return [str(SERVER_EXE), "--model", str(GGUF), "--mmproj", str(MMPROJ), "--alias", "inkling",
+            "--host", "127.0.0.1", "--port", str(PORT), "-ngl", "99", "-c", str(CTX), "-np", str(NP),
+            "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "-ub", "512", "-b", "2048", "--cache-ram", "0",
+            "--jinja", "--reasoning-budget", "0",
+            "--chat-template-kwargs", '{"reasoning_effort":"none"}', "--no-webui"]
+
+
+def action_prefix(system, text, marker, frames, lead="ACT: "):
+    # Render the system, images and user text in the checkpoint's native message format.
+    end = "<|end_message|>"
+    system_text = "<|message_system|><|content_text|>"
+    return (system_text + system + end + system_text + "Thinking effort level: 0" + end
+            + ("<|message_user|><|content_image|>" + marker + end) * frames
+            + "<|message_user|><|content_text|>" + text + end
+            + "<|message_model|><|content_text|>" + lead)
+
+
+class VisualBackend:
+    timing = dict(PLAN_EVERY_S=20.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56,
+                  PLAN_MAX_TOKENS=int(os.environ.get("GGA_PLAN_TOKENS", 260)))  # LOCAL: env override
+    last_reply = ""
+
+    def __init__(self):
+        self.proc = None
+        self.marker = None
+
+    def start(self, timeout_s=600):
+        if not healthy():
+            for f in (SERVER_EXE, GGUF, MMPROJ):
+                if not Path(f).is_file():
+                    raise FileNotFoundError(f)
+            (HERE / "logs").mkdir(exist_ok=True)
+            log = open(HERE / "logs" / "llama-server.log", "w")
+            self.proc = subprocess.Popen(server_args(), cwd=str(SERVER_EXE.parent), stdout=log,
+                                         stderr=subprocess.STDOUT)
+            atexit.register(self.stop)
+            until = time.monotonic() + timeout_s
+            while not healthy():
+                if self.proc.poll() is not None:
+                    raise RuntimeError("llama-server exited:\n" + (HERE / "logs" / "llama-server.log").read_text(errors="replace")[-3000:])
+                if time.monotonic() > until:
+                    raise TimeoutError("llama-server not ready")
+                time.sleep(0.5)
+        self.marker = server_json("/props")["media_marker"]
+        print("llama-server ready", ADDRESS, flush=True)
+
+    def stop(self):
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def ready(self):
+        return self.marker is not None and (self.proc is None or self.proc.poll() is None)
+
+    def generate(self, system, images, text, prefill, max_new, mode, budget=None):
+        frames = []
+        for image in images:
+            buf = io.BytesIO()
+            image.save(buf, format="JPEG", quality=90)
+            frames.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+        if mode == "line":
+            prefix = action_prefix(system, text, self.marker, len(frames))
+            result = server_json("/completion", dict(
+                prompt=dict(prompt_string=prefix, multimodal_data=frames),
+                grammar=ACTION_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new),
+                cache_prompt=True, stop=["\n", "<|end_message|>"]))
+            self.last_reply = result["content"].strip()
+            return self.last_reply
+        # LOCAL: plans use the same native /completion route as actions (the chat route returned only
+        # <|content_thinking|> tokens on stock llama.cpp), prefilled with "SCREEN: ", no grammar.
+        prefix = action_prefix(system, text, self.marker, len(frames), lead=(prefill.rstrip(":") + ": ") if prefill else "")
+        result = server_json("/completion", dict(
+            prompt=dict(prompt_string=prefix, multimodal_data=frames),
+            temperature=0, top_k=1, n_predict=int(max_new), cache_prompt=True, stop=["<|end_message|>"]))
+        reply = result["content"].strip()
+        if prefill:
+            reply = prefill.rstrip(":") + ": " + reply
+        self.last_reply = reply
+        return reply
+
+
+MANAGER = VisualBackend()
+
+if __name__ == "__main__":      # python -m lv.backend : keep a server running for repeated play.py runs
+    MANAGER.start()
+    try:
+        while True:
+            time.sleep(60)
+    except KeyboardInterrupt:
+        pass

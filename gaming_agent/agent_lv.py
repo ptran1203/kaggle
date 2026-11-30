@@ -1,0 +1,37 @@
+"""Agent v2: the public 'explorer + planner/actor' agent (lightningv08 / QwenFN lineage) on a local Inkling-2-Mini.
+
+    python play.py --game off_line --agent agent_lv.py --minutes 2
+
+Same shape as the kernel's dispatcher, minus its scripted practice-game solvers: every game, practice or hidden,
+goes through the general agent. A fresh general agent is built when a new game starts.
+"""
+import os, sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+# Local-hardware profile (RTX 3060 12GB, ~10x slower prefill than the 96GB eval card); Kaggle keeps the defaults.
+for k, v in {"GGA_IMG_SIDE": "512", "GGA_MAX_PLAN_AGE": "12", "GGA_PLAN_TOKENS": "160", "GGA_NP": "2"}.items():
+    os.environ.setdefault(k, v)
+from lv.backend import MANAGER  # noqa: E402
+from lv.core import Agent as GeneralAgent  # noqa: E402
+
+
+class Agent:
+    def __init__(self):
+        MANAGER.start()
+        self.general, self.game_key, self.elapsed = None, None, -1
+
+    def step(self, obs, tools):
+        info = obs.info
+        key = info.get("game_id"), info.get("description"), info.get("controls")
+        if self.game_key != key or obs.elapsed_s < self.elapsed:
+            if self.general is not None and self.general.pending is not None:
+                self.general.pending[0].cancel()
+            self.game_key, self.general = key, GeneralAgent()
+        self.elapsed = obs.elapsed_s
+        action = self.general.step(obs, tools)
+        g = self.general
+        action.meta = {"mode": g.mode, "cmd": g.last_action, "notes": g.notes,
+                       "reply": MANAGER.last_reply, "frozen": g.frozen}
+        return action
