@@ -12,10 +12,10 @@ scorer does), and normalise with games.json: (value - floor) / (reference - floo
 OCR is approximate: expect the occasional misread digit; the best-so-far rule ignores dips but a
 misread spike would inflate it, so only plausible increases are accepted.
 """
-import io, json, re
+import io, json, os, re
 from pathlib import Path
 
-DATA = Path(__file__).resolve().parent / "data"
+DATA = Path(os.environ.get("GGA_ROOT") or Path(__file__).resolve().parent / "data")   # Kaggle: competition folder
 SUPPORTED = {"off_line", "asteroid_capitalist", "blarglike", "cavebots"}
 _reader = None
 

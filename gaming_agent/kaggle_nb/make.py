@@ -16,7 +16,7 @@ ROOT = HERE.parent
 BUILD = HERE / "build"
 USER = "ptran1203"
 CODE_SLUG = "gga-agent-code"
-CODE_FILES = ["agent_lv.py", "play.py", "scorer.py", "rescore.py"]
+CODE_FILES = ["agent_lv.py", "play.py", "scorer.py", "rescore.py", "viewer.html"]
 SOURCES = {
     "competition_sources": ["generalist-gaming-agent"],
     "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0"],
