@@ -147,7 +147,7 @@ def main():
                 (lambda im: (lambda b: (im.save(b, "JPEG", quality=55), b.getvalue())[1])(io.BytesIO()))(
                     Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
             if n % 5 == 0:
-                sc.update(page, jpg)
+                sc.update(page, jpg, now)
             rec = {"n": n, "t": round(elapsed, 2), "tool": None, "score": sc.best}
             if fut is not None and fut.done():
                 try:
@@ -180,7 +180,7 @@ def main():
             steps.append(rec)
             n += 1
         pl.set_state([], [], None)
-        sc.update(page, page.screenshot(type="jpeg", quality=70))
+        sc.update(page, page.screenshot(type="jpeg", quality=70), time.time() - t0)
         ctx.close()                                  # finalises the video file
         if a.video:
             vids = list((run / "video").glob("*.webm"))

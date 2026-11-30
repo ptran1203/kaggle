@@ -7,7 +7,7 @@ scorer does), and normalise with games.json: (value - floor) / (reference - floo
                        official reader's unit is not shipped, on-screen is assumed)
   asteroid_capitalist  OCR of the "$ N" counter (top centre)
   blarglike            OCR of the status line "... Score: N ..." (top-left)
-  cavebots             not scored yet (metric is survival seconds; needs game-over detection)
+  cavebots             survival seconds of the best battle: HUD ("Energy:") visible = battle on
 
 OCR is approximate: expect the occasional misread digit; the best-so-far rule ignores dips but a
 misread spike would inflate it, so only plausible increases are accepted.
@@ -16,7 +16,7 @@ import io, json, re
 from pathlib import Path
 
 DATA = Path(__file__).resolve().parent / "data"
-SUPPORTED = {"off_line", "asteroid_capitalist", "blarglike"}
+SUPPORTED = {"off_line", "asteroid_capitalist", "blarglike", "cavebots"}
 _reader = None
 
 
@@ -40,6 +40,7 @@ class Scorer:
         self.supported = game_id in SUPPORTED
         self.best = None
         self.last = None
+        self.battle_start = self.battle_last = None     # cavebots
 
     def read(self, page, jpg: bytes):
         """Raw metric now, or None if unreadable."""
@@ -55,8 +56,31 @@ class Scorer:
             return float(m.group(1)) if m else None
         return None
 
-    def update(self, page, jpg: bytes):
+    def _cavebots(self, jpg: bytes, now: float):
+        """Survival seconds of the best battle: a battle is on while the bottom HUD ("Energy: ..") shows."""
+        from PIL import Image
+        w, h = Image.open(io.BytesIO(jpg)).size
+        alive = "energy" in _ocr(jpg, (0, int(h * 0.82), int(w * 0.7), int(h * 0.97)), scale=1).lower()
+        if alive:
+            if self.battle_start is None:
+                self.battle_start = now
+            self.battle_last = now
+        elif self.battle_start is not None:               # HUD gone: the battle ended
+            self.best = max(self.best or 0.0, self.battle_last - self.battle_start)
+            self.battle_start = None
+        if self.battle_start is not None:                 # still alive: counts up to now
+            self.last = now - self.battle_start
+            self.best = max(self.best or 0.0, self.last)
+
+    def update(self, page, jpg: bytes, now: float = None):
         if not self.supported:
+            return
+        if self.game_id == "cavebots":
+            if now is not None:
+                try:
+                    self._cavebots(jpg, now)
+                except Exception:
+                    pass
             return
         try:
             v = self.read(page, jpg)
