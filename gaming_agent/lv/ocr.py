@@ -11,11 +11,16 @@ START_WORDS = re.compile(r"\b(play|start|begin|retry|restart|continue|again|resu
 KEY_HINT = re.compile(r"\bpress\s+(?:the\s+)?(space|enter|return|esc|escape|[a-z0-9])\b", re.I)
 
 
-def read(frame: Image.Image, min_conf=0.35, max_items=14):
+def load():
     global _reader
     if _reader is None:
         import easyocr
         _reader = easyocr.Reader(["en"], gpu=True, verbose=False)
+    return _reader
+
+
+def read(frame: Image.Image, min_conf=0.35, max_items=14):
+    load()
     im = frame.convert("RGB")
     scale = 800 / im.width if im.width > 800 else 1.0
     if scale != 1.0:

@@ -832,7 +832,7 @@ class Agent:
         return None
 
     def _scout_action(self, obs, tools, el, skey):
-        if OCR and self.frozen >= 2:                 # LOCAL: exact start targets from OCR before blind probing
+        if OCR and self.frozen >= 1:                 # LOCAL: exact start targets from OCR before blind probing
             a = self._ocr_action(obs, tools, el, skey)
             if a is not None:
                 return a

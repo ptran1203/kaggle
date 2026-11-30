@@ -20,6 +20,9 @@ from lv.core import Agent as GeneralAgent  # noqa: E402
 class Agent:
     def __init__(self):
         MANAGER.start()
+        if os.environ.get("GGA_OCR") == "1":
+            from lv import ocr
+            ocr.load()      # load EasyOCR now so the first frame's text is ready in ~1 s, not ~20 s
         self.general, self.game_key, self.elapsed = None, None, -1
 
     def step(self, obs, tools):
