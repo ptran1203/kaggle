@@ -25,7 +25,7 @@ def main(code: Path):
             (out / "play.log").write_text(p.stdout[-6000:] + p.stderr[-6000:])
             shutil.rmtree(out / "frames", ignore_errors=True)           # keep result.json, steps.js, score/ frames
             res = json.loads((out / "result.json").read_text()) if (out / "result.json").exists() else {"error": p.stderr[-500:]}
-            results.append(dict(config=name, game=game, seconds=round(time.time() - t0), **res))
+            results.append({**res, "config": name, "game": game, "seconds": round(time.time() - t0)})
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
     report(results, out_root)
@@ -54,6 +54,12 @@ def report(results, out_root):
             if notes and notes != seen:
                 seen = notes
                 print(f"--- notes at t={s['t']}s"); print(notes)
-        print("--- last 25 replies (t | mode | model reply | command played)")
-        for s in [d for d in dec if (d.get("meta") or {}).get("reply")][-25:]:
-            m = s["meta"]; print(f"{s['t']:7.1f}s | {m.get('mode')} | {m.get('reply')} | {m.get('cmd')}")
+        print("--- the model's replies, each shown once when it appears (t | mode of the step | reply | command played)")
+        shown, last = [], None
+        for s in dec:
+            m = s.get("meta") or {}
+            if m.get("reply") and m["reply"] != last:
+                last = m["reply"]
+                shown.append(f"{s['t']:7.1f}s | {m.get('mode')} | {m['reply']} | {m.get('cmd')}")
+        print(f"{len(shown)} distinct replies; the last 25:")
+        print(chr(10).join(shown[-25:]))
