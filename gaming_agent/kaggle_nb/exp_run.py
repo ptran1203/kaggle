@@ -31,7 +31,20 @@ def main(code: Path):
             results.append({**res, "config": name, "game": game, "seconds": round(time.time() - t0)})
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
+    summary(results)
     report(results, out_root)
+
+
+def summary(results):
+    """Per-game table and the mean of the scores Kaggle could read (off_line only: the other games need OCR, see rescore.py)."""
+    print("=" * 100)
+    for cfgname in dict.fromkeys(r["config"] for r in results):
+        rows = [r for r in results if r["config"] == cfgname]
+        for r in rows:
+            print(f"{cfgname:10s} {r['game']:22s} raw_best={r.get('raw_best')}  score={r.get('score')}  ({r.get('seconds')}s)")
+        vals = [r["score"] for r in rows if r.get("score") is not None and r.get("raw_best") is not None]
+        print(f"{cfgname}: mean over {len(vals)} of {len(rows)} games scored on Kaggle = {sum(vals) / len(vals) if vals else None}")
+    print("Asteroid / Blarglike / Cavebots need OCR: download the output, then `python rescore.py <dir>` gives the 4-game mean.")
 
 
 def live(proc, out, title, timeout_s):
