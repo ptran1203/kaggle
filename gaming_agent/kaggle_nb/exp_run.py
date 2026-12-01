@@ -23,7 +23,7 @@ def main(code: Path):
                                cwd=code, env=env, capture_output=True, text=True, timeout=cfg["minutes"] * 60 + 600)
             out.mkdir(parents=True, exist_ok=True)
             (out / "play.log").write_text(p.stdout[-6000:] + p.stderr[-6000:])
-            shutil.rmtree(out / "frames", ignore_errors=True)           # keep result.json, steps.js, score/ frames
+            # frames/ and viewer.html stay: open viewer.html from the Output tab to replay the run
             res = json.loads((out / "result.json").read_text()) if (out / "result.json").exists() else {"error": p.stderr[-500:]}
             results.append({**res, "config": name, "game": game, "seconds": round(time.time() - t0)})
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
@@ -63,3 +63,30 @@ def report(results, out_root):
                 shown.append(f"{s['t']:7.1f}s | {m.get('mode')} | {m['reply']} | {m.get('cmd')}")
         print(f"{len(shown)} distinct replies; the last 25:")
         print(chr(10).join(shown[-25:]))
+        show_html(out, dec)
+
+
+def show_html(out, dec):
+    """Inline table in the notebook: each distinct model reply with the game frame at that moment."""
+    import base64, html, io
+    try:
+        from IPython.display import HTML, display
+        from PIL import Image
+    except ImportError:
+        return
+    rows, last = [], None
+    for s in dec:
+        m = s.get("meta") or {}
+        if not m.get("reply") or m["reply"] == last:
+            continue
+        last = m["reply"]
+        img = ""
+        f = out / "frames" / f"{s['n']:05d}.jpg"
+        if f.exists():
+            im = Image.open(f).convert("RGB"); im.thumbnail((280, 175))
+            buf = io.BytesIO(); im.save(buf, "JPEG", quality=70)
+            img = f'<img src="data:image/jpeg;base64,{base64.b64encode(buf.getvalue()).decode()}">'
+        rows.append(f"<tr><td style='white-space:nowrap'>{s['t']:.1f}s<br>{html.escape(str(m.get('mode')))}</td><td>{img}</td>"
+                    f"<td style='white-space:pre-wrap;text-align:left'>{html.escape(m['reply'])}<br><b>played:</b> {html.escape(str(m.get('cmd')))}</td></tr>")
+    display(HTML("<table style='border-collapse:collapse;font:13px sans-serif'><tr><th>t / mode</th><th>screen</th><th>model reply</th></tr>"
+                 + "".join(rows[-25:]) + "</table>"))
