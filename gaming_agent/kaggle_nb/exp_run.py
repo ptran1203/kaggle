@@ -18,9 +18,12 @@ def main(code: Path):
             out = out_root / f"{name}__{game}"
             env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", **extra)
             t0 = time.time()
-            p = subprocess.run([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / "agent_lv.py"),
-                                "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)],
-                               cwd=code, env=env, capture_output=True, text=True, timeout=cfg["minutes"] * 60 + 600)
+            proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / "agent_lv.py"),
+                                     "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)],
+                                    cwd=code, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            live(proc, out, f"{name} / {game}", cfg["minutes"] * 60 + 600)
+            so, se = proc.communicate()
+            p = type("P", (), {"stdout": so or "", "stderr": se or ""})
             out.mkdir(parents=True, exist_ok=True)
             (out / "play.log").write_text(p.stdout[-6000:] + p.stderr[-6000:])
             # frames/ and viewer.html stay: open viewer.html from the Output tab to replay the run
@@ -29,6 +32,38 @@ def main(code: Path):
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
     report(results, out_root)
+
+
+def live(proc, out, title, timeout_s):
+    """Refresh one picture in the notebook about once a second: the newest frame and the elapsed time."""
+    try:
+        import io
+        from IPython.display import Image as IPImage, display
+        from PIL import Image
+    except ImportError:
+        proc_wait(proc, timeout_s); return
+    handle, t0 = display(IPImage(data=b""), display_id=True), time.time()
+    while proc.poll() is None and time.time() - t0 < timeout_s:
+        time.sleep(1.0)
+        frames = sorted((out / "frames").glob("*.jpg")) if (out / "frames").exists() else []
+        if frames:
+            try:
+                im = Image.open(frames[-1]).convert("RGB"); im.thumbnail((640, 400))
+                buf = io.BytesIO(); im.save(buf, "JPEG", quality=70)
+                handle.update(IPImage(data=buf.getvalue()))
+            except Exception:
+                pass
+        print(f"{title}: {time.time() - t0:5.0f}s, {len(frames)} frames", end=chr(13), flush=True)
+    print()
+    if proc.poll() is None:
+        proc.kill()
+
+
+def proc_wait(proc, timeout_s):
+    try:
+        proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
 
 
 def report(results, out_root):
@@ -64,6 +99,7 @@ def report(results, out_root):
         print(f"{len(shown)} distinct replies; the last 25:")
         print(chr(10).join(shown[-25:]))
         show_html(out, dec)
+        show_player(out, steps)
 
 
 def show_html(out, dec):
@@ -90,3 +126,46 @@ def show_html(out, dec):
                     f"<td style='white-space:pre-wrap;text-align:left'>{html.escape(m['reply'])}<br><b>played:</b> {html.escape(str(m.get('cmd')))}</td></tr>")
     display(HTML("<table style='border-collapse:collapse;font:13px sans-serif'><tr><th>t / mode</th><th>screen</th><th>model reply</th></tr>"
                  + "".join(rows[-25:]) + "</table>"))
+
+
+def show_player(out, steps, every=2, width=480):
+    """Replay inside the notebook: the run's frames (every `every`-th) with play/pause, a slider and the model's text."""
+    import base64, html, io, json as _json
+    try:
+        from IPython.display import HTML, display
+        from PIL import Image
+    except ImportError:
+        return
+    frames, info, meta, last_n = [], [], {}, -1
+    for st in steps:
+        if st.get("meta"):
+            meta = st["meta"]
+        if st["n"] % every:
+            continue
+        f = out / "frames" / f"{st['n']:05d}.jpg"
+        if not f.exists():
+            continue
+        im = Image.open(f).convert("RGB"); im.thumbnail((width, width * 5 // 8))
+        buf = io.BytesIO(); im.save(buf, "JPEG", quality=45)
+        frames.append("data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode())
+        info.append({"t": st["t"], "mode": meta.get("mode"), "cmd": str(meta.get("cmd"))[:160],
+                     "reply": str(meta.get("reply"))[:400], "score": st.get("score")})
+    if not frames:
+        return
+    page = """<div style="font:13px sans-serif;max-width:%dpx">
+<img id="pimg" style="width:100%%;background:#000"><br>
+<button id="pbtn">pause</button> <input id="pbar" type="range" min="0" max="%d" value="0" style="width:60%%">
+<select id="pspd"><option value="100">1x</option><option value="50">2x</option><option value="25">4x</option></select>
+<div id="pinfo" style="white-space:pre-wrap;margin-top:6px"></div></div>
+<script>
+(function(){const F=%s, I=%s; let i=0, on=true, tm=null;
+const img=document.getElementById('pimg'), bar=document.getElementById('pbar'), btn=document.getElementById('pbtn'),
+      inf=document.getElementById('pinfo'), spd=document.getElementById('pspd');
+function show(k){i=k; img.src=F[k]; bar.value=k; const d=I[k];
+ inf.textContent='t='+d.t+'s  mode='+d.mode+'  score='+d.score+String.fromCharCode(10)+'played: '+d.cmd+String.fromCharCode(10)+'model: '+d.reply;}
+function loop(){clearTimeout(tm); if(on){show((i+1)%%F.length);} tm=setTimeout(loop, +spd.value);}
+btn.onclick=()=>{on=!on; btn.textContent=on?'pause':'play'}; bar.oninput=()=>{on=false; btn.textContent='play'; show(+bar.value)};
+show(0); loop();})();
+</script>""" % (width + 40, len(frames) - 1, _json.dumps(frames), _json.dumps(info))
+    (out / "player.html").write_text(page)
+    display(HTML(page))
