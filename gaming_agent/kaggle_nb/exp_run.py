@@ -21,6 +21,7 @@ def serve(code: Path, agent_file: str):
 
 def main(code: Path):
     cfg = json.loads((code / "exp_config.json").read_text())
+    Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")   # present in every saved version
     if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
         return serve(code, cfg.get("submit_agent", "agent_lv.py"))
     version = (code / "VERSION").read_text().strip()
