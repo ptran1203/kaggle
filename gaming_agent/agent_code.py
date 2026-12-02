@@ -71,6 +71,17 @@ def ask_model(system, text, image):
     return "def policy(scene):\n" + r["content"].rstrip()
 
 
+def see_line(image, question):
+    """One short observation line from the model about a frame, used as extra context for policy writing."""
+    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
+    import base64
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", question, MANAGER.marker, 1, lead="SEE: ")
+    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
+                                        n_predict=70, cache_prompt=False, stop=[chr(10), "<|end_message|>"]), timeout=120)
+    return r["content"].strip()
+
+
 def parse_out(res, w, h):
     """Policy output -> (keys, buttons, aim). `res` is keys or (keys, (x, y)); 'Mouse'/'RightMouse' in keys hold that button."""
     aim = None
@@ -103,8 +114,17 @@ def self_check(fn, trace, first_try):
     return None
 
 
-def write_policy(text, image, trace, tries=3):
-    """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again."""
+def write_policy(text, image, trace, tries=3, end_image=None):
+    """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again.
+    The model first states what it sees now (and what ended the last attempt); that line is added to the prompt."""
+    try:
+        seen = ["What the screen shows now: " + see_line(image, "In one line: where is the player, and what are the hazards, targets or buttons?")]
+        if end_image is not None:
+            seen.append("The last frame before the previous attempt ended: " + see_line(end_image, "This is the last frame before the player lost or the run ended. In one line: what most likely ended it?"))
+        text += chr(10) * 2 + chr(10).join(seen)
+        log("[observation] " + " | ".join(seen))
+    except Exception as e:
+        log(f"[observation failed] {repr(e)[:120]}")
     msg = text
     for i in range(tries):
         code = ask_model(SYSTEM, msg, image)
@@ -145,6 +165,7 @@ class Agent:
         self.prev_gray, self.motion = None, []
         self.alive, self.alive_since, self.static_n = False, None, 0
         self.prev_scene, self.prev_t = None, None
+        self.last_img = None                   # newest frame of the running attempt
         self.trace = []                        # recent scenes, used to self-check new policies
         self.errors = 0
         self.last_keys = []
@@ -286,7 +307,10 @@ class Agent:
         else:
             text.append("Write the policy now.")
         small = img.copy(); small.thumbnail((768, 480))
-        return self.pool.submit(write_policy, "\n\n".join(text), small, list(self.trace))
+        end = None
+        if self.history and self.last_img is not None:
+            end = self.last_img.copy(); end.thumbnail((768, 480))
+        return self.pool.submit(write_policy, (chr(10) * 2).join(text), small, list(self.trace), 3, end)
 
     def _poll(self):
         if self.pending is not None and self.pending.done():
@@ -317,6 +341,7 @@ class Agent:
         scn = S.analyze(img, self.prev_scene, dt) if alive else None
         if alive:
             self.prev_scene, self.prev_t = scn, el
+            self.last_img = img
             self.trace = (self.trace + [scn])[-60:]
             wants = "code" in ARMS and (self.arm == "code" or self.policy is None)
             if wants and self.want_rewrite and self.pending is None and self.candidate is None and el - self.alive_since >= SETTLE_S:
