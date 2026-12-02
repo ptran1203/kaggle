@@ -37,19 +37,22 @@ def action_text(s):
 
 @st.cache_data(show_spinner=False)
 def build_table(path: str):
-    rows = []
+    rows, first_seen = [], {}      # first_seen: when each planner note first appeared = how old it is on later rows
     for s in load_steps(path):
         meta = s.get("meta")
         if not meta:
             continue
         reply = meta.get("reply", "")
         notes = meta.get("notes", "")
+        if notes:
+            first_seen.setdefault(notes, s["t"])
         rows.append(dict(
             n=s["n"], t=s["t"], mode=meta.get("mode", ""), arm=meta.get("arm", ""),
             action=action_text(s), see=tag(reply, "SEE"),
             plan=tag(reply, "PLAN") or tag(notes, "PLAN"),
             read=(tag(reply, "SCREEN") or tag(notes, "SCREEN")),
             score_read=tag(reply, "SCORE"), learned=tag(reply, "LEARNED") or tag(notes, "LEARNED"),
+            notes_t=first_seen.get(notes) if notes else None,
             score=s.get("score"), frozen=meta.get("frozen", 0), error=s.get("error", ""),
         ))
     return pd.DataFrame(rows)
@@ -123,7 +126,7 @@ per = 60
 pages = max(1, (len(view) + per - 1) // per)
 page = st.number_input(f"page (1-{pages}, {len(view)} rows)", 1, pages, 1)
 chunk = view.iloc[(page - 1) * per: page * per].copy()
-cols = ["t", "mode", "arm", "action", "see", "plan", "read", "score_read", "learned", "score", "error"]
+cols = ["t", "mode", "arm", "action", "see", "plan", "read", "score_read", "learned", "notes_t", "score", "error"]
 if zf:
     chunk.insert(0, "frame", [thumb(zf, int(n)) for n in chunk["n"]])
     cols = ["frame"] + cols
@@ -133,7 +136,9 @@ cfg = {"frame": st.column_config.ImageColumn("frame", width="medium"),
        "see": st.column_config.TextColumn("observation", width="large"),
        "plan": st.column_config.TextColumn("plan", width="large"),
        "read": st.column_config.TextColumn("screen read", width="large"),
-       "learned": st.column_config.TextColumn("learned", width="large")}
+       "learned": st.column_config.TextColumn("learned", width="large"),
+       "notes_t": st.column_config.NumberColumn("notes from t", format="%.1f", width="small",
+                                                help="plan / screen read / learned come from the planner's last notes, written at this time; the observation column is fresh for this row")}
 st.dataframe(chunk[cols], column_config=cfg, hide_index=True, width="stretch",
              row_height=110 if zf else 35, height=min(900, 60 + len(chunk) * (112 if zf else 37)))
 
