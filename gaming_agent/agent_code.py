@@ -24,6 +24,7 @@ from lv import scene as S  # noqa: E402
 from lv.backend import MANAGER, action_prefix, server_json  # noqa: E402
 
 LOG = Path(os.environ.get("GGA_LOGDIR") or HERE / "logs") / "code_policies.log"   # Kaggle: the run folder (the dataset is read-only)
+ATTEMPT_MAX_S = float(os.environ.get("GGA_ATTEMPT_MAX_S", 60))   # a game without death (asteroid) is cut into attempts of this length so arms still rotate
 MIN_ATTEMPT_S = 2.0       # an attempt shorter than this is ignored
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
@@ -165,6 +166,10 @@ class Agent:
         moving = sum(self.motion) >= 2
         if moving:
             self.static_n = 0
+            if self.alive and el - self.alive_since >= ATTEMPT_MAX_S:     # time limit: close this attempt, open the next
+                self.on_death(el - self.alive_since)
+                self.alive_since = el
+                self.start_attempt()
             if not self.alive:
                 self.alive, self.alive_since = True, el
                 self.start_attempt()
