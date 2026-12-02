@@ -18,7 +18,7 @@ from lv.backend import MANAGER  # noqa: E402
 from lv.core import Agent as GeneralAgent  # noqa: E402
 
 
-SOLVERS = os.environ.get("GGA_SOLVERS", "1") != "0"   # 0: the general agent plays every game (to measure it alone)
+SOLVERS = os.environ.get("GGA_SOLVERS", "0") == "1"   # default OFF: submissions are the general agent only. 1 = scripted solvers for the 4 public games (reference runs only; they inflate the public LB and do nothing for the private one)
 
 
 def specialist_for(game_id):
