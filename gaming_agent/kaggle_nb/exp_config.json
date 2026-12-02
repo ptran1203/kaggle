@@ -1,12 +1,8 @@
 {
-  "games": [
-    "off_line",
-    "asteroid_capitalist",
-    "blarglike",
-    "cavebots"
-  ],
+  "games": ["off_line", "asteroid_capitalist", "blarglike", "cavebots"],
   "minutes": 10,
   "configs": {
-    "base": {}
+    "general": {},
+    "codepolicy": {"_agent": "agent_code.py"}
   }
 }

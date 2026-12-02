@@ -22,7 +22,7 @@ from gga.protocol import Action  # noqa: E402
 from lv import scene as S  # noqa: E402
 from lv.backend import MANAGER, action_prefix, server_json  # noqa: E402
 
-LOG = HERE / "logs" / "code_policies.log"
+LOG = Path(os.environ.get("GGA_LOGDIR") or HERE / "logs") / "code_policies.log"   # Kaggle: the run folder (the dataset is read-only)
 MIN_ATTEMPT_S = 2.0       # an attempt shorter than this is ignored
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
@@ -60,9 +60,12 @@ def ask_model(system, text, image):
 
 
 def log(msg):
-    LOG.parent.mkdir(exist_ok=True)
-    with LOG.open("a", encoding="utf8") as f:
-        f.write(msg + "\n")
+    try:
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf8") as f:
+            f.write(msg + "\n")
+    except OSError:
+        pass
     print(msg, flush=True)
 
 

@@ -14,11 +14,13 @@ def main(code: Path):
     out_root = Path("/kaggle/working/runs"); out_root.mkdir(exist_ok=True)
     results = []
     for name, extra in cfg["configs"].items():
+        extra = dict(extra)
+        agent = extra.pop("_agent", "agent_lv.py")        # which agent file plays this config (the rest are env vars)
         for game in cfg["games"]:
             out = out_root / f"{name}__{game}"
-            env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", **extra)
+            env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **extra)
             t0 = time.time()
-            proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / "agent_lv.py"),
+            proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / agent),
                                      "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)],
                                     cwd=code, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             live(proc, out, f"{name} / {game}", cfg["minutes"] * 60 + 600)
@@ -56,7 +58,23 @@ def summary(results):
             print(f"{cfgname:10s} {r['game']:22s} raw_best={r.get('raw_best')}  score={r.get('score')}  ({r.get('seconds')}s)")
         vals = [r["score"] for r in rows if r.get("score") is not None and r.get("raw_best") is not None]
         print(f"{cfgname}: mean over {len(vals)} of {len(rows)} games scored on Kaggle = {sum(vals) / len(vals) if vals else None}")
-    print("Asteroid / Blarglike / Cavebots need OCR: download the output, then `python rescore.py <dir>` gives the 4-game mean.")
+    games = list(dict.fromkeys(r["game"] for r in results))
+    cfgs = list(dict.fromkeys(r["config"] for r in results))
+    if len(cfgs) > 1:                                              # side by side: same games, same time, same machine
+        print("\nCOMPARISON (normalised score per game)")
+        print(f"{'game':22s}" + "".join(f"{c:>14s}" for c in cfgs))
+        for g in games:
+            cells = []
+            for c in cfgs:
+                v = next((r.get("score") for r in results if r["config"] == c and r["game"] == g), None)
+                cells.append(f"{v:14.3f}" if isinstance(v, (int, float)) else f"{'-':>14s}")
+            print(f"{g:22s}" + "".join(cells))
+        def got(c, g):
+            return next((r.get("score") for r in results if r["config"] == c and r["game"] == g), None)
+        common = [g for g in games if all(isinstance(got(c, g), (int, float)) for c in cfgs)]   # same games for every config
+        means = [f"{sum(got(c, g) for g in common) / len(common):14.3f}" if common else f"{'-':>14s}" for c in cfgs]
+        print(f"{'MEAN (' + str(len(common)) + ' common games)':22s}" + "".join(means))
+    print("Scores are read on Kaggle by OCR (asteroid money, blarglike status line, cavebots HUD); `python rescore.py <dir>` re-checks them locally.")
 
 
 def live(proc, out, title, timeout_s):
@@ -111,6 +129,8 @@ def report(results, out_root):
         seen = None
         for s in dec:
             notes = (s.get("meta") or {}).get("notes")
+            if (s.get("meta") or {}).get("mode") == "code":          # code policies are printed from code_policies.log below
+                continue
             if notes and notes != seen:
                 seen = notes
                 print(f"--- notes at t={s['t']}s"); print(notes)
@@ -123,6 +143,10 @@ def report(results, out_root):
                 shown.append(f"{s['t']:7.1f}s | {m.get('mode')} | {m['reply']} | {m.get('cmd')}")
         print(f"{len(shown)} distinct replies; the last 25:")
         print(chr(10).join(shown[-25:]))
+        pl = out / "code_policies.log"
+        if pl.exists():                                               # code-policy agent: what the model wrote, and how each attempt went
+            txt = pl.read_text(errors="replace")
+            print("--- policies the model wrote (and survival time per attempt):"); print(txt[:9000] + ("..." if len(txt) > 9000 else ""))
         show_html(out, dec)
         show_player(out, steps)
 
