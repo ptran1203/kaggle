@@ -33,6 +33,18 @@ def main(code: Path):
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
     summary(results)
     report(results, out_root)
+    pack(results, out_root)
+
+
+def pack(results, out_root):
+    """Zip frames/ and score/ per run: the Kaggle CLI downloads only the first 500 output files, so thousands of
+    JPEGs would push steps.js / result.json out of reach."""
+    for r in results:
+        out = out_root / f"{r['config']}__{r['game']}"
+        for sub in ("frames", "score"):
+            if (out / sub).is_dir():
+                shutil.make_archive(str(out / sub), "zip", out / sub)
+                shutil.rmtree(out / sub)
 
 
 def summary(results):
