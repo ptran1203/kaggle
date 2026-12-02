@@ -19,10 +19,11 @@ def serve(code: Path, agent_file: str):
     GGAInferenceServer().run()
 
 
-def main(code: Path, show=False, **override):
+def main(code: Path, show=False, frames=False, **override):
     """override replaces exp_config.json keys, e.g. main(code, games=["off_line"], minutes=2, configs={"general": {}}).
     show=True adds the live picture, the reply table and the replay player to the notebook (heavy: lags the page);
-    by default the notebook prints text only and the files (frames.zip, viewer.html, logs) are in the Output tab."""
+    by default the notebook prints text only. frames=True also saves every frame (frames.zip) and viewer.html (about 1 GB for 4 games;
+    turn it on for quick experiments you want to look at in viewer_app.py); steps.js and the logs are always saved."""
     cfg = {**json.loads((code / "exp_config.json").read_text()), **override}
     Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")   # present in every saved version
     if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
@@ -39,7 +40,8 @@ def main(code: Path, show=False, **override):
             env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **extra)
             t0 = time.time()
             proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / agent),
-                                     "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)],
+                                     "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)]
+                                    + ([] if frames else ["--no-frames"]),
                                     cwd=code, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             live(proc, out, f"{name} / {game}", cfg["minutes"] * 60 + 600, show)
             so, se = proc.communicate()

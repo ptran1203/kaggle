@@ -110,6 +110,8 @@ def main():
     ap.add_argument("--headed", action="store_true", help="show the browser window (watch live)")
     ap.add_argument("--no-open", action="store_true", help="don't open viewer.html when finished")
     ap.add_argument("--video", action="store_true", help="also record gameplay.webm (800x500)")
+    ap.add_argument("--no-frames", action="store_true",
+                    help="do not save frames/ and viewer.html (steps.js, result.json and score frames are still written)")
     ap.add_argument("--score-frames", action="store_true",
                     help="keep every scoring-tick screenshot (full size) in score/, to re-score by OCR later (rescore.py)")
     a = ap.parse_args()
@@ -117,7 +119,9 @@ def main():
     games = json.loads((DATA / "games.json").read_text())["games"]
     g = games[a.game]
     run = Path(a.out) if a.out else HERE / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}_{a.game}"
-    (run / "frames").mkdir(parents=True, exist_ok=True)
+    run.mkdir(parents=True, exist_ok=True)
+    if not a.no_frames:
+        (run / "frames").mkdir(exist_ok=True)
     agent = load_agent(a.agent)
     tool_specs = make_tools(W, H)
     srv = serve(DATA / "assets")
@@ -149,9 +153,10 @@ def main():
                 time.sleep(0.01); continue
             jpg = page.screenshot(type="jpeg", quality=70)
             elapsed = now
-            (run / "frames" / f"{n:05d}.jpg").write_bytes(
-                (lambda im: (lambda b: (im.save(b, "JPEG", quality=55), b.getvalue())[1])(io.BytesIO()))(
-                    Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
+            if not a.no_frames:
+                (run / "frames" / f"{n:05d}.jpg").write_bytes(
+                    (lambda im: (lambda b: (im.save(b, "JPEG", quality=55), b.getvalue())[1])(io.BytesIO()))(
+                        Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
             if n % 5 == 0:
                 sc.update(page, jpg, now)
                 if a.score_frames and a.game != "off_line":
@@ -203,13 +208,14 @@ def main():
     decided = [s for s in steps if s.get("tool")]
     (run / "steps.js").write_text("const GAME=" + json.dumps({"id": a.game, "title": g["title"], "tick": TICK})
                                   + ";\nconst STEPS=" + json.dumps(steps) + ";\n")
-    shutil.copy(HERE / "viewer.html", run / "viewer.html")
+    if not a.no_frames:
+        shutil.copy(HERE / "viewer.html", run / "viewer.html")
     result = {"game": a.game, "agent": a.agent, "minutes": a.minutes, "raw_best": sc.best,
               "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
     (run / "result.json").write_text(json.dumps(result, indent=1))
     print(f"{len(steps)} frames, {len(decided)} decisions -> {run / 'viewer.html'}")
     print(f"raw_best={sc.best} normalized={sc.normalized()}" + ("" if sc.supported else " (game not scored locally)"))
-    if not a.no_open:
+    if not a.no_open and not a.no_frames:
         webbrowser.open((run / "viewer.html").resolve().as_uri())
 
 
