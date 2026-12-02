@@ -51,6 +51,7 @@ def main(code: Path):
     summary(results)
     report(results, out_root)
     pack(results, out_root)
+    serve(code, cfg.get("submit_agent", "agent_lv.py"))      # off a rerun this only writes the placeholder submission.parquet that makes this version submittable
 
 
 def pack(results, out_root):
