@@ -687,6 +687,7 @@ class Agent:
         self.dropped_plans = 0
         self.steps = 0
         self.notes = ''
+        self.notes_t = 0.0                   # game time of the screenshot the notes were written from
         self.plan_t = None
         self.log = deque(maxlen=8)          # {'t', 'cmd', 'change', 'key'}
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)
@@ -956,7 +957,7 @@ class Agent:
     def _act_prompt(self, info, el, refused, skey):
         text = [self._brief(info), self._time(info, el)]
         if self.notes:
-            text.append('NOTES from your coach:\n' + self.notes)
+            text.append(f'NOTES from your coach, written {el - self.notes_t:.0f} s ago from an older screenshot (the game moves on: if they disagree with the NOW screenshot, trust the screenshot):\n' + self.notes)
         if MEMORY:
             text.append(MEMORY)
         text.append('Recent inputs (oldest first):\n' + self._log_text(4))
@@ -976,7 +977,7 @@ class Agent:
         imgs = self._plan_images(el)
         text = [self._brief(info), self._time(info, el)]
         if self.notes:
-            text.append('Your previous notes:\n' + self.notes)
+            text.append(f'Your previous notes (written {el - self.notes_t:.0f} s ago):\n' + self.notes)
         if MEMORY:
             text.append(MEMORY)
         if self.scores:
@@ -1005,6 +1006,7 @@ class Agent:
         notes = [f'{k}: {fields[k][:220]}' for k in ('SCREEN', 'LEARNED', 'PLAN') if fields.get(k)]
         if notes:
             self.notes = '\n'.join(notes)
+            self.notes_t = el
         sc = fields.get('SCORE', '').strip()
         if sc and sc != '?':
             self.scores.append((el, sc[:24]))
