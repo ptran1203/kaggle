@@ -1,14 +1,28 @@
 """Experiment driver, loaded from the code dataset so the notebook never changes.
 
-Plays exp_config.json's games x configs with play.py, then prints what the model said (modes, planner notes, last
+In a competition rerun it only serves the agent (exp_config "submit_agent"). Otherwise plays exp_config.json's games x configs with play.py, then prints what the model said (modes, planner notes, last
 replies). Edit exp_config.json / this file locally, `python kaggle_nb/make.py upload-code`, then Save & Run All.
 """
 import collections, json, os, shutil, subprocess, sys, time
 from pathlib import Path
 
 
+def serve(code: Path, agent_file: str):
+    """Submission rerun: expose the agent to the competition gateway (what the old submission notebook did)."""
+    import importlib
+    os.environ["GGA_PROFILE"] = "kaggle"
+    sys.path.insert(0, str(code))
+    import __main__
+    __main__.Agent = importlib.import_module(agent_file[:-3]).Agent          # agent.py below does `from __main__ import Agent`
+    Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")
+    from kaggle_evaluation.gga.gga_inference_server import GGAInferenceServer
+    GGAInferenceServer().run()
+
+
 def main(code: Path):
     cfg = json.loads((code / "exp_config.json").read_text())
+    if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
+        return serve(code, cfg.get("submit_agent", "agent_lv.py"))
     version = (code / "VERSION").read_text().strip()
     print("code version:", version, "| config:", json.dumps(cfg), flush=True)
     out_root = Path("/kaggle/working/runs"); out_root.mkdir(exist_ok=True)

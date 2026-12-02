@@ -55,8 +55,45 @@ def ask_model(system, text, image):
     b64 = base64.b64encode(buf.getvalue()).decode()
     prefix = action_prefix(system, text, MANAGER.marker, 1, lead="```python\ndef policy(scene):\n")
     r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0.2,
-                                        n_predict=700, cache_prompt=False, stop=["```", "<|end_message|>"]), timeout=240)
+                                        n_predict=1400, cache_prompt=False, stop=["```", "<|end_message|>"]), timeout=240)
     return "def policy(scene):\n" + r["content"].rstrip()
+
+
+def self_check(fn, trace, first_try):
+    """Run a compiled policy on recorded scenes. Returns None if fine, else a sentence telling the model what is wrong."""
+    outs, t0 = [], time.time()
+    for scn in trace:
+        try:
+            keys = fn(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=1.0))
+        except Exception as e:
+            return f"it raised {repr(e)[:120]} on a recorded scene"
+        if not isinstance(keys, (list, tuple)) or any(k not in KEYS_OK for k in keys):
+            return f"it returned {str(keys)[:80]}, which is not a list of allowed key names"
+        outs.append(tuple(keys))
+    if time.time() - t0 > 0.5:
+        return "it is too slow (must take a few milliseconds per call)"
+    if first_try and len(outs) >= 8 and len(set(outs)) == 1:
+        return f"it returns the same keys {list(outs[0])} for every recorded scene, so it does not react to the objects"
+    return None
+
+
+def write_policy(text, image, trace, tries=3):
+    """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again."""
+    msg = text
+    for i in range(tries):
+        code = ask_model(SYSTEM, msg, image)
+        try:
+            fn = compile_policy(code)
+            problem = self_check(fn, trace, i == 0)
+        except Exception as e:
+            problem = f"it does not compile: {repr(e)[:160]}"
+        if problem is None:
+            return code, fn, i
+        log(f"[policy try {i + 1} failed] {problem}")
+        nl = chr(10)
+        msg = (text + nl + nl + "Your previous answer:" + nl + "```python" + nl + code + nl + "```" + nl
+               + f"Problem: {problem}." + nl + "Write the complete corrected function, kept short (under 50 lines).")
+    raise ValueError(problem)
 
 
 def log(msg):
@@ -82,6 +119,7 @@ class Agent:
         self.prev_gray, self.motion = None, []
         self.alive, self.alive_since, self.static_n = False, None, 0
         self.prev_scene, self.prev_t = None, None
+        self.trace = []                        # recent scenes, used to self-check new policies
         self.errors = 0
         self.last_keys = []
 
@@ -126,15 +164,14 @@ class Agent:
         else:
             text.append("Write the policy now.")
         small = img.copy(); small.thumbnail((768, 480))
-        return self.pool.submit(ask_model, SYSTEM, "\n\n".join(text), small)
+        return self.pool.submit(write_policy, "\n\n".join(text), small, list(self.trace))
 
     def _poll(self):
         if self.pending is not None and self.pending.done():
             try:
-                code = self.pending.result()
-                fn = compile_policy(code)
+                code, fn, tries = self.pending.result()
                 self.policy, self.code, self.errors = fn, code, 0
-                log(f"[new policy #{len(self.history) + 1}]\n{code}\n")
+                log(f"[new policy #{len(self.history) + 1}, accepted after {tries + 1} tries]\n{code}\n")
             except Exception as e:
                 log(f"[policy rejected] {repr(e)[:200]}")
             self.pending = None
@@ -153,6 +190,7 @@ class Agent:
         scn = S.analyze(img, self.prev_scene, dt) if alive else None
         if alive:
             self.prev_scene, self.prev_t = scn, el
+            self.trace = (self.trace + [scn])[-60:]
             if self.want_rewrite and self.pending is None and el - self.alive_since >= SETTLE_S:
                 self.want_rewrite = False
                 self.pending = self._request(info, img, scn)

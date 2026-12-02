@@ -1,12 +1,12 @@
 """Build the two Kaggle notebooks and the code dataset they load. Run from gaming_agent/:
 
-    python kaggle_nb/make.py build         # stage build/ (code dataset + both notebooks), nothing is uploaded
+    python kaggle_nb/make.py build         # stage build/ (code dataset + the notebook), nothing is uploaded
     python kaggle_nb/make.py upload-code   # new version of the code dataset (creates it the first time)
-    python kaggle_nb/make.py push exp      # push + RUN the experiment notebook   (spends GPU quota)
-    python kaggle_nb/make.py push sub      # push + run the submission notebook   (spends GPU quota)
+    python kaggle_nb/make.py push exp      # push + RUN the notebook (spends GPU quota; resets the accelerator, so the user publishes it instead)
 
 Code lives in the dataset USER/gga-agent-code; the notebooks only attach it, so editing the agent never means
-editing a notebook. Experiment settings are in kaggle_nb/exp_config.json (baked into the experiment notebook).
+editing a notebook. ONE notebook does both jobs: Save & Run All plays exp_config.json's games; in the competition rerun
+(env KAGGLE_IS_COMPETITION_RERUN) it serves the agent named by exp_config 'submit_agent' instead. Settings: kaggle_nb/exp_config.json.
 """
 import json, shutil, subprocess, sys
 from pathlib import Path
@@ -56,26 +56,18 @@ subprocess.run(['nvidia-smi', '--query-gpu=name,memory.total', '--format=csv,noh
 '''
 
 EXPERIMENT = [SETUP, '''
-from lv import kserver
-harness = kserver.install_kit()
-server = kserver.start_server()
-''', '''
-import exp_run                      # from the code dataset: settings in exp_config.json, report at the end
-exp_run.main(code)
-''']
-
-SUBMISSION = [SETUP, '''
 import os
-os.environ['GGA_PROFILE'] = 'kaggle'
 from lv import kserver
-harness = kserver.harness()                                             # the gateway runs the games; no browser here
-sys.path.insert(0, str(harness))
+if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # submission rerun: the gateway runs the games, no browser here
+    os.environ['GGA_PROFILE'] = 'kaggle'
+    harness = kserver.harness()
+    sys.path.insert(0, str(harness))
+else:                                                                   # interactive / Save & Run All: we play the public games ourselves
+    harness = kserver.install_kit()
 server = kserver.start_server()
 ''', '''
-from agent_lv import Agent                                              # the submitted agent: built once, plays every game
-Path('/kaggle/working/agent.py').write_text('from __main__ import Agent\\n', encoding='utf-8')
-from kaggle_evaluation.gga.gga_inference_server import GGAInferenceServer
-GGAInferenceServer().run()
+import exp_run                      # from the code dataset: submission rerun -> serves the agent; otherwise plays exp_config.json and reports
+exp_run.main(code)
 ''']
 
 
@@ -98,12 +90,11 @@ def build():
         {"title": CODE_SLUG, "id": f"{USER}/{CODE_SLUG}", "licenses": [{"name": "CC0-1.0"}]}, indent=1))
     shutil.copy(HERE / "exp_run.py", code / "exp_run.py")
     shutil.copy(HERE / "exp_config.json", code / "exp_config.json")
-    for kind, slug, title, cells in (("exp", "gga-experiment-public-games", "GGA experiment public games", EXPERIMENT),
-                                     ("sub", "gga-submission", "GGA submission", SUBMISSION)):
-        d = BUILD / kind
-        d.mkdir()
-        (d / f"{slug}.ipynb").write_text(json.dumps(nb(cells), indent=1))
-        (d / "kernel-metadata.json").write_text(json.dumps(meta(slug, title, f"{slug}.ipynb"), indent=1))
+    d = BUILD / "exp"
+    d.mkdir()
+    slug = "gga-experiment-public-games"
+    (d / f"{slug}.ipynb").write_text(json.dumps(nb(EXPERIMENT), indent=1))
+    (d / "kernel-metadata.json").write_text(json.dumps(meta(slug, "GGA experiment public games", f"{slug}.ipynb"), indent=1))
     print("built", BUILD, "| code version", version_tag())
 
 
