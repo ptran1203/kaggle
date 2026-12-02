@@ -4,6 +4,6 @@
   "submit_agent": "agent_lv.py",
   "configs": {
     "general": {},
-    "codepolicy": {"_agent": "agent_code.py"}
+    "arms": {"_agent": "agent_code.py", "GGA_ARMS": "plain,see,code"}
   }
 }

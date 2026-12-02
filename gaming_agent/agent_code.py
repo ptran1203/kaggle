@@ -7,7 +7,7 @@ CPU every grid step; while it is static (menu, game over), the normal general ag
 The model writes the first policy from a gameplay screenshot + the brief + measured blobs (lv/scene.py), and rewrites it
 after every death with the outcome of the previous attempt (how long it survived).
 """
-import io, math, os, re, sys, time, traceback
+import io, math, os, random, re, sys, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +19,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from agent_lv import Agent as BaseAgent  # noqa: E402  (general agent: starts games, handles menus)
 from gga.protocol import Action  # noqa: E402
+from lv import core as C  # noqa: E402
 from lv import scene as S  # noqa: E402
 from lv.backend import MANAGER, action_prefix, server_json  # noqa: E402
 
@@ -28,6 +29,11 @@ SETTLE_S = 1.5            # write / rewrite only from a frame this far into a ru
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
                   "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter")}
+# Arms: strategies the agent can play in one attempt. GGA_ARMS="plain,see,code" lets it sample among them per game;
+# a single name fixes the strategy. Each arm sets knobs on lv.core before the attempt; "code" plays the written policy.
+ARM_KNOBS = {"general": {}, "plain": {"SEE": False}, "see": {"SEE": True}, "code": {}}
+ARMS = [a for a in os.environ.get("GGA_ARMS", "code").replace(" ", "").split(",") if a in ARM_KNOBS] or ["code"]
+ARM_TEMP = 0.5            # softmax temperature on the arms' mean survival (relative to the best arm)
 KEYS_OK = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter", "Shift", "Control"} | set("abcdefghijklmnopqrstuvwxyz")
 
 SYSTEM = """You write a Python control function for a real-time browser game. The function runs on the CPU every 0.2 seconds, so it must be fast and must never raise.
@@ -122,6 +128,10 @@ class Agent:
         self.trace = []                        # recent scenes, used to self-check new policies
         self.errors = 0
         self.last_keys = []
+        self.stats = {a: [] for a in ARMS}     # survival seconds per attempt, per arm
+        self.arm = ARMS[0]
+        self.used_policy = False
+        self.rng = random.Random(0)
 
     # -- screen state -----------------------------------------------------------------------------------
     def _alive(self, img, el):
@@ -134,6 +144,7 @@ class Agent:
             self.static_n = 0
             if not self.alive:
                 self.alive, self.alive_since = True, el
+                self.start_attempt()
         else:
             self.static_n += 1
             if self.alive and self.static_n >= 6:          # ~1.2 s without motion: the attempt ended
@@ -143,11 +154,33 @@ class Agent:
                     self.on_death(survived)
         return self.alive
 
+    def pick_arm(self):
+        """Every arm once, then sample by softmax of mean survival (relative to the best arm): good arms get most
+        attempts, the others keep a share. Score is the best single attempt, so trying the others costs little."""
+        untried = [a for a in ARMS if not self.stats[a]]
+        if untried:
+            return untried[0]
+        means = {a: sum(v) / len(v) for a, v in self.stats.items()}
+        top = max(means.values()) or 1.0
+        return self.rng.choices(ARMS, [math.exp(means[a] / top / ARM_TEMP) for a in ARMS])[0]
+
+    def start_attempt(self):
+        self.arm = self.pick_arm()
+        self.used_policy = False
+        for k, v in ARM_KNOBS[self.arm].items():
+            setattr(C, k, v)
+
     def on_death(self, survived):
-        if self.code:
+        if self.arm == "code" and not self.used_policy:        # no policy was ready: the general agent played, do not credit "code"
+            log(f"[attempt] arm=code had no policy yet, survived {survived:.1f}s (not counted)")
+            return
+        self.stats[self.arm].append(round(survived, 1))
+        summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}s" for a, v in self.stats.items() if v}
+        if self.arm == "code" and self.code:
             self.history.append((self.code, round(survived, 1)))
-            log(f"[attempt {len(self.history)}] survived {survived:.1f}s")
-        self.want_rewrite = True
+        log(f"[attempt] arm={self.arm} survived {survived:.1f}s | {summary}")
+        if self.arm == "code":
+            self.want_rewrite = True
 
     # -- policy writing ---------------------------------------------------------------------------------
     def _brief(self, info):
@@ -191,18 +224,19 @@ class Agent:
         if alive:
             self.prev_scene, self.prev_t = scn, el
             self.trace = (self.trace + [scn])[-60:]
-            if self.want_rewrite and self.pending is None and el - self.alive_since >= SETTLE_S:
+            if self.arm == "code" and self.want_rewrite and self.pending is None and el - self.alive_since >= SETTLE_S:
                 self.want_rewrite = False
                 self.pending = self._request(info, img, scn)
         else:
             self.prev_scene, self.prev_t = None, None
-        if alive and self.policy is not None:
+        if alive and self.arm == "code" and self.policy is not None:
             try:
                 keys = self.policy(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=el - self.alive_since))
                 keys = [k for k in (keys or []) if k in KEYS_OK][:3]
                 self.last_keys = keys
+                self.used_policy = True
                 a = Action("sequence", {"steps": [{"keys": keys, "duration_ms": 200}]})
-                a.meta = {"mode": "code", "cmd": "hold " + "+".join(keys) if keys else "none", "notes": (self.code or "")[:300],
+                a.meta = {"arm": "code", "mode": "code", "cmd": "hold " + "+".join(keys) if keys else "none", "notes": (self.code or "")[:300],
                           "reply": "", "frozen": 0}
                 return a
             except Exception as e:
@@ -210,4 +244,7 @@ class Agent:
                 if self.errors in (1, 20):
                     log(f"[policy error] {repr(e)[:160]}")
         a = self.base.step(obs, tools)
+        m = getattr(a, "meta", None) or {}
+        m["arm"] = self.arm
+        a.meta = m
         return a

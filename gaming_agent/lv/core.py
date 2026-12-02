@@ -86,11 +86,10 @@ How to play well:
 - The magenta grid lines are a coordinate aid, not part of the game.
 Reply with ONE line of commands and nothing else.'''
 
-SEE = os.environ.get('GGA_SEE', '1') == '1'          # the actor first writes one line on what it sees (GGA_SEE=0: commands only)
-if SEE:
-    SYSTEM_ACT = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
-        'Reply with exactly two lines. SEE: one short sentence on where the player is relative to the line, hazards or targets '
-        '(left/right/above/below, near/far) and the state of the game. ACT: ONE line of commands that reacts to what you saw.')
+SEE = os.environ.get('GGA_SEE', '1') == '1'          # the actor first writes one line on what it sees (GGA_SEE=0: commands only); agent_code arms flip it per attempt
+SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
+    'Reply with exactly two lines. SEE: one short sentence on where the player is relative to the line, hazards or targets '
+    '(left/right/above/below, near/far) and the state of the game. ACT: ONE line of commands that reacts to what you saw.')
 
 SYSTEM_PLAN = f'''You are an expert video-game player and coach for a real-time browser game you have never seen. You get screenshots from the last seconds (oldest first, the last one is NOW), the brief, your previous notes, and a log of recent inputs with how much the screen changed after each. Work out how this game is played and how to score more, then give the next inputs. The score counts in-game progress (points, money, levels, distance, ...); doing nothing scores 0.
 
@@ -822,7 +821,7 @@ class Agent:
             return self._scout_action(obs, tools, el, skey)
         else:
             self.mode = 'act'
-            text = MANAGER.generate(SYSTEM_ACT, [img], self._act_prompt(info, el, refused, skey), '',
+            text = MANAGER.generate(SYSTEM_ACT_SEE if SEE else SYSTEM_ACT, [img], self._act_prompt(info, el, refused, skey), '',
                                     T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
 
         if MARKS and self.marks:                     # LOCAL: mark N -> click at the box centre

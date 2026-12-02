@@ -143,6 +143,9 @@ def report(results, out_root):
         dec = [s for s in steps if s.get("tool")]
         print(len(steps), "frames,", len(dec), "decisions; modes:",
               dict(collections.Counter((s.get("meta") or {}).get("mode") for s in dec)))
+        arms = collections.Counter((s.get("meta") or {}).get("arm") for s in dec if (s.get("meta") or {}).get("arm"))
+        if arms:
+            print("decisions per arm:", dict(arms))
         seen = None
         for s in dec:
             notes = (s.get("meta") or {}).get("notes")
