@@ -19,8 +19,10 @@ def serve(code: Path, agent_file: str):
     GGAInferenceServer().run()
 
 
-def main(code: Path, **override):
-    """override replaces exp_config.json keys, e.g. main(code, games=["off_line"], minutes=2, configs={"general": {}})."""
+def main(code: Path, show=False, **override):
+    """override replaces exp_config.json keys, e.g. main(code, games=["off_line"], minutes=2, configs={"general": {}}).
+    show=True adds the live picture, the reply table and the replay player to the notebook (heavy: lags the page);
+    by default the notebook prints text only and the files (frames.zip, viewer.html, logs) are in the Output tab."""
     cfg = {**json.loads((code / "exp_config.json").read_text()), **override}
     Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")   # present in every saved version
     if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
@@ -39,7 +41,7 @@ def main(code: Path, **override):
             proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / agent),
                                      "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)],
                                     cwd=code, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            live(proc, out, f"{name} / {game}", cfg["minutes"] * 60 + 600)
+            live(proc, out, f"{name} / {game}", cfg["minutes"] * 60 + 600, show)
             so, se = proc.communicate()
             p = type("P", (), {"stdout": so or "", "stderr": se or ""})
             out.mkdir(parents=True, exist_ok=True)
@@ -50,7 +52,7 @@ def main(code: Path, **override):
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
     summary(results)
-    report(results, out_root)
+    report(results, out_root, show)
     pack(results, out_root)
     serve(code, cfg.get("submit_agent", "agent_lv.py"))      # off a rerun this only writes the placeholder submission.parquet that makes this version submittable
 
@@ -94,8 +96,19 @@ def summary(results):
     print("Scores are read on Kaggle by OCR (asteroid money, blarglike status line, cavebots HUD); `python rescore.py <dir>` re-checks them locally.")
 
 
-def live(proc, out, title, timeout_s):
-    """Refresh one picture in the notebook about once a second: the newest frame and the elapsed time."""
+def live(proc, out, title, timeout_s, show=False):
+    """Without show: one text line every 30 s. With show: refresh one picture about once a second (the newest frame)."""
+    if not show:
+        t0 = time.time()
+        while proc.poll() is None and time.time() - t0 < timeout_s:
+            time.sleep(1.0)
+            if int(time.time() - t0) % 30 == 0:
+                n = len(list((out / "frames").glob("*.jpg"))) if (out / "frames").exists() else 0
+                print(f"{title}: {time.time() - t0:5.0f}s, {n} frames", flush=True)
+                time.sleep(1.0)
+        if proc.poll() is None:
+            proc.kill()
+        return
     try:
         import io
         from IPython.display import Image as IPImage, display
@@ -126,7 +139,7 @@ def proc_wait(proc, timeout_s):
         proc.kill()
 
 
-def report(results, out_root):
+def report(results, out_root, show=False):
     """What the model said: mode counts, the planner's notes, and its latest replies, per run."""
     for r in results:
         out = out_root / f"{r['config']}__{r['game']}"
@@ -167,8 +180,9 @@ def report(results, out_root):
         if pl.exists():                                               # code-policy agent: what the model wrote, and how each attempt went
             txt = pl.read_text(errors="replace")
             print("--- policies the model wrote (and survival time per attempt):"); print(txt[:9000] + ("..." if len(txt) > 9000 else ""))
-        show_html(out, dec)
-        show_player(out, steps)
+        if show:
+            show_html(out, dec)
+            show_player(out, steps)
 
 
 def show_html(out, dec):
