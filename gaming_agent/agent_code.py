@@ -7,7 +7,7 @@ CPU every grid step; while it is static (menu, game over), the normal general ag
 The model writes the first policy from a gameplay screenshot + the brief + measured blobs (lv/scene.py), and rewrites it
 after every death with the outcome of the previous attempt (how long it survived).
 """
-import io, math, os, random, re, sys, time, traceback
+import collections, io, math, os, random, re, sys, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -131,6 +131,8 @@ class Agent:
         self.stats = {a: [] for a in ARMS}     # survival seconds per attempt, per arm
         self.arm = ARMS[0]
         self.used_policy = False
+        self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
+        C.MEMORY = ""
         self.rng = random.Random(0)
 
     # -- screen state -----------------------------------------------------------------------------------
@@ -167,13 +169,35 @@ class Agent:
     def start_attempt(self):
         self.arm = self.pick_arm()
         self.used_policy = False
+        self.ops = collections.Counter()
         for k, v in ARM_KNOBS[self.arm].items():
             setattr(C, k, v)
+
+    def note_cmd(self, cmd):
+        """Count what this attempt played (verb + key; waits and start taps left out) for the attempt memory."""
+        for part in re.split(r"[;|]", re.sub(r"^\[[\w+]+\]\s*", "", cmd or "")):
+            w = part.split()
+            if not w or w[0] in ("wait", "skip", "continue", "none"):
+                continue
+            key = " ".join(w[:2]) if w[0] in ("hold", "tap", "press", "key") else w[0]
+            if key not in ("tap Space", "tap Enter"):
+                self.ops[key] += 1
+
+    def remember(self, arm, survived):
+        """Memory shown to the planner and the actor: what each recent attempt did and how long it lasted."""
+        top = ", ".join(f"{k} x{n}" for k, n in self.ops.most_common(3)) or "nothing much"
+        self.attempts.append(dict(n=len(self.attempts) + 1, arm=arm, secs=round(survived, 1), ops=top))
+        best = max(self.attempts, key=lambda a: a["secs"])
+        rows = [f"  #{a['n']} ({a['arm']}): survived {a['secs']}s, mostly {a['ops']}" for a in self.attempts[-8:]]
+        C.MEMORY = ("Earlier attempts in this game (survival time is the progress measure):" + chr(10) + chr(10).join(rows) + chr(10)
+                    + f"Best so far: #{best['n']} ({best['secs']}s). Do more of what the best attempt did and change what the short attempts did.")
 
     def on_death(self, survived):
         if self.arm == "code" and not self.used_policy:        # no policy was ready: the general agent played, do not credit "code"
             log(f"[attempt] arm=code had no policy yet, survived {survived:.1f}s (not counted)")
+            self.remember("general", survived)
             return
+        self.remember(self.arm, survived)
         self.stats[self.arm].append(round(survived, 1))
         summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}s" for a, v in self.stats.items() if v}
         if self.arm == "code" and self.code:
@@ -235,6 +259,7 @@ class Agent:
                 keys = [k for k in (keys or []) if k in KEYS_OK][:3]
                 self.last_keys = keys
                 self.used_policy = True
+                self.note_cmd("hold " + "+".join(keys) if keys else "none")
                 a = Action("sequence", {"steps": [{"keys": keys, "duration_ms": 200}]})
                 a.meta = {"arm": "code", "mode": "code", "cmd": "hold " + "+".join(keys) if keys else "none", "notes": (self.code or "")[:300],
                           "reply": "", "frozen": 0}
@@ -245,6 +270,8 @@ class Agent:
                     log(f"[policy error] {repr(e)[:160]}")
         a = self.base.step(obs, tools)
         m = getattr(a, "meta", None) or {}
+        if self.alive:
+            self.note_cmd(str(m.get("cmd") or ""))
         m["arm"] = self.arm
         a.meta = m
         return a

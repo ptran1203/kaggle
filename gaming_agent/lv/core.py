@@ -87,6 +87,7 @@ How to play well:
 Reply with ONE line of commands and nothing else.'''
 
 SEE = os.environ.get('GGA_SEE', '1') == '1'          # the actor first writes one line on what it sees (GGA_SEE=0: commands only); agent_code arms flip it per attempt
+MEMORY = ''      # what earlier attempts in this game did and how long they lasted; agent_code keeps it up to date
 SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
     'Reply with exactly two lines. SEE: one short sentence on where the player is relative to the line, hazards or targets '
     '(left/right/above/below, near/far) and the state of the game. ACT: ONE line of commands that reacts to what you saw.')
@@ -956,6 +957,8 @@ class Agent:
         text = [self._brief(info), self._time(info, el)]
         if self.notes:
             text.append('NOTES from your coach:\n' + self.notes)
+        if MEMORY:
+            text.append(MEMORY)
         text.append('Recent inputs (oldest first):\n' + self._log_text(4))
         w = self._warnings(refused, skey)
         if w:
@@ -974,6 +977,8 @@ class Agent:
         text = [self._brief(info), self._time(info, el)]
         if self.notes:
             text.append('Your previous notes:\n' + self.notes)
+        if MEMORY:
+            text.append(MEMORY)
         if self.scores:
             text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
         text.append('Recent inputs (oldest first):\n' + self._log_text(8))
