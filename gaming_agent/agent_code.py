@@ -31,9 +31,10 @@ SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__buil
                   "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter")}
 # Arms: strategies the agent can play in one attempt. GGA_ARMS="plain,see,code" lets it sample among them per game;
 # a single name fixes the strategy. Each arm sets knobs on lv.core before the attempt; "code" plays the written policy.
-ARM_KNOBS = {"general": {}, "plain": {"SEE": False}, "see": {"SEE": True}, "code": {}}
+ARM_KNOBS = {"general": {}, "plain": {"SEE": False}, "see": {"SEE": True}, "code": {}, "idle": {}}   # idle: press nothing (baseline)
 ARMS = [a for a in os.environ.get("GGA_ARMS", "code").replace(" ", "").split(",") if a in ARM_KNOBS] or ["code"]
 ARM_TEMP = 0.5            # softmax temperature on the arms' mean survival (relative to the best arm)
+MOUSE = {"Mouse": "left", "RightMouse": "right"}
 KEYS_OK = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter", "Shift", "Control"} | set("abcdefghijklmnopqrstuvwxyz")
 
 SYSTEM = """You write a Python control function for a real-time browser game. The function runs on the CPU every 0.2 seconds, so it must be fast and must never raise.
@@ -43,10 +44,14 @@ def policy(scene):
     # scene.blobs: list of dicts with keys name (colour word), cx, cy (centre, pixels, y grows downward), w, h, area,
     #              vx, vy (velocity in pixels per second, 0 if unknown)
     # scene.t: seconds since this attempt began
-    # return: a list of keys to HOLD for the next 0.2 s, e.g. ['ArrowLeft'] or ['ArrowRight', 'ArrowUp'] or [] for none
-    # allowed keys: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Shift Control and single letters a-z
+    # return: keys, or (keys, aim)
+    #   keys: list of keys to HOLD for the next 0.2 s, e.g. ['ArrowLeft'] or ['ArrowRight', 'ArrowUp'] or [] for none.
+    #         Allowed: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Shift Control, single letters a-z, and
+    #         'Mouse' (hold the left mouse button, e.g. to fire) or 'RightMouse'
+    #   aim: optional (x, y) in screenshot pixels to point the mouse at, e.g. the nearest enemy
+    #   example with the mouse: return ['ArrowLeft', 'Mouse'], (enemy['cx'], enemy['cy'])
 
-Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Keep it under 60 lines. Output only the code."""
+Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Use the mouse only if the Controls in the brief say the game uses it. Keep it under 60 lines. Output only the code."""
 
 
 def compile_policy(code):
@@ -65,21 +70,35 @@ def ask_model(system, text, image):
     return "def policy(scene):\n" + r["content"].rstrip()
 
 
+def parse_out(res, w, h):
+    """Policy output -> (keys, buttons, aim). `res` is keys or (keys, (x, y)); 'Mouse'/'RightMouse' in keys hold that button."""
+    aim = None
+    if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], (list, tuple)):
+        res, aim = res
+    if res is None:
+        res = []
+    if not isinstance(res, (list, tuple)) or any(k not in KEYS_OK and k not in MOUSE for k in res):
+        raise ValueError(f"returned {str(res)[:80]}, which is not a list of allowed key names")
+    buttons = [MOUSE[k] for k in res if k in MOUSE]
+    keys = [k for k in res if k in KEYS_OK][:3]
+    if aim is not None:
+        aim = (max(0, min(w - 1, int(aim[0]))), max(0, min(h - 1, int(aim[1]))))
+    return keys, buttons, aim
+
+
 def self_check(fn, trace, first_try):
     """Run a compiled policy on recorded scenes. Returns None if fine, else a sentence telling the model what is wrong."""
     outs, t0 = [], time.time()
     for scn in trace:
         try:
-            keys = fn(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=1.0))
+            keys, buttons, aim = parse_out(fn(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=1.0)), scn["w"], scn["h"])
         except Exception as e:
-            return f"it raised {repr(e)[:120]} on a recorded scene"
-        if not isinstance(keys, (list, tuple)) or any(k not in KEYS_OK for k in keys):
-            return f"it returned {str(keys)[:80]}, which is not a list of allowed key names"
-        outs.append(tuple(keys))
+            return f"it raised or returned something invalid ({repr(e)[:120]}) on a recorded scene"
+        outs.append((tuple(keys), tuple(buttons), aim))
     if time.time() - t0 > 0.5:
         return "it is too slow (must take a few milliseconds per call)"
     if first_try and len(outs) >= 8 and len(set(outs)) == 1:
-        return f"it returns the same keys {list(outs[0])} for every recorded scene, so it does not react to the objects"
+        return f"it returns the same output {list(outs[0][0])} for every recorded scene, so it does not react to the objects"
     return None
 
 
@@ -128,7 +147,9 @@ class Agent:
         self.trace = []                        # recent scenes, used to self-check new policies
         self.errors = 0
         self.last_keys = []
-        self.stats = {a: [] for a in ARMS}     # survival seconds per attempt, per arm
+        self.stats = {a: [] for a in ARMS}     # per arm: (survival seconds, planner score reading or None) per attempt
+        self.duds = collections.Counter()      # attempts of an arm that could not be credited to it
+        self.candidate, self.fails, self.score_n0 = None, 0, 0   # newest policy rewrite (trial), failed writes
         self.arm = ARMS[0]
         self.used_policy = False
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
@@ -156,22 +177,57 @@ class Agent:
                     self.on_death(survived)
         return self.alive
 
+    def _rewards(self):
+        """Per-arm reward lists. Survival time is the default; the planner's SCORE readings replace it only when every
+        attempt so far (all arms) has one, so the two scales are never mixed."""
+        entries = [e for v in self.stats.values() for e in v]
+        use_score = bool(entries) and all(e[1] is not None for e in entries)
+        return {a: [e[1] if use_score else e[0] for e in v] for a, v in self.stats.items()}, use_score
+
     def pick_arm(self):
-        """Every arm once, then sample by softmax of mean survival (relative to the best arm): good arms get most
-        attempts, the others keep a share. Score is the best single attempt, so trying the others costs little."""
-        untried = [a for a in ARMS if not self.stats[a]]
+        """Every arm once, then sample by softmax of mean reward (relative to the best arm): good arms get most attempts,
+        the others keep a share. Score is the best single attempt, so trying the others costs little. "code" waits for a policy."""
+        cands = [a for a in ARMS if a != "code" or self.policy is not None]
+        untried = [a for a in cands if not self.stats[a] and self.duds[a] < 2]
         if untried:
             return untried[0]
-        means = {a: sum(v) / len(v) for a, v in self.stats.items()}
+        rewards, _ = self._rewards()
+        means = {a: sum(v) / len(v) for a, v in rewards.items() if v and a in cands}
+        if not means:
+            return cands[0]
         top = max(means.values()) or 1.0
-        return self.rng.choices(ARMS, [math.exp(means[a] / top / ARM_TEMP) for a in ARMS])[0]
+        arms = list(means)
+        return self.rng.choices(arms, [math.exp(means[a] / top / ARM_TEMP) for a in arms])[0]
 
     def start_attempt(self):
         self.arm = self.pick_arm()
         self.used_policy = False
         self.ops = collections.Counter()
+        g = self.base.general
+        self.score_n0 = len(g.scores) if g is not None else 0
+        if self.policy is None and "code" in ARMS and self.fails < 3:
+            self.want_rewrite = True                           # (re)try writing the first policy during this attempt
+        if self.arm == "code":
+            if self.candidate is not None:                     # trial of the newest rewrite for one attempt
+                (self.code, self.policy), self.candidate = self.candidate, None
+            elif self.history:                                 # otherwise play the best policy seen so far
+                best = max(self.history, key=lambda h: h[1])
+                self.code, self.policy = best[0], best[2]
         for k, v in ARM_KNOBS[self.arm].items():
             setattr(C, k, v)
+
+    def attempt_score(self):
+        """Largest number the planner read as the score during this attempt (None if it read none)."""
+        g = self.base.general
+        vals = []
+        for _, text in (g.scores[self.score_n0:] if g is not None else []):
+            m = re.search(r"\d[\d,]*\.?\d*", text)
+            if m:
+                try:
+                    vals.append(float(m.group(0).replace(",", "")))
+                except ValueError:
+                    pass
+        return max(vals) if vals else None
 
     def note_cmd(self, cmd):
         """Count what this attempt played (verb + key; waits and start taps left out) for the attempt memory."""
@@ -183,27 +239,31 @@ class Agent:
             if key not in ("tap Space", "tap Enter"):
                 self.ops[key] += 1
 
-    def remember(self, arm, survived):
+    def remember(self, arm, survived, score=None):
         """Memory shown to the planner and the actor: what each recent attempt did and how long it lasted."""
         top = ", ".join(f"{k} x{n}" for k, n in self.ops.most_common(3)) or "nothing much"
-        self.attempts.append(dict(n=len(self.attempts) + 1, arm=arm, secs=round(survived, 1), ops=top))
+        self.attempts.append(dict(n=len(self.attempts) + 1, arm=arm, secs=round(survived, 1), ops=top, score=score))
         best = max(self.attempts, key=lambda a: a["secs"])
-        rows = [f"  #{a['n']} ({a['arm']}): survived {a['secs']}s, mostly {a['ops']}" for a in self.attempts[-8:]]
+        rows = [f"  #{a['n']} ({a['arm']}): survived {a['secs']}s" + (f", score {a['score']:g}" if a['score'] is not None else "")
+                + f", mostly {a['ops']}" for a in self.attempts[-8:]]
         C.MEMORY = ("Earlier attempts in this game (survival time is the progress measure):" + chr(10) + chr(10).join(rows) + chr(10)
                     + f"Best so far: #{best['n']} ({best['secs']}s). Do more of what the best attempt did and change what the short attempts did.")
 
     def on_death(self, survived):
-        if self.arm == "code" and not self.used_policy:        # no policy was ready: the general agent played, do not credit "code"
-            log(f"[attempt] arm=code had no policy yet, survived {survived:.1f}s (not counted)")
-            self.remember("general", survived)
+        score = self.attempt_score()
+        if self.arm == "code" and not self.used_policy:        # no policy ran: the general agent played, do not credit "code"
+            self.duds["code"] += 1
+            log(f"[attempt] arm=code had no working policy, survived {survived:.1f}s (not counted)")
+            self.remember("general", survived, score)
             return
-        self.remember(self.arm, survived)
-        self.stats[self.arm].append(round(survived, 1))
-        summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}s" for a, v in self.stats.items() if v}
+        self.remember(self.arm, survived, score)
+        self.stats[self.arm].append((round(survived, 1), score))
+        rewards, use_score = self._rewards()
+        summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}" for a, v in rewards.items() if v}
         if self.arm == "code" and self.code:
-            self.history.append((self.code, round(survived, 1)))
-        log(f"[attempt] arm={self.arm} survived {survived:.1f}s | {summary}")
-        if self.arm == "code":
+            self.history.append((self.code, round(survived, 1), self.policy))
+        log(f"[attempt] arm={self.arm} survived {survived:.1f}s score={score} | reward={'score' if use_score else 'survival'} {summary}")
+        if self.arm == "code" and self.candidate is None and self.fails < 3:
             self.want_rewrite = True
 
     # -- policy writing ---------------------------------------------------------------------------------
@@ -213,7 +273,7 @@ class Agent:
     def _request(self, info, img, scn):
         text = [self._brief(info), "Blobs measured now (pixel coordinates):", S.describe(scn)]
         if self.history:
-            code, secs = max(self.history, key=lambda h: h[1])
+            code, secs, _ = max(self.history, key=lambda h: h[1])
             last = self.history[-1][1]
             text.append(f"Your best policy so far ran {secs} s before the attempt ended (the last attempt ran {last} s, "
                         f"{len(self.history)} attempts). The best one was:" + chr(10) + "```python" + chr(10) + code + chr(10) + "```")
@@ -227,10 +287,15 @@ class Agent:
         if self.pending is not None and self.pending.done():
             try:
                 code, fn, tries = self.pending.result()
-                self.policy, self.code, self.errors = fn, code, 0
+                if self.policy is None:
+                    self.policy, self.code = fn, code
+                else:
+                    self.candidate = (code, fn)                 # played for one attempt as a trial, then the best is kept
+                self.errors, self.fails = 0, 0
                 log(f"[new policy #{len(self.history) + 1}, accepted after {tries + 1} tries]\n{code}\n")
             except Exception as e:
-                log(f"[policy rejected] {repr(e)[:200]}")
+                self.fails += 1
+                log(f"[policy rejected, {self.fails} in a row] {repr(e)[:200]}")
             self.pending = None
 
     # -- Agent API --------------------------------------------------------------------------------------
@@ -248,21 +313,29 @@ class Agent:
         if alive:
             self.prev_scene, self.prev_t = scn, el
             self.trace = (self.trace + [scn])[-60:]
-            if self.arm == "code" and self.want_rewrite and self.pending is None and el - self.alive_since >= SETTLE_S:
+            wants = "code" in ARMS and (self.arm == "code" or self.policy is None)
+            if wants and self.want_rewrite and self.pending is None and self.candidate is None and el - self.alive_since >= SETTLE_S:
                 self.want_rewrite = False
                 self.pending = self._request(info, img, scn)
         else:
             self.prev_scene, self.prev_t = None, None
+        if alive and self.arm == "idle":                      # baseline: press nothing while the game runs
+            a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
+            a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
+            return a
         if alive and self.arm == "code" and self.policy is not None:
             try:
-                keys = self.policy(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=el - self.alive_since))
-                keys = [k for k in (keys or []) if k in KEYS_OK][:3]
+                keys, buttons, aim = parse_out(self.policy(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=el - self.alive_since)),
+                                               scn["w"], scn["h"])
                 self.last_keys = keys
                 self.used_policy = True
-                self.note_cmd("hold " + "+".join(keys) if keys else "none")
-                a = Action("sequence", {"steps": [{"keys": keys, "duration_ms": 200}]})
-                a.meta = {"arm": "code", "mode": "code", "cmd": "hold " + "+".join(keys) if keys else "none", "notes": (self.code or "")[:300],
-                          "reply": "", "frozen": 0}
+                cmd = "hold " + "+".join(keys + [b.title() + "Mouse" for b in buttons]) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
+                self.note_cmd(cmd)
+                step = {"keys": keys, "buttons": buttons, "duration_ms": 200}
+                if aim:
+                    step["x"], step["y"] = aim
+                a = Action("sequence", {"steps": [step]})
+                a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0}
                 return a
             except Exception as e:
                 self.errors += 1
