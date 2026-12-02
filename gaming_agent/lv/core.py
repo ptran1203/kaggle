@@ -80,6 +80,7 @@ SYSTEM_ACT = f'''You are an expert video-game player controlling a real-time bro
 How to play well:
 - Follow the brief, the controls, and the NOTES from your coach.
 - If a title, menu, pause, level-complete or game-over screen shows, get back into play: click its button (Play, Start, Retry, Continue, OK, Next) or press the key it names (often Enter or Space).
+- The game starts on the FIRST press and does not wait for you: press the start key ONCE and put the first gameplay inputs, chosen from what you see now, in the SAME line. Never repeat the start key. A line made of waits does nothing.
 - Click exactly on the centre of the buttons and targets you see.
 - If recent inputs caused no visible change, do something different.
 - The magenta grid lines are a coordinate aid, not part of the game.
@@ -97,7 +98,7 @@ Tactics by kind of game:
 - Racing / driving: hold accelerate, steer to stay on the track.
 - Roguelike / adventure / exploration: explore, fight, pick up items, take exits or stairs to progress, avoid dying.
 - Sports / physics / rhythm / typing: time inputs to what the screen shows.
-- Title / menu / game-over screens: click Play/Start/Retry or press the key shown (Enter, Space).
+- Title / menu / game-over screens: click Play/Start/Retry or press the key shown (Enter, Space). The game starts at once and does not wait: ACT must press the start key ONCE and already include the first gameplay inputs. PLAN must say what to do AFTER the start, never just "press Space".
 
 Reflect like a coach reviewing a replay: if the score stopped rising, a life was lost or the game ended, say in LEARNED what caused it and how to avoid it; keep what worked, drop what did not. Ignore the magenta grid lines, they are not part of the game.
 
@@ -241,6 +242,29 @@ def parse_program(text):
         if len(ops) >= 12:
             break
     return ops
+
+
+START_KEYS = {'Space', 'Enter'}
+
+
+def sanitize(ops):
+    """FIX: actor lines that mash the start key or do nothing. Start-key taps count once per line (the game starts on the
+    first press); a line with no real input becomes empty so the normal empty-reply path (repeat / probe) takes over."""
+    out, started = [], False
+    for o in ops:
+        if o['op'] in ('tap', 'hold'):                       # keys the harness rejects (e.g. an em dash) would skip the step
+            keys = [k for k in ([o['key']] if o['op'] == 'tap' else o['keys']) if k.isascii() and k.isprintable()]
+            if not keys:
+                continue
+            if o['op'] == 'hold':
+                o = dict(o, keys=keys)
+        if o['op'] == 'tap' and o['key'] in START_KEYS:
+            if started:
+                continue
+            started, o = True, dict(o, n=1)
+        out.append(o)
+    real = [o for o in out if o['op'] not in ('wait', 'continue') and not (o['op'] == 'hold' and not o['keys'] and not o['buttons'] and not o['xy'])]
+    return out if real or any(o['op'] == 'continue' for o in out) else []
 
 
 def fmt_program(ops):
@@ -798,7 +822,7 @@ class Agent:
         if MARKS and self.marks:                     # LOCAL: mark N -> click at the box centre
             by_n = {n: (x, y) for n, x, y, _ in self.marks}
             text = re.sub(r'mark\s+(\d)', lambda m: 'click %d %d' % by_n[int(m.group(1))] if int(m.group(1)) in by_n else '', text)
-        ops = adapt_keys(parse_program(text), self.brief)
+        ops = sanitize(adapt_keys(parse_program(text), self.brief))   # FIX: no start-key spam, no all-wait lines
         if not ops:                          # empty / unparseable reply: keep playing instead of skip
             if self.last_good and self.frozen < 2:
                 ops, self.mode = copy.deepcopy(self.last_good), self.mode + '+repeat'
