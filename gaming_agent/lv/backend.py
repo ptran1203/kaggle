@@ -35,6 +35,12 @@ if _MARKS:
     ACTION_GRAMMAR = ACTION_GRAMMAR.replace('| "type " printable', '| "type " printable | "mark " [1-9]')
 
 
+# "see" mode: the actor first states in one short line what it sees, then gives the commands (same command grammar)
+SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (
+    'root ::= seen "\\n" "ACT: " program\n'
+    "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1,90}\n")
+
+
 def server_json(path, body=None, timeout=60):
     encoded = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(ADDRESS + path, data=encoded, headers={"Content-Type": "application/json"})
@@ -117,6 +123,14 @@ class VisualBackend:
                 grammar=ACTION_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new),
                 cache_prompt=True, stop=["\n", "<|end_message|>"]))
             self.last_reply = result["content"].strip()
+            return self.last_reply
+        if mode == "see":
+            prefix = action_prefix(system, text, self.marker, len(frames), lead="SEE: ")
+            result = server_json("/completion", dict(
+                prompt=dict(prompt_string=prefix, multimodal_data=frames),
+                grammar=SEE_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new) + 28,
+                cache_prompt=True, stop=["<|end_message|>"]))
+            self.last_reply = "SEE: " + result["content"].strip()
             return self.last_reply
         # LOCAL: plans use the same native /completion route as actions (the chat route returned only
         # <|content_thinking|> tokens on stock llama.cpp), prefilled with "SCREEN: ", no grammar.
