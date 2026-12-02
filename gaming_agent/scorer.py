@@ -49,7 +49,7 @@ class Scorer:
             v = page.evaluate("typeof score==='number' ? Math.floor(score/10) : null")
             return float(v) if v is not None else None
         if g == "asteroid_capitalist":
-            nums = re.findall(r"\d+", _ocr(jpg, (540, 0, 740, 50)))
+            nums = re.findall(r"\d+", _ocr(jpg, (604, 0, 780, 50)))   # starts right of the "$" glyph: OCR read it as a 5 (360 -> 5360)
             return float(nums[-1]) if nums else None
         if g == "blarglike":
             m = re.search(r"(?<!High )Score\W*(\d+)", _ocr(jpg, (60, 0, 820, 40)), re.I)
