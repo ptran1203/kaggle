@@ -19,8 +19,9 @@ def serve(code: Path, agent_file: str):
     GGAInferenceServer().run()
 
 
-def main(code: Path):
-    cfg = json.loads((code / "exp_config.json").read_text())
+def main(code: Path, **override):
+    """override replaces exp_config.json keys, e.g. main(code, games=["off_line"], minutes=2, configs={"general": {}})."""
+    cfg = {**json.loads((code / "exp_config.json").read_text()), **override}
     Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")   # present in every saved version
     if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
         return serve(code, cfg.get("submit_agent", "agent_lv.py"))
