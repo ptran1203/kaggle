@@ -112,7 +112,7 @@ def live(proc, out, title, timeout_s, show=False):
             time.sleep(1.0)
             if int(time.time() - t0) % 30 == 0:
                 n = len(list((out / "frames").glob("*.jpg"))) if (out / "frames").exists() else 0
-                print(f"{title}: {time.time() - t0:5.0f}s, {n} frames", flush=True)
+                print(f"{title}: {time.time() - t0:5.0f}s" + (f", {n} frames" if (out / "frames").exists() else ""), flush=True)
                 time.sleep(1.0)
         if proc.poll() is None:
             proc.kill()
