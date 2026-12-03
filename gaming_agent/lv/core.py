@@ -92,6 +92,11 @@ SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing
     'Reply with exactly two lines. SEE: one short sentence on where the player is relative to the line, hazards or targets '
     '(left/right/above/below, near/far) and the state of the game. ACT: ONE line of commands that reacts to what you saw.')
 
+AHEAD = os.environ.get('GGA_AHEAD', '0') == '1'      # time-aware actor: two screenshots (before, NOW) + measured reply delay, it predicts where things will be when its inputs land
+SYSTEM_ACT_AHEAD = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
+    'Reply with exactly two lines. SEE: ONE short sentence that predicts the situation when your inputs land (what moves where, how fast, '
+    'where the player will be, what to reach or avoid then). ACT: ONE line of commands for THAT moment, not for the screenshot as it is now.')
+
 SYSTEM_PLAN = f'''You are an expert video-game player and coach for a real-time browser game you have never seen. You get screenshots from the last seconds (oldest first, the last one is NOW), the brief, your previous notes, and a log of recent inputs with how much the screen changed after each. Work out how this game is played and how to score more, then give the next inputs. The score counts in-game progress (points, money, levels, distance, ...); doing nothing scores 0.
 
 {COMMANDS}
@@ -863,8 +868,11 @@ class Agent:
             return self._scout_action(obs, tools, el, skey)
         else:
             self.mode = 'act'
-            text = MANAGER.generate(SYSTEM_ACT_SEE if SEE else SYSTEM_ACT, [img], self._act_prompt(info, el, refused, skey), '',
-                                    T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
+            if AHEAD:
+                text = MANAGER.generate(SYSTEM_ACT_AHEAD, *self._ahead_inputs(info, el, refused, skey, img), '', T('ACT_MAX_TOKENS'), 'see')
+            else:
+                text = MANAGER.generate(SYSTEM_ACT_SEE if SEE else SYSTEM_ACT, [img], self._act_prompt(info, el, refused, skey), '',
+                                        T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
 
         if MARKS and self.marks:                     # LOCAL: mark N -> click at the box centre
             by_n = {n: (x, y) for n, x, y, _ in self.marks}
@@ -884,6 +892,25 @@ class Agent:
         self.log.append({'t': el, 'cmd': cmd, 'change': None, 'key': skey if ops else None,
                          'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None})
         return action
+
+    def _ahead_inputs(self, info, el, refused, skey, img):
+        """(images, prompt) for the time-aware actor: an older screenshot (~0.6 s back) and NOW, plus how long a reply takes to land."""
+        from lv.backend import TIMINGS
+        recent = TIMINGS['see'][-5:]
+        lag = (sum(recent) / len(recent) if recent else 0.6) + 0.2          # model call + wait for the next 200 ms tick
+        old = None
+        for t, im in reversed(list(self.frames)[:-1]):
+            if el - t >= 0.5:
+                old = (t, im)
+                break
+        text = self._act_prompt(info, el, refused, skey).rsplit('The screenshot is NOW. Your commands:', 1)[0]
+        if old is None:
+            text += f'Your reply takes about {lag:.1f} s to reach the game, so the screenshot is already that old when your inputs land.'
+            return [img], text + chr(10) + 'The screenshot is NOW. Your commands:'
+        text += (f'Two screenshots: the first is {el - old[0]:.1f} s ago, the second is NOW. Compare them to see what moves and how fast. '
+                 f'Your reply takes about {lag:.1f} s to reach the game, so what you see NOW is already {lag:.1f} s old when your inputs land: '
+                 'extrapolate the movement and act for that moment.')
+        return [old[1], img], text + chr(10) + 'Your commands:'
 
     def _ocr_action(self, obs, tools, el, skey):
         """A frozen screen that names a way forward (a Play button, 'press Space'): try that exactly, once each."""

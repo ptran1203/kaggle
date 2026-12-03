@@ -91,6 +91,12 @@ class Player:
         self.buttons = set(buttons)
 
     def start(self, program, now):
+        if program and sum(d for *_, d in program) < 0.2:      # shorter than one tick: run it in place so short taps keep their length
+            for keys, buttons, xy, dur in program:
+                self.set_state(keys, buttons, xy)
+                if dur > 0:
+                    self.page.wait_for_timeout(dur * 1000)
+            return
         self.events, t = [], now
         for keys, buttons, xy, dur in program:
             self.events.append((t, keys, buttons, xy)); t += dur
