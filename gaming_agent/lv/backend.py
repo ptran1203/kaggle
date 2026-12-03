@@ -31,8 +31,10 @@ button ::= key | "Mouse" | "RightMouse"
 key ::= "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space" | "Enter" | "Escape" | "Shift" | "Tab" | "Backspace" | "Control" | "Alt" | "Digit" [0-9] | [a-zA-Z]
 printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
 '''
+if os.environ.get('GGA_ONE', '0') == '1':      # one command per reply (the frame lab showed chained commands wiggle and do worse than idle)
+    ACTION_GRAMMAR = ACTION_GRAMMAR.replace('command ("; " command){0,3}', 'command')
 if _MARKS:
-    ACTION_GRAMMAR = ACTION_GRAMMAR.replace('| "type " printable', '| "type " printable | "mark " [1-9]')
+    ACTION_GRAMMAR =ACTION_GRAMMAR.replace('| "type " printable', '| "type " printable | "mark " [1-9]')
 
 
 # "see" mode: the actor first states in one short line what it sees, then gives the commands (same command grammar)
