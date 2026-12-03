@@ -14,7 +14,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from PIL import Image  # noqa: E402
 from gga.protocol import Action  # noqa: E402
-from lv.backend import server_json  # noqa: E402
+from lv.backend import TIMINGS, server_json  # noqa: E402
 
 SIZE = (1120, 700)
 KEYMAP = {"space": "Space", "enter": "Enter", "return": "Enter", "left": "ArrowLeft", "right": "ArrowRight", "up": "ArrowUp",
@@ -84,6 +84,7 @@ class Agent:
         except Exception as e:                                           # server hiccup: do nothing this step
             a = Action("skip", {}); a.meta = {"mode": "uitars", "cmd": "error " + repr(e)[:80], "notes": "", "reply": "", "frozen": 0}
             return a
+        TIMINGS["uitars"].append(time.time() - t0)
         kind, arg = parse(reply)
         fx, fy = W / SIZE[0], H / SIZE[1]
         if kind in ("click", "dbl", "rclick"):

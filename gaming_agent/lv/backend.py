@@ -64,6 +64,8 @@ def server_args():
             "--chat-template-kwargs", '{"reasoning_effort":"none"}', "--no-webui"]
 
 
+import collections
+TIMINGS = collections.defaultdict(list)             # model-call durations (s) per kind of call
 PROMPT = os.environ.get("GGA_PROMPT", "inkling")   # "inkling" (native format) or "chatml" (Qwen3.5, thinking off)
 STOPS = ["<|end_message|>", "<|im_end|>"]
 
@@ -118,6 +120,13 @@ class VisualBackend:
         return self.marker is not None and (self.proc is None or self.proc.poll() is None)
 
     def generate(self, system, images, text, prefill, max_new, mode, budget=None):
+        t0 = time.time()
+        try:
+            return self._generate(system, images, text, prefill, max_new, mode, budget)
+        finally:
+            TIMINGS[mode].append(time.time() - t0)       # seconds per model call, by mode (line / see / plan); written to timings.json by play.py
+
+    def _generate(self, system, images, text, prefill, max_new, mode, budget=None):
         frames = []
         for image in images:
             buf = io.BytesIO()

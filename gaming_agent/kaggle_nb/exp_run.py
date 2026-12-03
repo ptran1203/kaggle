@@ -61,6 +61,7 @@ def main(code: Path, show=False, frames=False, **override):
     summary(results)
     report(results, out_root, show)
     pack(results, out_root)
+    speed_table(results, out_root)
     serve(code, cfg.get("submit_agent", "agent_lv.py"))      # off a rerun this only writes the placeholder submission.parquet that makes this version submittable
 
 
@@ -259,3 +260,49 @@ show(0); loop();})();
 </script>""" % (width + 40, len(frames) - 1, _json.dumps(frames), _json.dumps(info))
     (out / "player.html").write_text(page)
     display(HTML(page))
+
+
+def speed_table(results, out_root):
+    """Two tables at the end of the notebook: raw vs normalised score per run, and how long each kind of model call took
+    (plan, act, SEE line, policy writing, UI-TARS) plus the time from observation to action per decision."""
+    import statistics
+    import pandas as pd
+
+    def pct(v, q):
+        v = sorted(v)
+        return v[min(len(v) - 1, int(q * len(v)))] if v else None
+
+    score_rows, speed_rows = [], []
+    for r in results:
+        out = out_root / f"{r['config']}__{r['game']}"
+        score_rows.append({"config": r["config"], "game": r["game"], "raw_best": round(r["raw_best"], 1) if isinstance(r.get("raw_best"), (int, float)) else None,
+                           "normalised": round(r["score"], 3) if isinstance(r.get("score"), (int, float)) else None})
+        steps, lat = [], []
+        try:
+            text = (out / "steps.js").read_text(errors="replace")
+            steps = json.loads(text[text.index("const STEPS=") + 12:text.rindex("]") + 1])
+            lat = [s["lat"] for s in steps if "lat" in s]
+        except Exception:
+            pass
+        row = {"config": r["config"], "game": r["game"], "decisions": sum(1 for s in steps if s.get("tool")),
+               "per_min": round(sum(1 for s in steps if s.get("tool")) / max(r.get("seconds", 300) / 60, 1e-9), 1)}
+        try:
+            timings = json.loads((out / "timings.json").read_text())
+        except Exception:
+            timings = {}
+        names = {"line": "act", "see": "act+SEE", "plan": "plan", "policy": "policy", "observe": "observe", "uitars": "uitars"}
+        for key, label in names.items():
+            v = timings.get(key, [])
+            if v:
+                row[f"{label} n"] = len(v)
+                row[f"{label} mean s"] = round(statistics.mean(v), 2)
+                row[f"{label} p90 s"] = round(pct(v, 0.9), 2)
+        if lat:
+            row["obs->action mean s"] = round(statistics.mean(lat), 2)
+            row["obs->action p90 s"] = round(pct(lat, 0.9), 2)
+        speed_rows.append(row)
+    pd.set_option("display.width", 250, "display.max_columns", 40)
+    print("\n" + "=" * 100 + "\nSCORES: raw (game units: off_line points, asteroid money, blarglike score, cavebots seconds survived) vs normalised 0-1")
+    print(pd.DataFrame(score_rows).to_string(index=False))
+    print("\nSPEED: decisions per minute, and seconds per model call (n, mean, p90) by kind; obs->action = time from a screenshot to the action that answers it")
+    print(pd.DataFrame(speed_rows).fillna("").to_string(index=False))

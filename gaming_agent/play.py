@@ -168,6 +168,7 @@ def main():
                     act = fut.result()
                     params = validate(act.tool, act.params, W, H)
                     steps[pending_obs_i].update(tool=act.tool, params=params, meta=act.meta or {})
+                    steps[pending_obs_i]["lat"] = round(now - steps[pending_obs_i]["t"], 3)      # seconds from observation to action
                     prog = to_program(Action(act.tool, params), pl.keys) if act.tool != "scroll" else None
                     if act.tool == "scroll":
                         page.mouse.move(params["x"], params["y"]); page.mouse.wheel(params.get("dx", 0), params["dy"])
@@ -213,6 +214,9 @@ def main():
     result = {"game": a.game, "agent": a.agent, "minutes": a.minutes, "raw_best": sc.best,
               "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
     (run / "result.json").write_text(json.dumps(result, indent=1))
+    tm = sys.modules.get("lv.backend")
+    if tm is not None:
+        (run / "timings.json").write_text(json.dumps({k: [round(x, 3) for x in v] for k, v in tm.TIMINGS.items()}))
     print(f"{len(steps)} frames, {len(decided)} decisions -> {run / 'viewer.html'}")
     print(f"raw_best={sc.best} normalized={sc.normalized()}" + ("" if sc.supported else " (game not scored locally)"))
     if not a.no_open and not a.no_frames:
