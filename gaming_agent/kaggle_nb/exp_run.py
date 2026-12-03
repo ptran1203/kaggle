@@ -35,6 +35,11 @@ def main(code: Path, show=False, frames=False, **override):
     for name, extra in cfg["configs"].items():
         extra = dict(extra)
         agent = extra.pop("_agent", "agent_lv.py")        # which agent file plays this config (the rest are env vars)
+        model = extra.pop("_model", "inkling")             # which llama-server model serves this config (lv/kserver.py MODELS)
+        if str(code) not in sys.path:
+            sys.path.insert(0, str(code))
+        from lv import kserver
+        kserver.start_server(model=model)                  # no-op when that model is already running, else restarts the server
         for game in cfg["games"]:
             out = out_root / f"{name}__{game}"
             env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **extra)

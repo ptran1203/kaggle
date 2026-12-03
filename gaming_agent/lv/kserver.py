@@ -12,6 +12,15 @@ ROOT = Path("/kaggle/input")
 PORT = 8891
 SERVER_DIR = Path("/tmp/gga-inkling")
 RELEASE = "app-b12649-mix-c7059d6-linux-x64-cuda13-newer"
+# model key -> (weights file, vision projector file, extra llama-server flags). Files come from Kaggle inputs (any dataset / model).
+MODELS = {
+    "inkling": ("Inkling-2-Mini-UD-Q4_K_XL.gguf", "mmproj-F16.gguf",
+                ["--reasoning-budget", "0", "--chat-template-kwargs", '{"reasoning_effort":"none"}']),
+    "qwen35": ("Qwen3.5-9B-UD-Q4_K_XL.gguf", "mmproj-F16.gguf",
+               ["--reasoning-budget", "0", "--chat-template-kwargs", '{"enable_thinking":false}']),
+    "uitars": ("UI-TARS-1.5-7B.Q4_K_M.gguf", "UI-TARS-1.5-7B.mmproj-f16.gguf", []),
+}
+PROC, CURRENT = None, None
 
 
 def harness():
@@ -45,13 +54,34 @@ def _healthy():
         return False
 
 
-def start_server(ctx=8192, parallel=1, timeout_s=620):
+def stop_server():
+    global PROC, CURRENT
+    if PROC is not None and PROC.poll() is None:
+        PROC.terminate()
+        try:
+            PROC.wait(30)
+        except subprocess.TimeoutExpired:
+            PROC.kill()
+    subprocess.run(["pkill", "-f", "llama-server"], capture_output=True)       # also a server started before this module was loaded
+    PROC, CURRENT = None, None
+    for _ in range(60):
+        if not _healthy():
+            return
+        time.sleep(0.5)
+
+
+def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling"):
+    """Start (or switch to) the llama-server for `model` (a key of MODELS). A running server of another model is stopped first."""
+    global PROC, CURRENT
     if _healthy():
-        return None
+        if CURRENT in (None, model) and not (CURRENT is None and model != "inkling"):
+            return None
+        stop_server()
+    wfile, pfile, extra = MODELS[model]
     gpu = subprocess.check_output(["nvidia-smi", "--query-gpu=name,memory.total", "--format=csv,noheader"], text=True).strip()
     print("GPU:", gpu, flush=True)
-    weights = next(ROOT.rglob("Inkling-2-Mini-UD-Q4_K_XL.gguf"))
-    projector = weights.with_name("mmproj-F16.gguf")
+    weights = next(ROOT.rglob(wfile))
+    projector = weights.with_name(pfile)
     assert projector.is_file(), projector
     source = next(p for p in ROOT.rglob(RELEASE) if "generalist-gaming-agent-artifacts" in str(p))
     SERVER_DIR.mkdir(exist_ok=True)
@@ -92,9 +122,8 @@ def start_server(ctx=8192, parallel=1, timeout_s=620):
     assert not missing(), missing()
     flags = ["--model", str(weights), "--mmproj", str(projector), "--alias", "inkling", "--host", "127.0.0.1",
              "--port", str(PORT), "--gpu-layers", "all", "--ctx-size", str(ctx), "--parallel", str(parallel),
-             "--flash-attn", "on", "--jinja", "--reasoning-budget", "0",
-             "--chat-template-kwargs", '{"reasoning_effort":"none"}', "--no-webui"]
-    log_path = Path("/kaggle/working/inkling-server.log")
+             "--flash-attn", "on", "--jinja", *extra, "--no-webui"]
+    log_path = Path(f"/kaggle/working/{model}-server.log" if model != "inkling" else "/kaggle/working/inkling-server.log")
     with log_path.open("w") as log:
         proc = subprocess.Popen([str(binary), *flags], cwd=SERVER_DIR, env=env, stdout=log, stderr=subprocess.STDOUT)
     until = time.monotonic() + timeout_s
@@ -102,7 +131,8 @@ def start_server(ctx=8192, parallel=1, timeout_s=620):
         if proc.poll() is not None:
             raise RuntimeError(log_path.read_text(errors="replace")[-9000:])
         if _healthy():
-            print("Inkling vision server ready", flush=True)
+            PROC, CURRENT = proc, model
+            print(f"{model} vision server ready", flush=True)
             return proc
         time.sleep(0.5)
     raise TimeoutError(log_path.read_text(errors="replace")[-9000:])

@@ -21,7 +21,7 @@ from agent_lv import Agent as BaseAgent  # noqa: E402  (general agent: starts ga
 from gga.protocol import Action  # noqa: E402
 from lv import core as C  # noqa: E402
 from lv import scene as S  # noqa: E402
-from lv.backend import MANAGER, action_prefix, server_json  # noqa: E402
+from lv.backend import MANAGER, STOPS, action_prefix, server_json  # noqa: E402
 
 LOG = Path(os.environ.get("GGA_LOGDIR") or HERE / "logs") / "code_policies.log"   # Kaggle: the run folder (the dataset is read-only)
 ATTEMPT_MAX_S = float(os.environ.get("GGA_ATTEMPT_MAX_S", 60))   # a game without death (asteroid) is cut into attempts of this length so arms still rotate
@@ -67,7 +67,7 @@ def ask_model(system, text, image):
     b64 = base64.b64encode(buf.getvalue()).decode()
     prefix = action_prefix(system, text, MANAGER.marker, 1, lead="```python\ndef policy(scene):\n")
     r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0.2,
-                                        n_predict=1400, cache_prompt=False, stop=["```", "<|end_message|>"]), timeout=240)
+                                        n_predict=1400, cache_prompt=False, stop=["```"] + STOPS), timeout=240)
     return "def policy(scene):\n" + r["content"].rstrip()
 
 
@@ -78,7 +78,7 @@ def see_line(image, question):
     b64 = base64.b64encode(buf.getvalue()).decode()
     prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", question, MANAGER.marker, 1, lead="SEE: ")
     r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
-                                        n_predict=70, cache_prompt=False, stop=[chr(10), "<|end_message|>"]), timeout=120)
+                                        n_predict=70, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=120)
     return r["content"].strip()
 
 

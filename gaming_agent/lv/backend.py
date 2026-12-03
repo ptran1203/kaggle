@@ -64,8 +64,15 @@ def server_args():
             "--chat-template-kwargs", '{"reasoning_effort":"none"}', "--no-webui"]
 
 
+PROMPT = os.environ.get("GGA_PROMPT", "inkling")   # "inkling" (native format) or "chatml" (Qwen3.5, thinking off)
+STOPS = ["<|end_message|>", "<|im_end|>"]
+
+
 def action_prefix(system, text, marker, frames, lead="ACT: "):
     # Render the system, images and user text in the checkpoint's native message format.
+    if PROMPT == "chatml":      # the empty think block turns thinking off; the image marker stands where the image goes
+        return ("<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + marker * frames + text
+                + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + lead)
     end = "<|end_message|>"
     system_text = "<|message_system|><|content_text|>"
     return (system_text + system + end + system_text + "Thinking effort level: 0" + end
@@ -121,7 +128,7 @@ class VisualBackend:
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
                 grammar=ACTION_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new),
-                cache_prompt=True, stop=["\n", "<|end_message|>"]))
+                cache_prompt=True, stop=["\n"] + STOPS))
             self.last_reply = result["content"].strip()
             return self.last_reply
         if mode == "see":
@@ -129,7 +136,7 @@ class VisualBackend:
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
                 grammar=SEE_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new) + 28,
-                cache_prompt=True, stop=["<|end_message|>"]))
+                cache_prompt=True, stop=STOPS))
             self.last_reply = "SEE: " + result["content"].strip()
             return self.last_reply
         # LOCAL: plans use the same native /completion route as actions (the chat route returned only
@@ -137,7 +144,7 @@ class VisualBackend:
         prefix = action_prefix(system, text, self.marker, len(frames), lead=(prefill.rstrip(":") + ": ") if prefill else "")
         result = server_json("/completion", dict(
             prompt=dict(prompt_string=prefix, multimodal_data=frames),
-            temperature=0, top_k=1, n_predict=int(max_new), cache_prompt=True, stop=["<|end_message|>"]))
+            temperature=0, top_k=1, n_predict=int(max_new), cache_prompt=True, stop=STOPS))
         reply = result["content"].strip()
         if prefill:
             reply = prefill.rstrip(":") + ": " + reply
