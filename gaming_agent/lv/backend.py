@@ -36,9 +36,38 @@ if _MARKS:
 
 
 # "see" mode: the actor first states in one short line what it sees, then gives the commands (same command grammar)
-SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (
+SEE_TAIL = (
     'root ::= seen "\\n" "ACT: " program\n'
     "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1,90}\n")
+SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + SEE_TAIL
+
+
+def _build(keys, mouse):
+    """Grammar limited to the keys (and the mouse, if used) this game uses; the full grammar when keys is None."""
+    if not keys:
+        return ACTION_GRAMMAR, SEE_GRAMMAR
+    alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys)
+    nl = chr(10)
+    g = ACTION_GRAMMAR.split(nl)
+    for i, l in enumerate(g):
+        if l.startswith("key ::="):
+            g[i] = "key ::= " + alt
+        if l.startswith("command ::=") and not mouse:
+            g[i] = 'command ::= "tap " key (" " count)? | "hold " chord duration? | "wait" duration'
+        if l.startswith("button ::=") and not mouse:
+            g[i] = "button ::= key"
+    act = nl.join(g)
+    see = act.replace("root ::=", "program ::=", 1) + SEE_TAIL
+    return act, see
+
+
+_GRAMMARS = (ACTION_GRAMMAR, SEE_GRAMMAR)
+
+
+def restrict(keys=None, mouse=True):
+    """Limit the actor's commands to these keys for the current game (None = everything)."""
+    global _GRAMMARS
+    _GRAMMARS = _build(keys, mouse)
 
 
 def server_json(path, body=None, timeout=60):
@@ -136,7 +165,7 @@ class VisualBackend:
             prefix = action_prefix(system, text, self.marker, len(frames))
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
-                grammar=ACTION_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new),
+                grammar=_GRAMMARS[0], temperature=0, top_k=1, n_predict=int(max_new),
                 cache_prompt=True, stop=["\n"] + STOPS))
             self.last_reply = result["content"].strip()
             return self.last_reply
@@ -144,7 +173,7 @@ class VisualBackend:
             prefix = action_prefix(system, text, self.marker, len(frames), lead="SEE: ")
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
-                grammar=SEE_GRAMMAR, temperature=0, top_k=1, n_predict=int(max_new) + 28,
+                grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=int(max_new) + 28,
                 cache_prompt=True, stop=STOPS))
             self.last_reply = "SEE: " + result["content"].strip()
             return self.last_reply

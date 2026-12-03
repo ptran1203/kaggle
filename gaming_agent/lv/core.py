@@ -2,7 +2,7 @@
 # (https://www.kaggle.com/code/lightningv08/0-294-qwen3-8-flash-next-125b-background-coach), itself built on
 # nihilisticneuralnet's QwenFN agent. Kept as the v2 baseline; edits are marked "# LOCAL:".
 import json  # LOCAL: was imported in an earlier notebook cell
-from lv.backend import MANAGER  # LOCAL: backend lives in its own module
+from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 
 def describe_inputs(obs):
     remaining = float(getattr(obs, 'program_left_s', 0) or 0)
@@ -579,6 +579,42 @@ _BRIEF_WORDS = {'space': 'Space', 'spacebar': 'Space', 'enter': 'Enter', 'return
                 'backspace': 'Backspace'}
 
 
+CARD = os.environ.get('GGA_CARD', '1') == '1'    # one model call at game start: genre, goal, inputs used; limits the actor's commands
+SYSTEM_CARD = (
+    'You look at the first screenshot of a browser game you have never seen, with its brief. Fill a short game card. Reply with exactly these lines:' + chr(10) +
+    'GENRE: one or two words (platformer, shooter, racing, puzzle, strategy, clicker, ...)' + chr(10) +
+    'GOAL: what earns score, one short sentence' + chr(10) +
+    'KEYS: the keyboard keys the game uses, comma separated (ArrowLeft, ArrowRight, ArrowUp, ArrowDown, Space, Enter, w, a, s, d, ...), or none' + chr(10) +
+    'MOUSE: yes if the game is played with mouse clicks or aiming, else no' + chr(10) +
+    'SCORE: where the score or progress is shown on the screen (top-left, bottom bar, ...), or none')
+_KEY_OK = re.compile(r'^(Arrow(Left|Right|Up|Down)|Space|Enter|Escape|Shift|Tab|Backspace|Control|Alt|[a-z0-9])$')
+
+
+def parse_card(text, brief):
+    """Reply -> {'lines': 'GENRE: ...', 'keys': [valid key names] or None, 'mouse': bool}. Keys always include Space, Enter, Escape and what the brief names."""
+    f = {}
+    for line in text.splitlines():
+        m = re.match(r'\s*(GENRE|GOAL|KEYS|MOUSE|SCORE)\s*:\s*(.*)', line)
+        if m:
+            f[m.group(1)] = m.group(2).strip()
+    keys = []
+    for k in re.split(r'[,; ]+', f.get('KEYS', '')):
+        k = {'up': 'ArrowUp', 'down': 'ArrowDown', 'left': 'ArrowLeft', 'right': 'ArrowRight', 'space': 'Space', 'enter': 'Enter',
+             'esc': 'Escape', 'escape': 'Escape', 'shift': 'Shift', 'tab': 'Tab', 'ctrl': 'Control', 'control': 'Control'}.get(k.lower(), k)
+        if len(k) == 1:
+            k = k.lower()
+        if _KEY_OK.match(k):
+            keys.append(k)
+    keys += list(brief['move']) + brief['named'] + brief['letters'] + ['Space', 'Enter', 'Escape']
+    keys = [k for k in dict.fromkeys(keys) if _KEY_OK.match(k)]
+    if brief['arrows'] and brief['wasd']:
+        keys = list(dict.fromkeys(keys + ARROWS + WASD))
+    mouse = f.get('MOUSE', 'yes').lower().startswith('y') or brief['mouse']
+    shown = [f'{k.capitalize()}: {f[k][:120]}' for k in ('GENRE', 'GOAL', 'SCORE') if f.get(k)]
+    shown.append('Inputs: ' + (' '.join(keys) if keys else 'any') + ('; mouse' if mouse else '; mouse unlikely'))
+    return {'lines': ' | '.join(shown), 'keys': keys if f.get('KEYS') else None, 'mouse': mouse}
+
+
 def read_brief(info):
     """What the brief says about the controls: movement keys, other named keys, mouse use, restart keys."""
     text = f"{info.get('controls') or ''} {info.get('description') or ''}"
@@ -703,6 +739,8 @@ class Agent:
         self.last_action = 'none'
         self.mode = ''
         self.brief = None                   # read_brief(info), on the first observation of the game
+        self.card = None                    # parse_card(...): the game card made from the first screenshot
+        restrict(None)
         self.buttons = {}                   # screen_key -> click points found on that screen
         self.last_good = None               # the last program after which the screen moved
         self.marks = []
@@ -731,6 +769,8 @@ class Agent:
         if self.brief is None:
             self.brief = read_brief(info)
         frame = Image.open(io.BytesIO(obs.image)).convert('RGB')
+        if CARD and self.card is None and MANAGER.ready():
+            self._make_card(frame, info)
         W = int(info.get('width') or frame.size[0])
         H = int(info.get('height') or frame.size[1])
 
@@ -906,6 +946,17 @@ class Agent:
         return same and bool(changes) and max(changes) < 0.02
 
     # -- prompts ---------------------------------------------------------------------------------------
+    def _make_card(self, frame, info):
+        self.card = {'lines': '', 'keys': None, 'mouse': True}      # set first: a failed call must not repeat every step
+        try:
+            text = MANAGER.generate(SYSTEM_CARD, [frame], self._brief(info), 'GENRE:', 120, 'card')
+            self.card = parse_card(text, self.brief)
+            if self.card['keys']:
+                restrict(self.card['keys'], True)      # keys limited; the mouse stays (menus need clicks)
+            print('game card:', self.card['lines'], flush=True)
+        except Exception as e:
+            print('card error:', repr(e)[:200], flush=True)
+
     def _brief(self, info):
         parts = []
         for key in ('title', 'genre'):
@@ -915,6 +966,8 @@ class Agent:
         parts.append(f"Controls: {info.get('controls', '')}")
         if self.brief:
             parts.append(brief_hint(self.brief))
+        if self.card and self.card['lines']:
+            parts.append('GAME CARD (' + self.card['lines'] + ')')
         return '\n'.join(parts)
 
     def _log_text(self, n):
