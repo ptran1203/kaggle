@@ -19,8 +19,10 @@ CODE_SLUG = "gga-agent-code"
 CODE_FILES = ["agent_lv.py", "agent_code.py", "agent_uitars.py", "play.py", "scorer.py", "rescore.py", "viewer.html"]
 SOURCES = {
     "competition_sources": ["generalist-gaming-agent"],
-    "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0"],
-    "model_sources": ["paulter/inkling-2-mini-mirror/Gguf/ud-q4-k-xl/1"],
+    "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0", "dfranzen/pennyroyal-v253"],
+    "model_sources": ["paulter/inkling-2-mini-mirror/Gguf/ud-q4-k-xl/1",
+                      "dfranzen/intel-qwen3.8-flash-next-w4a16-autoround/Transformers/default/1",
+                      "dfranzen/albucino-qwen3-8-flash-next-drafter/Transformers/default/1"],
 }
 
 
@@ -64,10 +66,24 @@ if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # submis
     sys.path.insert(0, str(harness))
 else:                                                                   # interactive / Save & Run All: we play the public games ourselves
     harness = kserver.install_kit()
-server = kserver.start_server()
+if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # the submission serves the Inkling agent; experiments start the server each config asks for (exp_run)
+    server = kserver.start_server()
+''', '''
+# Qwen3.8-Flash-Next on SGLang, started in the background (the public QwenFN server cell, see flashnext_server.py). Takes a few minutes to load;
+# exp_run waits for it when a config says "_model": "flashnext". Needs dfranzen/pennyroyal-v253 and the two dfranzen model sources attached.
+if 'KAGGLE_IS_COMPETITION_RERUN' not in os.environ:
+    exec(compile(open(code / 'flashnext_server.py').read(), 'flashnext_server.py', 'exec'))
 ''', '''
 import exp_run                      # from the code dataset: submission rerun -> serves the agent; otherwise plays exp_config.json and reports
-exp_run.main(code)
+exp_run.main(
+    code,
+    minutes=5,
+    show=False,
+    frames=False,
+    configs={
+        "flash": {"_agent": "agent_lv.py", "_model": "flashnext", "GGA_CARD": "0"},      # the general agent on Qwen3.8-Flash-Next
+    },
+)
 ''']
 
 
@@ -89,6 +105,7 @@ def build():
     (code / "dataset-metadata.json").write_text(json.dumps(
         {"title": CODE_SLUG, "id": f"{USER}/{CODE_SLUG}", "licenses": [{"name": "CC0-1.0"}]}, indent=1))
     shutil.copy(HERE / "exp_run.py", code / "exp_run.py")
+    shutil.copy(HERE / "flashnext_server.py", code / "flashnext_server.py")
     shutil.copy(HERE / "exp_config.json", code / "exp_config.json")
     d = BUILD / "exp"
     d.mkdir()

@@ -16,11 +16,16 @@ HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("GGA_ROOT") or HERE / "data")   # Kaggle: the competition input folder
 sys.path.insert(0, str(DATA))
 from gga.protocol import Action, Observation, tools as make_tools, validate, normalize_key  # noqa: E402
+import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
 from scorer import Scorer  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 W, H, FPS, TICK = 1600, 1000, 20, 0.2
+
+
+def _gray(jpg):
+    return np.asarray(Image.open(io.BytesIO(jpg)).convert("L").resize((160, 100)), dtype=np.int16)
 
 
 def load_agent(path):
@@ -175,6 +180,7 @@ def main():
                     params = validate(act.tool, act.params, W, H)
                     steps[pending_obs_i].update(tool=act.tool, params=params, meta=act.meta or {})
                     steps[pending_obs_i]["lat"] = round(now - steps[pending_obs_i]["t"], 3)      # seconds from observation to action
+                    steps[pending_obs_i]["stale"] = round(float((np.abs(_gray(jpg) - handed) > 25).mean() * 100), 2)   # % of pixels that changed while the agent thought
                     prog = to_program(Action(act.tool, params), pl.keys) if act.tool != "scroll" else None
                     if act.tool == "scroll":
                         page.mouse.move(params["x"], params["y"]); page.mouse.wheel(params.get("dx", 0), params["dy"])
@@ -197,6 +203,7 @@ def main():
                                   last_action=last_action, frame=int(elapsed * FPS))
                 fut = pool.submit(agent.step, obs, tool_specs)
                 pending_obs_i = len(steps)
+                handed = _gray(jpg)
                 rec["handout"] = True
             steps.append(rec)
             n += 1

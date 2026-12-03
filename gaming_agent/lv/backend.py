@@ -192,7 +192,86 @@ class VisualBackend:
         return reply
 
 
-MANAGER = VisualBackend()
+
+class FlashNextBackend:
+    """Qwen3.8-Flash-Next behind SGLang's OpenAI-compatible API (GGA_BACKEND=flashnext). Same generate() call as VisualBackend.
+
+    Request shape adapted from the public QwenFN agent (nihilisticneuralnet, as used in kozykappa's "GGA LB[0.360]"): chat messages with
+    data-URL images, greedy, thinking off for the actor; the planner ("plan") thinks (GGA_THINK=1, default) because it runs in the
+    background. No grammar: the reply is parsed by parse_program, which tolerates free text.
+    """
+    timing = dict(PLAN_EVERY_S=15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56, PLAN_MAX_TOKENS=260)
+    THINK = os.environ.get("GGA_THINK", "1") == "1"
+    THINK_TOKENS = 1500
+    last_reply = ""
+
+    def __init__(self):
+        self.url = os.environ.get("GGA_FLASH_URL", "http://127.0.0.1:8001").rstrip("/")
+        self.model = os.environ.get("GGA_FLASH_MODEL", "flashnext")
+        self.marker, self._ok_at = "flash", 0.0
+
+    def _healthy(self, timeout=2.0):
+        try:
+            with urllib.request.urlopen(self.url + "/health", timeout=timeout) as r:
+                return r.status == 200
+        except Exception:
+            return False
+
+    def start(self, timeout_s=1200):
+        until = time.monotonic() + timeout_s
+        while not self._healthy():
+            if time.monotonic() > until:
+                raise TimeoutError("Flash-Next server not ready")
+            time.sleep(3)
+        print("flash-next server ready", self.url, flush=True)
+
+    def stop(self):
+        pass
+
+    def ready(self):
+        if time.monotonic() - self._ok_at < 5.0:
+            return True
+        if self._healthy(1.5):
+            self._ok_at = time.monotonic()
+            return True
+        return False
+
+    def generate(self, system, images, text, prefill, max_new, mode, budget=None):
+        t0 = time.time()
+        try:
+            return self._generate(system, images, text, prefill, max_new, mode)
+        finally:
+            TIMINGS[mode].append(time.time() - t0)
+
+    def _generate(self, system, images, text, prefill, max_new, mode):
+        import re
+        content = []
+        for im in images:
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=90)
+            content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}})
+        content.append({"type": "text", "text": text})
+        think = self.THINK and mode == "plan"
+        extra = 28 if mode == "see" else 0                 # the SEE line comes before the commands
+        body = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
+                "temperature": 0.0, "top_p": 1.0, "top_k": 1, "max_tokens": int(max_new) + extra + (self.THINK_TOKENS if think else 0),
+                "chat_template_kwargs": {"enable_thinking": think}, "skip_special_tokens": True}
+        if mode == "line":
+            body["stop"] = [chr(10)]
+        req = urllib.request.Request(self.url + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15 if mode in ("line", "see") else 60) as r:
+            msg = json.loads(r.read())["choices"][0]["message"]
+        out = (msg.get("content") or ("" if think else msg.get("reasoning_content")) or "").strip()
+        out = re.sub(r"(?s)<think>.*?</think>", "", out).strip()
+        if mode == "see" and not out.upper().startswith("SEE"):
+            out = "SEE: " + out
+        if prefill and not out.lstrip().upper().startswith(prefill.rstrip(":").upper()):
+            out = prefill + " " + out
+        self.last_reply = out
+        return out
+
+
+MANAGER = FlashNextBackend() if os.environ.get("GGA_BACKEND") == "flashnext" else VisualBackend()
 
 if __name__ == "__main__":      # python -m lv.backend : keep a server running for repeated play.py runs
     MANAGER.start()

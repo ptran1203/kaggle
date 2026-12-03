@@ -19,6 +19,24 @@ def serve(code: Path, agent_file: str):
     GGAInferenceServer().run()
 
 
+def wait_flash(url="http://127.0.0.1:8001", minutes=25):
+    """Block until the SGLang server (started in the background by the notebook's flashnext cell) answers /health."""
+    import urllib.request
+    t0 = time.time()
+    while time.time() - t0 < minutes * 60:
+        try:
+            with urllib.request.urlopen(url + "/health", timeout=3) as r:
+                if r.status == 200:
+                    print(f"flash-next ready after {time.time() - t0:.0f}s of waiting", flush=True)
+                    return
+        except Exception:
+            pass
+        if int(time.time() - t0) % 60 < 3:
+            print(f"waiting for flash-next ... {time.time() - t0:.0f}s (log: /kaggle/working/serve.log)", flush=True)
+        time.sleep(3)
+    raise RuntimeError("flash-next server did not come up; see /kaggle/working/serve.log")
+
+
 def main(code: Path, show=False, frames=False, **override):
     """override replaces exp_config.json keys, e.g. main(code, games=["off_line"], minutes=2, configs={"general": {}}).
     show=True adds the live picture, the reply table and the replay player to the notebook (heavy: lags the page);
@@ -38,8 +56,12 @@ def main(code: Path, show=False, frames=False, **override):
         model = extra.pop("_model", "inkling")             # which llama-server model serves this config (lv/kserver.py MODELS)
         if str(code) not in sys.path:
             sys.path.insert(0, str(code))
-        from lv import kserver
-        kserver.start_server(model=model)                  # no-op when that model is already running, else restarts the server
+        if model == "flashnext":                           # Qwen3.8-Flash-Next on SGLang, started by the notebook's server cell (flashnext_server.py)
+            extra["GGA_BACKEND"] = "flashnext"
+            wait_flash()
+        else:
+            from lv import kserver
+            kserver.start_server(model=model)              # no-op when that model is already running, else restarts the server
         for game in cfg["games"]:
             out = out_root / f"{name}__{game}"
             env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **extra)
