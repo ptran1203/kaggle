@@ -19,8 +19,11 @@ MODELS = {
     "qwen35": ("Qwen3.5-9B-UD-Q4_K_XL.gguf", "mmproj-F16.gguf",
                ["--reasoning-budget", "0", "--chat-template-kwargs", '{"enable_thinking":false}']),
     "uitars": ("UI-TARS-1.5-7B.Q4_K_M.gguf", "UI-TARS-1.5-7B.mmproj-f16.gguf", []),
+    "qwen38_27b": ("Qwen3.8-27B-Q5_K_M.gguf", "mmproj-F16.gguf", []),     # planner (thinking on), model professorice/qwen3-8-27b-gguf
 }
+PLANNER_PORT = 8892
 PROC, CURRENT = None, None
+CURRENT_PAR = 1          # slots of the running main server (2 = actor and planner run at once)
 
 
 def harness():
@@ -46,9 +49,9 @@ def install_kit():
     return h
 
 
-def _healthy():
+def _healthy(port=PORT):
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{PORT}/health", timeout=2) as r:
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=2) as r:
             return r.status == 200
     except OSError:
         return False
@@ -62,7 +65,7 @@ def stop_server():
             PROC.wait(30)
         except subprocess.TimeoutExpired:
             PROC.kill()
-    subprocess.run(["pkill", "-f", "llama-server"], capture_output=True)       # also a server started before this module was loaded
+    subprocess.run(["pkill", "-f", f"llama-server.*--port {PORT}"], capture_output=True)   # also one started before this module was loaded (not the planner)
     PROC, CURRENT = None, None
     for _ in range(60):
         if not _healthy():
@@ -70,11 +73,21 @@ def stop_server():
         time.sleep(0.5)
 
 
-def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling"):
-    """Start (or switch to) the llama-server for `model` (a key of MODELS). A running server of another model is stopped first."""
+def start_planner(model="qwen38_27b", ctx=16384, timeout_s=900):
+    """A second llama-server on PLANNER_PORT for the coach (lv/backend.py PlannerBackend). Returns its URL."""
+    start_server(ctx=ctx, timeout_s=timeout_s, model=model, port=PLANNER_PORT)
+    return f"http://127.0.0.1:{PLANNER_PORT}"
+
+
+def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling", port=PORT):
+    """Start (or switch to) the llama-server for `model` (a key of MODELS). A running server of another model is stopped first.
+    port != PORT: an extra server (the planner) that runs next to the main one; it is started once and never switched."""
     global PROC, CURRENT
-    if _healthy():
-        if CURRENT in (None, model) and not (CURRENT is None and model != "inkling"):
+    if port != PORT:
+        if _healthy(port):
+            return None
+    elif _healthy():
+        if CURRENT in (None, model) and not (CURRENT is None and model != "inkling") and CURRENT_PAR == parallel:
             return None
         stop_server()
     wfile, pfile, extra = MODELS[model]
@@ -86,7 +99,7 @@ def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling"):
     source = next(p for p in ROOT.rglob(RELEASE) if "generalist-gaming-agent-artifacts" in str(p))
     SERVER_DIR.mkdir(exist_ok=True)
     for f in source.iterdir():
-        if f.is_file() and not re.search(r"\.so\.\d+$", f.name):        # skip soname stubs (libX.so.1): links are made below
+        if f.is_file() and not re.search(r"\.so\.\d+$", f.name) and not (SERVER_DIR / f.name).exists():   # skip soname stubs (links below); keep files a running server uses
             shutil.copyfile(f, SERVER_DIR / f.name)
             (SERVER_DIR / f.name).chmod(0o755)
     for f in list(SERVER_DIR.glob("*.so.*.*.*")):                       # libX.so.1.0.0 -> libX.so.1
@@ -121,7 +134,7 @@ def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling"):
                             shutil.copyfileobj(src, dst)
     assert not missing(), missing()
     flags = ["--model", str(weights), "--mmproj", str(projector), "--alias", "inkling", "--host", "127.0.0.1",
-             "--port", str(PORT), "--gpu-layers", "all", "--ctx-size", str(ctx), "--parallel", str(parallel),
+             "--port", str(port), "--gpu-layers", "all", "--ctx-size", str(ctx * parallel), "--parallel", str(parallel),
              "--flash-attn", "on", "--jinja", *extra, "--no-webui"]
     log_path = Path(f"/kaggle/working/{model}-server.log" if model != "inkling" else "/kaggle/working/inkling-server.log")
     with log_path.open("w") as log:
@@ -130,9 +143,11 @@ def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling"):
     while time.monotonic() < until:
         if proc.poll() is not None:
             raise RuntimeError(log_path.read_text(errors="replace")[-9000:])
-        if _healthy():
-            PROC, CURRENT = proc, model
-            print(f"{model} vision server ready", flush=True)
+        if _healthy(port):
+            if port == PORT:
+                PROC, CURRENT = proc, model
+                globals()['CURRENT_PAR'] = parallel
+            print(f"{model} vision server ready on :{port}", flush=True)
             return proc
         time.sleep(0.5)
     raise TimeoutError(log_path.read_text(errors="replace")[-9000:])

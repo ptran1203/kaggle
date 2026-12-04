@@ -142,6 +142,59 @@ cfg = {"frame": st.column_config.ImageColumn("frame", width="medium"),
 st.dataframe(chunk[cols], column_config=cfg, hide_index=True, width="stretch",
              row_height=110 if zf else 35, height=min(900, 60 + len(chunk) * (112 if zf else 37)))
 
+# ---------------------------------------------------------------- replay: frame + the prompt the model had at that moment
+calls_file = run / "calls.json"
+st.subheader("Replay with prompts")
+video = exp / "videos" / f"{run.name}.mp4"
+if video.exists():
+    with st.expander("video (real time, captions: time / score / command / SEE)"):
+        vcol, _ = st.columns([2, 3])
+        vcol.video(str(video))
+if not zf:
+    st.caption("no frames.zip in this run")
+elif not calls_file.exists():
+    st.caption("no calls.json: this run was made before prompts were logged")
+else:
+    cj = json.loads(calls_file.read_text())
+    calls, systems = cj["calls"], cj["systems"]
+    steps = [s for s in load_steps(str(run / "steps.js")) if f"{s['n']:05d}.jpg" in frames_zip(str(zpath)).namelist()]
+    ts = [s["t"] for s in steps]
+    if "rt" not in st.session_state or st.session_state.get("rt_run") != str(run):
+        st.session_state.rt, st.session_state.rt_run = 0.0, str(run)
+    b1, b2, b3, b4 = st.columns(4)
+    starts = sorted(c["t0"] for c in calls if c["mode"] in ("line", "see"))
+    if b1.button("<< previous call"):
+        st.session_state.rt = max([x for x in starts if x < st.session_state.rt - 0.01] or [0.0])
+    if b2.button("next call >>"):
+        st.session_state.rt = min([x for x in starts if x > st.session_state.rt + 0.01] or [ts[-1]])
+    if b3.button("-1 s"):
+        st.session_state.rt = max(0.0, st.session_state.rt - 1)
+    if b4.button("+1 s"):
+        st.session_state.rt = min(ts[-1], st.session_state.rt + 1)
+    t = st.slider("game time (s)", 0.0, float(ts[-1]), key="rt", step=0.2)
+    step = min(steps, key=lambda s: abs(s["t"] - t))
+    meta = step.get("meta") or {}
+    left, right = st.columns([2, 3])
+    left.image(Image.open(io.BytesIO(frames_zip(str(zpath)).read(f"{step['n']:05d}.jpg"))), caption=f"frame {step['n']}  t={step['t']}s  best score {step.get('score')}", width=520)
+    left.write(f"action played at this tick: **{meta.get('cmd') or step.get('tool')}** (mode {meta.get('mode')})")
+    started = [c for c in calls if c["t0"] <= t]
+    for who, modes in (("actor call (latest started)", ("line", "see")), ("plan / coach call (latest started)", ("plan",))):
+        c = next((c for c in reversed(started) if c["mode"] in modes), None)
+        if c is None:
+            right.caption(f"{who}: none yet")
+            continue
+        state = "REPLY NOT BACK YET at this moment" if c["t1"] > t else "reply already back"
+        right.markdown(f"**{who}**: {c['mode']} ({c['who']}), started {c['t0']}s, took {c['t1'] - c['t0']:.2f}s, {c['images']} image(s), {state}")
+        ci = run / "callimgs.zip"
+        if c.get("files") and ci.exists():
+            with zipfile.ZipFile(ci) as zi:
+                for f_ in c["files"]:
+                    right.image(zi.read(f_), caption=f"image the model received ({f_})", width=520)
+        right.text_area("user text sent", c["text"], height=260, key=f"txt{modes[0]}{c['t0']}")
+        right.text_area("reply", c["reply"], height=110, key=f"rep{modes[0]}{c['t0']}")
+        with right.expander("system prompt"):
+            st.code(systems.get(c["system"], ""), language=None)
+
 # score over time + logs
 if df["score"].notna().any():
     st.subheader("best score over time")

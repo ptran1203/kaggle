@@ -21,12 +21,14 @@ CTX = int(os.environ.get("GGA_CTX", "8192")) * NP   # context per slot x slots
 
 _MARKS = os.environ.get('GGA_MARKS', '0') == '1'   # LOCAL: allow the `mark N` command
 ACTION_GRAMMAR = r'''root ::= "continue" | command ("; " command){0,3}
-command ::= ("click" | "rclick" | "dblclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key (" " count)? | "hold " chord (point duration? | duration)? | "wait" duration | "type " printable
+command ::= ("click" | "rclick" | "dblclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key (" " count)? | "hold " keys duration? | "hold " mousechord point duration? | "wait" duration | "type " printable
 point ::= " " coord " " coord
 coord ::= [0-9]{1,3}
 duration ::= " " [0-9]{1,4}
 count ::= [1-9] [0-9]?
 chord ::= button ("+" button){0,3}
+keys ::= key ("+" key){0,3}
+mousechord ::= (key "+"){0,3} ("Mouse" | "RightMouse") ("+" key){0,2}
 button ::= key | "Mouse" | "RightMouse"
 key ::= "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space" | "Enter" | "Escape" | "Shift" | "Tab" | "Backspace" | "Control" | "Alt" | "Digit" [0-9] | [a-zA-Z]
 printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
@@ -40,7 +42,7 @@ if _MARKS:
 # "see" mode: the actor first states in one short line what it sees, then gives the commands (same command grammar)
 SEE_TAIL = (
     'root ::= seen "\\n" "ACT: " program\n'
-    "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1,90}\n")
+    "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1,260}\n")
 SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + SEE_TAIL
 
 
@@ -97,26 +99,49 @@ def server_args():
 
 import collections
 TIMINGS = collections.defaultdict(list)             # model-call durations (s) per kind of call
+CALLS, SYSTEMS, CALL_IMGS = [], {}, {}                            # every model call: when, mode, full user text, reply (play.py writes calls.json); system prompts stored once by id
+
+
+def log_call(t0, mode, system, images, text, reply, who="actor"):
+    sid = str(abs(hash(system)) % 10**8)
+    SYSTEMS.setdefault(sid, system)
+    files = []
+    for k, im in enumerate(images):                      # the exact images the model got (grid included), JPEG q60, zipped by play.py as callimgs.zip
+        if hasattr(im, "save"):
+            buf = io.BytesIO()
+            im.save(buf, format="JPEG", quality=60)
+            CALL_IMGS[f"{len(CALLS):05d}_{k}.jpg"] = buf.getvalue()
+            files.append(f"{len(CALLS):05d}_{k}.jpg")
+    CALLS.append(dict(t0=t0, t1=time.time(), mode=mode, who=who, system=sid, images=len(images), files=files, text=text, reply=reply))
 PROMPT = os.environ.get("GGA_PROMPT", "inkling")   # "inkling" (native format) or "chatml" (Qwen3.5, thinking off)
 STOPS = ["<|end_message|>", "<|im_end|>"]
 
 
-def action_prefix(system, text, marker, frames, lead="ACT: "):
+def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", thought=None):
     # Render the system, images and user text in the checkpoint's native message format.
     if PROMPT == "chatml":      # the empty think block turns thinking off; the image marker stands where the image goes
         return ("<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + marker * frames + text
                 + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + lead)
     end = "<|end_message|>"
     system_text = "<|message_system|><|content_text|>"
-    return (system_text + system + end + system_text + "Thinking effort level: 0" + end
+    head = (system_text + system + end + system_text + "Thinking effort level: " + effort + end
             + ("<|message_user|><|content_image|>" + marker + end) * frames
-            + "<|message_user|><|content_text|>" + text + end
-            + "<|message_model|><|content_text|>" + lead)
+            + "<|message_user|><|content_text|>" + text + end)
+    if thought is None:                                  # thinking off: the answer message comes right away
+        return head + "<|message_model|><|content_text|>" + lead
+    if thought == "":                                    # thinking on, step 1: the model writes its own thinking message
+        return head + "<|message_model|><|content_thinking|>"
+    return head + "<|message_model|><|content_thinking|>" + thought + end + "<|message_model|><|content_text|>" + lead   # step 2: answer after it
+
+
+ACT_THINK = os.environ.get("GGA_ACT_THINK", "")          # Inkling actor thinking: effort level such as 0.2 / 0.7 / 0.9 ("" = off, effort 0)
+ACT_THINK_TOKENS = int(os.environ.get("GGA_ACT_THINK_TOKENS", 300))
 
 
 class VisualBackend:
-    timing = dict(PLAN_EVERY_S=20.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56,
-                  PLAN_MAX_TOKENS=int(os.environ.get("GGA_PLAN_TOKENS", 260)))  # LOCAL: env override
+    concurrent = os.environ.get("GGA_CONCURRENT", "0") == "1"   # server has 2 slots: the actor keeps playing while a plan is written (no explorer fill-in)
+    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH") == "1" else 20.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56,
+                  PLAN_MAX_TOKENS=int(os.environ.get("GGA_PLAN_TOKENS", 1024 if os.environ.get("GGA_COACH") == "1" else 260)))  # LOCAL: env override
     last_reply = ""
 
     def __init__(self):
@@ -152,10 +177,14 @@ class VisualBackend:
 
     def generate(self, system, images, text, prefill, max_new, mode, budget=None):
         t0 = time.time()
+        reply = ""
         try:
-            return self._generate(system, images, text, prefill, max_new, mode, budget)
+            reply = self._generate(system, images, text, prefill, max_new, mode, budget)
+            return reply
         finally:
             TIMINGS[mode].append(time.time() - t0)       # seconds per model call, by mode (line / see / plan); written to timings.json by play.py
+            thought = getattr(self, "last_thought", "") if mode in ("line", "see") and ACT_THINK else ""
+            log_call(t0, mode, system, images, text, ("THINK: " + thought + chr(10) if thought else "") + reply)
 
     def _generate(self, system, images, text, prefill, max_new, mode, budget=None):
         frames = []
@@ -163,8 +192,16 @@ class VisualBackend:
             buf = io.BytesIO()
             image.save(buf, format="JPEG", quality=90)
             frames.append(base64.b64encode(buf.getvalue()).decode("ascii"))
+        effort, thought = "0", None
+        if ACT_THINK and PROMPT != "chatml" and mode in ("line", "see"):      # two calls: think freely (capped), then answer with the grammar
+            effort = ACT_THINK
+            think = server_json("/completion", dict(
+                prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),
+                temperature=0, top_k=1, n_predict=ACT_THINK_TOKENS, cache_prompt=True, stop=["<|end_message|>"]))
+            thought = think["content"].strip()
+            self.last_thought = thought
         if mode == "line":
-            prefix = action_prefix(system, text, self.marker, len(frames))
+            prefix = action_prefix(system, text, self.marker, len(frames), effort=effort, thought=thought)
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
                 grammar=_GRAMMARS[0], temperature=0, top_k=1, n_predict=int(max_new),
@@ -172,10 +209,10 @@ class VisualBackend:
             self.last_reply = result["content"].strip()
             return self.last_reply
         if mode == "see":
-            prefix = action_prefix(system, text, self.marker, len(frames), lead="SEE: ")
+            prefix = action_prefix(system, text, self.marker, len(frames), lead="SEE: ", effort=effort, thought=thought)
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
-                grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=int(max_new) + 28,
+                grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=int(max_new) + 90,
                 cache_prompt=True, stop=STOPS))
             self.last_reply = "SEE: " + result["content"].strip()
             return self.last_reply
@@ -200,8 +237,9 @@ class FlashNextBackend:
     data-URL images, greedy, thinking off for the actor; the planner ("plan") thinks (GGA_THINK=1, default) because it runs in the
     background. No grammar: the reply is parsed by parse_program, which tolerates free text.
     """
-    timing = dict(PLAN_EVERY_S=15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56, PLAN_MAX_TOKENS=260)
+    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH") == "1" else 15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56, PLAN_MAX_TOKENS=1024 if os.environ.get("GGA_COACH") == "1" else 260)
     THINK = os.environ.get("GGA_THINK", "1") == "1"
+    concurrent = True                                  # SGLang batches the planner and the actor calls
     THINK_TOKENS = 1500
     last_reply = ""
 
@@ -238,10 +276,13 @@ class FlashNextBackend:
 
     def generate(self, system, images, text, prefill, max_new, mode, budget=None):
         t0 = time.time()
+        reply = ""
         try:
-            return self._generate(system, images, text, prefill, max_new, mode)
+            reply = self._generate(system, images, text, prefill, max_new, mode)
+            return reply
         finally:
             TIMINGS[mode].append(time.time() - t0)
+            log_call(t0, mode, system, images, text, reply, who=self.marker)
 
     def _generate(self, system, images, text, prefill, max_new, mode):
         import re
@@ -252,14 +293,14 @@ class FlashNextBackend:
             content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}})
         content.append({"type": "text", "text": text})
         think = self.THINK and mode == "plan"
-        extra = 28 if mode == "see" else 0                 # the SEE line comes before the commands
+        extra = 90 if mode == "see" else 0                 # the SEE line comes before the commands
         body = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
                 "temperature": 0.0, "top_p": 1.0, "top_k": 1, "max_tokens": int(max_new) + extra + (self.THINK_TOKENS if think else 0),
                 "chat_template_kwargs": {"enable_thinking": think}, "skip_special_tokens": True}
         if mode == "line":
             body["stop"] = [chr(10)]
         req = urllib.request.Request(self.url + "/v1/chat/completions", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=15 if mode in ("line", "see") else 60) as r:
+        with urllib.request.urlopen(req, timeout=15 if mode in ("line", "see") else 180) as r:
             msg = json.loads(r.read())["choices"][0]["message"]
         out = (msg.get("content") or ("" if think else msg.get("reasoning_content")) or "").strip()
         out = re.sub(r"(?s)<think>.*?</think>", "", out).strip()
@@ -271,7 +312,20 @@ class FlashNextBackend:
         return out
 
 
+class PlannerBackend(FlashNextBackend):
+    """A second llama-server (GGA_PLANNER_URL, e.g. Qwen3.8-27B on :8892) that only writes the coach's plans, with thinking on.
+    The actor stays on MANAGER; both servers run at once, so the actor keeps playing while the planner thinks."""
+    THINK = True
+    THINK_TOKENS = int(os.environ.get("GGA_PLANNER_THINK", 1536))
+
+    def __init__(self):
+        self.url = os.environ["GGA_PLANNER_URL"].rstrip("/")
+        self.model = "planner"
+        self.marker, self._ok_at = "planner", 0.0
+
+
 MANAGER = FlashNextBackend() if os.environ.get("GGA_BACKEND") == "flashnext" else VisualBackend()
+PLANNER = PlannerBackend() if os.environ.get("GGA_PLANNER_URL") else None
 
 if __name__ == "__main__":      # python -m lv.backend : keep a server running for repeated play.py runs
     MANAGER.start()

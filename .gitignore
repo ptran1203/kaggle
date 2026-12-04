@@ -3,3 +3,6 @@ runs/
 __pycache__/
 kernels/
 gaming_agent/kaggle_nb/build/
+gaming_agent/logs/
+gaming_agent/weights/
+*.pt

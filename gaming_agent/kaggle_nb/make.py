@@ -22,7 +22,8 @@ SOURCES = {
     "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0", "dfranzen/pennyroyal-v253"],
     "model_sources": ["paulter/inkling-2-mini-mirror/Gguf/ud-q4-k-xl/1",
                       "dfranzen/intel-qwen3.8-flash-next-w4a16-autoround/Transformers/default/1",
-                      "dfranzen/albucino-qwen3-8-flash-next-drafter/Transformers/default/1"],
+                      "dfranzen/albucino-qwen3-8-flash-next-drafter/Transformers/default/1",
+                      "professorice/qwen3-8-27b-gguf/Gguf/q5-k-m/1"],
 }
 
 
@@ -66,13 +67,7 @@ if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # submis
     sys.path.insert(0, str(harness))
 else:                                                                   # interactive / Save & Run All: we play the public games ourselves
     harness = kserver.install_kit()
-if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # the submission serves the Inkling agent; experiments start the server each config asks for (exp_run)
-    server = kserver.start_server()
-''', '''
-# Qwen3.8-Flash-Next on SGLang, started in the background (the public QwenFN server cell, see flashnext_server.py). Takes a few minutes to load;
-# exp_run waits for it when a config says "_model": "flashnext". Needs dfranzen/pennyroyal-v253 and the two dfranzen model sources attached.
-if 'KAGGLE_IS_COMPETITION_RERUN' not in os.environ:
-    exec(compile(open(code / 'flashnext_server.py').read(), 'flashnext_server.py', 'exec'))
+server = kserver.start_server()                                      # Inkling-2-Mini on llama.cpp (the default model)
 ''', '''
 import exp_run                      # from the code dataset: submission rerun -> serves the agent; otherwise plays exp_config.json and reports
 exp_run.main(
@@ -80,9 +75,7 @@ exp_run.main(
     minutes=5,
     show=False,
     frames=False,
-    configs={
-        "flash": {"_agent": "agent_lv.py", "_model": "flashnext", "GGA_CARD": "0"},      # the general agent on Qwen3.8-Flash-Next
-    },
+    configs={"general": {}},        # Inkling-2-Mini (llama.cpp). Flash-Next is opt-in: see flashnext_server.py and the "flash_coach" config in make.py history (d9d9be1+)
 )
 ''']
 
@@ -101,12 +94,14 @@ def build():
         shutil.copy(ROOT / f, code / f)
     for f in (ROOT / "lv").glob("*.py"):
         shutil.copy(f, code / "lv" / f.name)
-    (code / "VERSION").write_text(version_tag() + "\n")
     (code / "dataset-metadata.json").write_text(json.dumps(
         {"title": CODE_SLUG, "id": f"{USER}/{CODE_SLUG}", "licenses": [{"name": "CC0-1.0"}]}, indent=1))
     shutil.copy(HERE / "exp_run.py", code / "exp_run.py")
     shutil.copy(HERE / "flashnext_server.py", code / "flashnext_server.py")
     shutil.copy(HERE / "exp_config.json", code / "exp_config.json")
+    import hashlib, time                                         # content hash: every upload with different code gets a different tag
+    h = hashlib.sha1(b"".join(f.read_bytes() for f in sorted(code.rglob("*.py")))).hexdigest()[:7]
+    (code / "VERSION").write_text(f"{version_tag()} code {h} built {time.strftime('%Y-%m-%d %H:%M')}\n")
     d = BUILD / "exp"
     d.mkdir()
     slug = "gga-experiment-public-games"

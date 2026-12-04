@@ -166,8 +166,8 @@ def main():
             elapsed = now
             if not a.no_frames:
                 (run / "frames" / f"{n:05d}.jpg").write_bytes(
-                    (lambda im: (lambda b: (im.save(b, "JPEG", quality=55), b.getvalue())[1])(io.BytesIO()))(
-                        Image.open(io.BytesIO(jpg)).convert("RGB").resize((800, 500))))
+                    (lambda im: (lambda b: (im.save(b, "JPEG", quality=50), b.getvalue())[1])(io.BytesIO()))(
+                        Image.open(io.BytesIO(jpg)).convert("RGB").resize((640, 400))))
             if n % 5 == 0:
                 sc.update(page, jpg, now)
                 if a.score_frames and a.game != "off_line":
@@ -230,6 +230,12 @@ def main():
     tm = sys.modules.get("lv.backend")
     if tm is not None:
         (run / "timings.json").write_text(json.dumps({k: [round(x, 3) for x in v] for k, v in tm.TIMINGS.items()}))
+        import zipfile
+        with zipfile.ZipFile(run / "callimgs.zip", "w", zipfile.ZIP_STORED) as zf_:           # the images each model call actually received
+            for name_, data_ in tm.CALL_IMGS.items():
+                zf_.writestr(name_, data_)
+        (run / "calls.json").write_text(json.dumps(       # every model call with its full prompt text; t0/t1 in game seconds
+            {"systems": tm.SYSTEMS, "calls": [dict(c, t0=round(c["t0"] - t0, 2), t1=round(c["t1"] - t0, 2)) for c in tm.CALLS]}))
     print(f"{len(steps)} frames, {len(decided)} decisions -> {run / 'viewer.html'}")
     print(f"raw_best={sc.best} normalized={sc.normalized()}" + ("" if sc.supported else " (game not scored locally)"))
     if not a.no_open and not a.no_frames:

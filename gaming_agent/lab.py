@@ -151,7 +151,7 @@ def program_of(ops):
             for _ in range(o.get("n", 1)):
                 prog += [([o["key"]], 100), ([], 50)]
         elif o["op"] == "hold" and o.get("keys"):
-            prog.append((list(o["keys"]), int(o.get("ms") or 120)))
+            prog.append((list(o["keys"]), int(o.get("ms") or 1200)))      # no MS = held until the next reply (~1.2 s)
         elif o["op"] == "wait":
             prog.append(([], int(o.get("ms") or 100)))
     return prog

@@ -44,16 +44,32 @@ def main(code: Path, show=False, frames=False, **override):
     turn it on for quick experiments you want to look at in viewer_app.py); steps.js and the logs are always saved."""
     cfg = {**json.loads((code / "exp_config.json").read_text()), **override}
     Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")   # present in every saved version
+    sub = dict(cfg["configs"].get(cfg.get("submit"), {}))   # submit="<config name>": the rerun plays THAT config (its env vars, agent, planner)
     if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
-        return serve(code, cfg.get("submit_agent", "agent_lv.py"))
+        agent = sub.pop("_agent", cfg.get("submit_agent", "agent_lv.py"))
+        sub.pop("_model", None)
+        planner = sub.pop("_planner", None)
+        if sub.get("GGA_CONCURRENT") == "1":                  # 2 slots so the actor plays while a plan is written
+            from lv import kserver
+            kserver.start_server(parallel=2)
+        if planner:
+            from lv import kserver
+            sub["GGA_PLANNER_URL"] = kserver.start_planner(planner)
+        os.environ.update({k: str(v) for k, v in sub.items()})
+        print("submission serves", agent, "with", sub, flush=True)
+        return serve(code, agent)
     version = (code / "VERSION").read_text().strip()
     print("code version:", version, "| config:", json.dumps(cfg), flush=True)
+    if not cfg["games"]:                                      # quick save for a submission: play nothing, just write the placeholder
+        print("games=[]: no games played; this version only makes the submission (rerun config:", cfg.get("submit"), sub, ")", flush=True)
+        return serve(code, cfg.get("submit_agent", "agent_lv.py"))
     out_root = Path("/kaggle/working/runs"); out_root.mkdir(exist_ok=True)
     results = []
     for name, extra in cfg["configs"].items():
         extra = dict(extra)
         agent = extra.pop("_agent", "agent_lv.py")        # which agent file plays this config (the rest are env vars)
         model = extra.pop("_model", "inkling")             # which llama-server model serves this config (lv/kserver.py MODELS)
+        planner = extra.pop("_planner", None)              # optional second llama-server that only writes the coach's plans (thinking on)
         if str(code) not in sys.path:
             sys.path.insert(0, str(code))
         if model == "flashnext":                           # Qwen3.8-Flash-Next on SGLang, started by the notebook's server cell (flashnext_server.py)
@@ -61,7 +77,10 @@ def main(code: Path, show=False, frames=False, **override):
             wait_flash()
         else:
             from lv import kserver
-            kserver.start_server(model=model)              # no-op when that model is already running, else restarts the server
+            kserver.start_server(model=model, parallel=2 if extra.get("GGA_CONCURRENT") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it
+        if planner:
+            from lv import kserver
+            extra["GGA_PLANNER_URL"] = kserver.start_planner(planner)
         for game in cfg["games"]:
             out = out_root / f"{name}__{game}"
             env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **extra)
@@ -77,7 +96,8 @@ def main(code: Path, show=False, frames=False, **override):
             (out / "play.log").write_text(p.stdout[-6000:] + p.stderr[-6000:])
             # frames/ and viewer.html stay: open viewer.html from the Output tab to replay the run
             res = json.loads((out / "result.json").read_text()) if (out / "result.json").exists() else {"error": p.stderr[-500:]}
-            results.append({**res, "config": name, "game": game, "seconds": round(time.time() - t0)})
+            results.append({**res, "config": name, "game": game, "seconds": round(time.time() - t0),
+                            "setup": {"env": {k: v for k, v in extra.items() if k.startswith("GGA_") and k != "GGA_PLANNER_URL"}, "model": model, "planner": planner}})   # fetch_run.py logs this to experiments.csv
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
     summary(results)
@@ -92,6 +112,7 @@ def pack(results, out_root):
     JPEGs would push steps.js / result.json out of reach."""
     for r in results:
         out = out_root / f"{r['config']}__{r['game']}"
+        (out / "viewer.html").unlink(missing_ok=True)          # base64 copy of every frame: huge, and viewer_app.py reads frames.zip instead
         for sub in ("frames", "score"):
             if (out / sub).is_dir():
                 shutil.make_archive(str(out / sub), "zip", out / sub)
