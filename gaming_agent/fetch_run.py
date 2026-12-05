@@ -3,6 +3,8 @@
     python fetch_run.py            # -> runs/kaggle_<n> (next free number), prints table + per-arm summary
     python fetch_run.py exp7       # custom folder name runs/kaggle_exp7
     python fetch_run.py --all      # also download viewer.html (about 1 GB)
+    python fetch_run.py --zip      # no download: unpack the newest runs/results*.zip (saved from the Kaggle Output tab) into runs/kaggle_<n>, then report
+    python fetch_run.py results_3.zip   # same for a named zip (a name in runs/ or a full path)
 
 Unless --no-log, one draft row per config is appended to experiments/experiments.csv (scores, setup, code version; the note says
 AUTO so the what-changed / next-idea part is filled in by hand). Running it twice on the same download adds nothing.
@@ -23,14 +25,16 @@ HERE = Path(__file__).resolve().parent
 SKIP = ("viewer.html",)        # frames.zip (640x400, ~40 MB per game) comes with every download; viewer.html is the huge base64 copy
 
 
-def download(out):
-    """Like `kaggle kernels output` but skips the big replay files (frames.zip, viewer.html) unless --all."""
+def download(out, progress=None):
+    """Like `kaggle kernels output` but skips the big replay files (frames.zip, viewer.html) unless --all.
+    progress(fraction 0-1, text) is called while files come in (weighted by file size)."""
     import requests
     from kaggle.api.kaggle_api_extended import KaggleApi
     from kagglesdk.kernels.types.kernels_api_service import ApiListKernelSessionOutputRequest
     api = KaggleApi(); api.authenticate()
     owner, slug = SLUG.split("/")
     token, n, skipped = None, 0, 0
+    files = []
     while True:
         with api.build_kaggle_client() as kaggle:
             req = ApiListKernelSessionOutputRequest(); req.user_name, req.kernel_slug = owner, slug
@@ -41,19 +45,68 @@ def download(out):
             if "--all" not in sys.argv and f.file_name.endswith(SKIP):
                 skipped += 1
                 continue
-            dest = out / f.file_name
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_bytes(requests.get(f.url).content)
-            n += 1
+            files.append(f)
         if resp.log and not (out / (slug + ".log")).exists():
             (out / (slug + ".log")).write_text(resp.log, encoding="utf8")
         token = resp.next_page_token
         if not token:
             break
+    sizes = []                                     # bytes per file (HEAD), so the bar moves with the data and not with the file count
+    for f in files:
+        try:
+            sizes.append(int(requests.head(f.url, allow_redirects=True, timeout=20).headers.get("Content-Length") or 0) or 100000)
+        except Exception:
+            sizes.append(100000)
+    total, done = float(sum(sizes)) or 1.0, 0.0
+    for f, size in zip(files, sizes):
+        dest = out / f.file_name
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with requests.get(f.url, stream=True, timeout=120) as r, open(dest, "wb") as fh:
+            for chunk in r.iter_content(1 << 20):
+                fh.write(chunk)
+                done += len(chunk)
+                if progress is not None:
+                    progress(min(0.999, done / total), f"{f.file_name} ({done / 1e6:.0f}/{total / 1e6:.0f} MB)")
+        n += 1
+    if progress is not None:
+        progress(1.0, f"{n} files")
     print(f"downloaded {n} files, skipped {skipped} replay files (--all adds viewer.html)")
 
 
-def log_experiments(res, table):
+def local_zip(runs):
+    """The zip to unpack: the one named on the command line, or with --zip the newest runs/results*.zip. None = download from Kaggle instead."""
+    named = [a for a in sys.argv[1:] if a.lower().endswith(".zip")]
+    if named:
+        p = Path(named[0])
+        return p if p.is_absolute() or p.exists() else runs / p
+    if "--zip" in sys.argv:
+        zips = sorted(runs.glob("results*.zip"), key=lambda p: p.stat().st_mtime)
+        if not zips:
+            sys.exit(f"no results*.zip in {runs}")
+        return zips[-1]
+    return None
+
+
+def unpack(zip_path, runs):
+    """Extract into the next free runs/kaggle_<n>; a zip that was unpacked before is reused (marker file .from_zip)."""
+    import zipfile
+    for old in runs.glob("kaggle_*/.from_zip"):
+        if old.read_text(encoding="utf8").strip() == zip_path.name:
+            print(f"{zip_path.name} was already unpacked into {old.parent.name}; reporting on that")
+            return old.parent
+    n = 1
+    while (runs / f"kaggle_{n}").exists():
+        n += 1
+    out = runs / f"kaggle_{n}"
+    out.mkdir(parents=True)
+    with zipfile.ZipFile(zip_path) as z:
+        z.extractall(out)
+    (out / ".from_zip").write_text(zip_path.name, encoding="utf8")
+    print(f"unpacked {zip_path.name} -> {out.name}")
+    return out
+
+
+def log_experiments(res, table, out=None):
     """Append one draft row per config to experiments/experiments.csv (append-only; skips a config+code version already logged)."""
     import csv, time
     path = HERE / "experiments" / "experiments.csv"
@@ -70,6 +123,13 @@ def log_experiments(res, table):
         scores = {g: table.get(g, {}).get(cfg) for g in dict.fromkeys(r["game"] for r in mine)}
         vals = [v for v in scores.values() if v is not None]
         mean = round(sum(vals) / len(vals), 3) if vals else ""
+        conf = dict(setup.get("env") or {})                 # what the config set explicitly; config.json (written by play.py) has every GGA_* value the agent read, defaults included
+        if out is not None:
+            for r in mine:
+                cj = out / "runs" / f"{r['config']}__{r['game']}" / "config.json"
+                if cj.exists():
+                    conf = json.loads(cj.read_text(encoding="utf8"))
+                    break
         env = " ".join(f"{k}={v}" for k, v in sorted((setup.get("env") or {}).items())) or "defaults"
         method = (f"{tag} {setup.get('model', 'inkling')}" + (f" + planner {setup['planner']}" if setup.get("planner") else "")
                   + f", {env}, {mine[0].get('minutes')} min x {len(mine)} games")
@@ -80,36 +140,13 @@ def log_experiments(res, table):
         with path.open("a", encoding="utf8", newline="") as f:
             if not logged.endswith(chr(10)):
                 f.write(chr(10))
-            csv.writer(f, lineterminator=chr(10)).writerow([new_id, time.strftime("%Y-%m-%d"), "kaggle", method, mean, "", note])
+            csv.writer(f, lineterminator=chr(10)).writerow([new_id, time.strftime("%Y-%m-%d"), "kaggle", method, mean, "", note, json.dumps(conf, sort_keys=True)])
         logged += tag
         print(f"logged run {new_id} to experiments.csv: {cfg} mean {mean}")
 
 
-def main():
-    runs = HERE / "runs"
-    args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    if args:
-        out = runs / f"kaggle_{args[0]}"
-    else:
-        n = 1
-        while (runs / f"kaggle_{n}").exists():
-            n += 1
-        out = runs / f"kaggle_{n}"
-    out.mkdir(parents=True, exist_ok=True)
-    download(out)
-    res = json.loads((out / "results.json").read_text())
-    print(f"\n=== {out}  code version {res.get('version')}")
-
-    import make_video
-    (out / "videos").mkdir(exist_ok=True)
-    for run in sorted(p.parent for p in out.glob("runs/*/frames.zip")):
-        mp4 = out / "videos" / f"{run.name}.mp4"
-        if not mp4.exists():
-            try:
-                print(f"video {mp4.name}: {make_video.video(run, mp4)} frames", flush=True)
-            except Exception as e:
-                print(f"  video failed for {run.name}: {e!r}")
-
+def score_table(out):
+    """{game: {config: score, config_raw: raw}} from the rescored score frames (live score where rescoring fails)."""
     table = collections.defaultdict(dict)
     for run in sorted(out.rglob("result.json")):
         run = run.parent
@@ -121,6 +158,54 @@ def main():
         cfg, _, game = run.name.partition("__")
         table[game][cfg] = r.get("score") or 0.0
         table[game][cfg + "_raw"] = r.get("raw_best")
+    return table
+
+
+def log_download(out):
+    """Rescore a downloaded experiment and add its draft rows to experiments.csv (what `python fetch_run.py` does after the download)."""
+    res = json.loads((out / "results.json").read_text())
+    log_experiments(res, score_table(out), out)
+
+
+def make_videos(out, progress=None):
+    """One real-time mp4 per run that has frames.zip (skipped when it exists), into <out>/videos/.
+    progress(fraction 0-1, text) covers all the videos of the experiment."""
+    import make_video
+    (out / "videos").mkdir(exist_ok=True)
+    todo = [r for r in sorted(p.parent for p in out.glob("runs/*/frames.zip")) if not (out / "videos" / f"{r.name}.mp4").exists()]
+    for i, run in enumerate(todo):
+        mp4 = out / "videos" / f"{run.name}.mp4"
+        if not mp4.exists():
+            cb = (lambda fr, tx, i=i: progress((i + fr) / len(todo), f"video {i + 1}/{len(todo)} {tx}")) if progress else make_video.bar(run.name)
+            try:
+                print(f"video {mp4.name}: {make_video.video(run, mp4, progress=cb)} frames", flush=True)
+            except Exception as e:
+                print(f"  video failed for {run.name}: {e!r}")
+
+
+def main():
+    runs = HERE / "runs"
+    args = [a for a in sys.argv[1:] if not a.startswith("--") and not a.lower().endswith(".zip")]
+    zp = local_zip(runs)
+    if zp is not None:
+        out = unpack(zp, runs)
+    elif args:
+        out = runs / f"kaggle_{args[0]}"
+    else:
+        n = 1
+        while (runs / f"kaggle_{n}").exists():
+            n += 1
+        out = runs / f"kaggle_{n}"
+    if zp is None:
+        out.mkdir(parents=True, exist_ok=True)
+        from make_video import bar
+        download(out, progress=bar("download"))
+    res = json.loads((out / "results.json").read_text())
+    print(f"\n=== {out}  code version {res.get('version')}")
+
+    make_videos(out)
+
+    table = score_table(out)
     cfgs = sorted({c for v in table.values() for c in v if not c.endswith("_raw")})
     print("\nscore (raw)   " + "".join(f"{c:>20s}" for c in cfgs))
     for g, v in sorted(table.items()):
@@ -128,7 +213,7 @@ def main():
     print(f"{'MEAN':22s}" + "".join(f"{sum(v.get(c, 0) for v in table.values()) / len(table):>20.3f}" for c in cfgs))
 
     if "--no-log" not in sys.argv:
-        log_experiments(res, table)
+        log_experiments(res, table, out)
 
     for run in sorted(out.rglob("steps.js")):
         d = run.parent

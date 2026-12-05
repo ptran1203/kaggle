@@ -1,6 +1,6 @@
 """Experiment log as a table and charts.   streamlit run viewer_app.py  ->  'Experiments' in the sidebar.
 
-Reads experiments/experiments.csv (run_id, date, env, method, cv_score, lb_score, note). Scores are only comparable within one env."""
+Reads experiments/experiments.csv (run_id, date, env, method, cv_score, lb_score, note, config). Scores are only comparable within one env."""
 from pathlib import Path
 
 import pandas as pd
@@ -53,3 +53,7 @@ run = st.selectbox("read one run in full", view["run_id"].tolist()[::-1])
 row = view[view["run_id"] == run].iloc[0]
 st.markdown(f"**{row['run_id']}** ({row['env']}, {row['date']:%Y-%m-%d}): {row['method']}")
 st.write(row["note"])
+if isinstance(row.get("config"), str) and row["config"].strip().startswith("{"):
+    import json
+    with st.expander("config (every GGA_* setting the agent read)"):
+        st.json(json.loads(row["config"]))

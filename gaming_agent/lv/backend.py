@@ -9,6 +9,7 @@ Override files with GGA_GGUF / GGA_MMPROJ, the binary with GGA_LLAMA_SERVER.
 """
 import atexit, base64, io, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
+from lv.binds import BINDS
 
 HERE = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("GGA_LLAMA_PORT", "8891"))
@@ -42,36 +43,65 @@ if _MARKS:
 # "see" mode: the actor first states in one short line what it sees, then gives the commands (same command grammar)
 SEE_TAIL = (
     'root ::= seen "\\n" "ACT: " program\n'
-    "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1,260}\n")
+    "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}\n")
 SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + SEE_TAIL
+# actor effort levels: (characters allowed in the SEE line, extra tokens for it); med is the long-standing default
+SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", "90"))), "high": (420, 170)}
+_SEE_EXTRA = [SEE_LEVELS["med"][1]]
 
 
-def _build(keys, mouse):
-    """Grammar limited to the keys (and the mouse, if used) this game uses; the full grammar when keys is None."""
-    if not keys:
+def see_tail(chars):
+    return SEE_TAIL.replace("{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}", "{1,%d}" % chars)
+
+
+def _build(keys, mouse, turn=False, see_chars=None):
+    """Grammar limited to the keys (and the mouse, if used) this game uses; turn-based games: no hold / wait / continue, one command per reply.
+    The full grammar when nothing is restricted."""
+    if not keys and mouse and not turn and not BINDS.items and see_chars in (None, SEE_LEVELS["med"][0]):
         return ACTION_GRAMMAR, SEE_GRAMMAR
-    alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys)
+    alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys) if keys else None
     nl = chr(10)
     g = ACTION_GRAMMAR.split(nl)
     for i, l in enumerate(g):
-        if l.startswith("key ::="):
+        if l.startswith("key ::=") and alt:
             g[i] = "key ::= " + alt
-        if l.startswith("command ::=") and not mouse:
-            g[i] = 'command ::= "tap " key (" " count)? | "hold " chord duration? | "wait" duration'
+        if l.startswith("command ::="):
+            if turn and mouse:
+                g[i] = 'command ::= ("click" | "rclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key | "type " printable'
+            elif turn:
+                g[i] = 'command ::= "tap " key'
+            elif not mouse:
+                g[i] = 'command ::= "tap " key (" " count)? | "hold " chord duration? | "wait" duration'
         if l.startswith("button ::=") and not mouse:
             g[i] = "button ::= key"
+        if l.startswith("root ::=") and turn:
+            g[i] = "root ::= command"
+    rule = BINDS.grammar()
+    if rule:                                    # bindings the coach wrote: one more command, same grammar
+        only = BINDS.only(turn)
+        for i, l in enumerate(g):
+            if l.startswith("command ::="):
+                g[i] = ('command ::= bind' + (' | ("click" | "rclick") point' if mouse else '') + ' | "wait" duration') if only else l + " | bind"
+            if only and l.startswith("root ::="):
+                g[i] = 'root ::= "continue" | command ("; " command){0,1}'
+        g.insert(1, rule)
     act = nl.join(g)
-    see = act.replace("root ::=", "program ::=", 1) + SEE_TAIL
+    see = act.replace("root ::=", "program ::=", 1) + see_tail(see_chars or SEE_LEVELS["med"][0])
     return act, see
 
 
 _GRAMMARS = (ACTION_GRAMMAR, SEE_GRAMMAR)
+_RESTRICT = [None]
 
 
-def restrict(keys=None, mouse=True):
-    """Limit the actor's commands to these keys for the current game (None = everything)."""
+def restrict(keys=None, mouse=True, turn=False, effort="med"):
+    """Limit the actor's commands to these keys for the current game (None = everything); mouse False = no mouse commands; turn = taps only."""
     global _GRAMMARS
-    _GRAMMARS = _build(keys, mouse)
+    args = (tuple(keys) if keys else None, bool(mouse), bool(turn), BINDS.sig(), effort)
+    if _RESTRICT[0] != args:
+        _RESTRICT[0] = args
+        _SEE_EXTRA[0] = SEE_LEVELS[effort][1]
+        _GRAMMARS = _build(keys, mouse, turn, SEE_LEVELS[effort][0])
 
 
 def server_json(path, body=None, timeout=60):
@@ -79,6 +109,31 @@ def server_json(path, body=None, timeout=60):
     req = urllib.request.Request(ADDRESS + path, data=encoded, headers={"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as response:
         return json.load(response)
+
+
+def server_stream(path, body, on_partial, timeout=300):
+    """POST with stream=true; returns the whole text. on_partial(text so far) is called each time a line is finished."""
+    req = urllib.request.Request(ADDRESS + path, data=json.dumps(dict(body, stream=True)).encode(), headers={"Content-Type": "application/json"})
+    text = ""
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        for raw in response:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload == "[DONE]":
+                break
+            d = json.loads(payload)
+            piece = d.get("content") or ""
+            text += piece
+            if "\n" in piece and on_partial is not None:
+                try:
+                    on_partial(text)
+                except Exception as e:
+                    print("on_partial error:", repr(e)[:200], flush=True)
+            if d.get("stop"):
+                break
+    return text
 
 
 def healthy():
@@ -120,13 +175,13 @@ STOPS = ["<|end_message|>", "<|im_end|>"]
 def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", thought=None):
     # Render the system, images and user text in the checkpoint's native message format.
     if PROMPT == "chatml":      # the empty think block turns thinking off; the image marker stands where the image goes
-        return ("<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + marker * frames + text
+        return ("<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + text + marker * frames
                 + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + lead)
     end = "<|end_message|>"
     system_text = "<|message_system|><|content_text|>"
     head = (system_text + system + end + system_text + "Thinking effort level: " + effort + end
-            + ("<|message_user|><|content_image|>" + marker + end) * frames
-            + "<|message_user|><|content_text|>" + text + end)
+            + "<|message_user|><|content_text|>" + text + end                 # text first, image last: the server's prompt cache reuses everything before the first changed token
+            + ("<|message_user|><|content_image|>" + marker + end) * frames)
     if thought is None:                                  # thinking off: the answer message comes right away
         return head + "<|message_model|><|content_text|>" + lead
     if thought == "":                                    # thinking on, step 1: the model writes its own thinking message
@@ -136,11 +191,13 @@ def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", though
 
 ACT_THINK = os.environ.get("GGA_ACT_THINK", "")          # Inkling actor thinking: effort level such as 0.2 / 0.7 / 0.9 ("" = off, effort 0)
 ACT_THINK_TOKENS = int(os.environ.get("GGA_ACT_THINK_TOKENS", 300))
+COACH_THINK = os.environ.get("GGA_COACH_THINK", "")      # Inkling coach thinking: effort such as 0.7 ("" = off): it thinks freely first (capped), then writes the card
+COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 2048))
 
 
 class VisualBackend:
     concurrent = os.environ.get("GGA_CONCURRENT", "0") == "1"   # server has 2 slots: the actor keeps playing while a plan is written (no explorer fill-in)
-    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH") == "1" else 20.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56,
+    timing = dict(PLAN_EVERY_S=float(os.environ.get("GGA_PLAN_EVERY", 30.0 if os.environ.get("GGA_COACH") == "1" else 20.0)), PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)),
                   PLAN_MAX_TOKENS=int(os.environ.get("GGA_PLAN_TOKENS", 1024 if os.environ.get("GGA_COACH") == "1" else 260)))  # LOCAL: env override
     last_reply = ""
 
@@ -175,18 +232,18 @@ class VisualBackend:
     def ready(self):
         return self.marker is not None and (self.proc is None or self.proc.poll() is None)
 
-    def generate(self, system, images, text, prefill, max_new, mode, budget=None):
+    def generate(self, system, images, text, prefill, max_new, mode, budget=None, on_partial=None):
         t0 = time.time()
         reply = ""
         try:
-            reply = self._generate(system, images, text, prefill, max_new, mode, budget)
+            reply = self._generate(system, images, text, prefill, max_new, mode, budget, on_partial)
             return reply
         finally:
             TIMINGS[mode].append(time.time() - t0)       # seconds per model call, by mode (line / see / plan); written to timings.json by play.py
-            thought = getattr(self, "last_thought", "") if mode in ("line", "see") and ACT_THINK else ""
+            thought = getattr(self, "last_thought", "") if (mode in ("line", "see") and ACT_THINK) or (mode == "plan" and COACH_THINK) else ""
             log_call(t0, mode, system, images, text, ("THINK: " + thought + chr(10) if thought else "") + reply)
 
-    def _generate(self, system, images, text, prefill, max_new, mode, budget=None):
+    def _generate(self, system, images, text, prefill, max_new, mode, budget=None, on_partial=None):
         frames = []
         for image in images:
             buf = io.BytesIO()
@@ -212,19 +269,29 @@ class VisualBackend:
             prefix = action_prefix(system, text, self.marker, len(frames), lead="SEE: ", effort=effort, thought=thought)
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
-                grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=int(max_new) + 90,
+                grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=int(max_new) + _SEE_EXTRA[0],
                 cache_prompt=True, stop=STOPS))
             self.last_reply = "SEE: " + result["content"].strip()
             return self.last_reply
         # LOCAL: plans use the same native /completion route as actions (the chat route returned only
         # <|content_thinking|> tokens on stock llama.cpp), prefilled with "SCREEN: ", no grammar.
-        prefix = action_prefix(system, text, self.marker, len(frames), lead=(prefill.rstrip(":") + ": ") if prefill else "")
-        result = server_json("/completion", dict(
-            prompt=dict(prompt_string=prefix, multimodal_data=frames),
-            temperature=0, top_k=1, n_predict=int(max_new), cache_prompt=True, stop=STOPS))
-        reply = result["content"].strip()
+        effort, thought = "0", None
+        if COACH_THINK and PROMPT != "chatml":           # the coach thinks first (its own thinking message, capped), then writes the card after it
+            effort, thought = COACH_THINK, ""
+            think = server_json("/completion", dict(
+                prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),
+                temperature=0, top_k=1, n_predict=COACH_THINK_TOKENS, cache_prompt=True, stop=["<|end_message|>"]))
+            thought = think["content"].strip()
+            self.last_thought = thought
+        prefix = action_prefix(system, text, self.marker, len(frames), lead=(prefill.rstrip(":") + ": ") if prefill else "", effort=effort, thought=thought)
+        body = dict(prompt=dict(prompt_string=prefix, multimodal_data=frames), temperature=0, top_k=1, n_predict=int(max_new), cache_prompt=True, stop=STOPS)
+        lead = (prefill.rstrip(":") + ": ") if prefill else ""
+        if on_partial is not None:                      # the coach's lines are used as they are finished, not when the whole reply is done
+            reply = server_stream("/completion", body, (lambda t: on_partial(lead + t.lstrip()))).strip()
+        else:
+            reply = server_json("/completion", body)["content"].strip()
         if prefill:
-            reply = prefill.rstrip(":") + ": " + reply
+            reply = lead + reply
         self.last_reply = reply
         return reply
 
@@ -237,7 +304,7 @@ class FlashNextBackend:
     data-URL images, greedy, thinking off for the actor; the planner ("plan") thinks (GGA_THINK=1, default) because it runs in the
     background. No grammar: the reply is parsed by parse_program, which tolerates free text.
     """
-    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH") == "1" else 15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=56, PLAN_MAX_TOKENS=1024 if os.environ.get("GGA_COACH") == "1" else 260)
+    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH") == "1" else 15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)), PLAN_MAX_TOKENS=1024 if os.environ.get("GGA_COACH") == "1" else 260)
     THINK = os.environ.get("GGA_THINK", "1") == "1"
     concurrent = True                                  # SGLang batches the planner and the actor calls
     THINK_TOKENS = 1500
@@ -274,7 +341,7 @@ class FlashNextBackend:
             return True
         return False
 
-    def generate(self, system, images, text, prefill, max_new, mode, budget=None):
+    def generate(self, system, images, text, prefill, max_new, mode, budget=None, on_partial=None):   # on_partial: not streamed on this backend
         t0 = time.time()
         reply = ""
         try:
@@ -287,11 +354,11 @@ class FlashNextBackend:
     def _generate(self, system, images, text, prefill, max_new, mode):
         import re
         content = []
+        content.append({"type": "text", "text": text})        # text first, images last (prompt cache)
         for im in images:
             buf = io.BytesIO()
             im.save(buf, format="JPEG", quality=90)
             content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()}})
-        content.append({"type": "text", "text": text})
         think = self.THINK and mode == "plan"
         extra = 90 if mode == "see" else 0                 # the SEE line comes before the commands
         body = {"model": self.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}],
@@ -320,7 +387,7 @@ class PlannerBackend(FlashNextBackend):
 
     def __init__(self):
         self.url = os.environ["GGA_PLANNER_URL"].rstrip("/")
-        self.model = "planner"
+        self.model = os.environ.get("GGA_PLANNER_MODEL", "planner")     # SGLang answers to its served name ("flashnext"), llama-server to anything
         self.marker, self._ok_at = "planner", 0.0
 
 

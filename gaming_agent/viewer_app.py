@@ -82,14 +82,21 @@ if st.sidebar.button("Download newest notebook output"):
     while (RUNS / f"kaggle_{n}").exists():
         n += 1
     dest = RUNS / f"kaggle_{n}"; dest.mkdir(parents=True)
-    with st.spinner(f"downloading to {dest.name} ..."):
-        fetch_run.download(dest)
+    bar = st.sidebar.progress(0.0, text=f"downloading to {dest.name} ...")
+    fetch_run.download(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"downloading {dest.name}: {tx}"))
+    fetch_run.make_videos(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"rendering videos: {tx}"))
+    bar.progress(1.0, text="scoring and logging to experiments.csv ...")
+    fetch_run.log_download(dest)
+    bar.empty()
     st.rerun()
 if not exps:
     st.info("No runs/kaggle_* folder yet. Use the button above or `python fetch_run.py`.")
     st.stop()
 exp = st.sidebar.selectbox("experiment", exps, format_func=lambda d: d.name)
 runs = sorted(p.parent for p in (exp / "runs").glob("*/steps.js"))
+if not runs:
+    st.warning(f"{exp.name} has no run with steps.js (an empty or failed download?). Pick another experiment, or delete this folder.")
+    st.stop()
 run = st.sidebar.selectbox("run", runs, format_func=lambda d: d.name)
 
 # scores of the whole experiment
@@ -110,90 +117,54 @@ c1.metric("decisions", len(df))
 c2.metric("best score read", df["score"].dropna().max() if df["score"].notna().any() else "-")
 c3.metric("frames saved", "yes" if zf else "no (run with frames=True)")
 
-modes = sorted(df["mode"].unique())
-default = [m for m in modes if m not in ("code", "idle", "scout")]
-sel = st.multiselect("mode", modes, default=default or modes, help="code/idle/scout are one row per 0.2 s tick and drown the rest")
-only_text = st.checkbox("only rows with model text (see / plan / read / learned)", value=False)
-query = st.text_input("search in any text column")
-view = df[df["mode"].isin(sel)]
-if only_text:
-    view = view[(view[["see", "plan", "read", "learned"]] != "").any(axis=1)]
-if query:
-    q = query.lower()
-    view = view[view[["action", "see", "plan", "read", "score_read", "learned"]].apply(lambda r: q in " ".join(r.astype(str)).lower(), axis=1)]
-
-per = 60
-pages = max(1, (len(view) + per - 1) // per)
-page = st.number_input(f"page (1-{pages}, {len(view)} rows)", 1, pages, 1)
-chunk = view.iloc[(page - 1) * per: page * per].copy()
-cols = ["t", "mode", "arm", "action", "see", "plan", "read", "score_read", "learned", "notes_t", "score", "error"]
-if zf:
-    chunk.insert(0, "frame", [thumb(zf, int(n)) for n in chunk["n"]])
-    cols = ["frame"] + cols
-cfg = {"frame": st.column_config.ImageColumn("frame", width="medium"),
-       "t": st.column_config.NumberColumn("t (s)", format="%.1f", width="small"),
-       "action": st.column_config.TextColumn("action", width="medium"),
-       "see": st.column_config.TextColumn("observation", width="large"),
-       "plan": st.column_config.TextColumn("plan", width="large"),
-       "read": st.column_config.TextColumn("screen read", width="large"),
-       "learned": st.column_config.TextColumn("learned", width="large"),
-       "notes_t": st.column_config.NumberColumn("notes from t", format="%.1f", width="small",
-                                                help="plan / screen read / learned come from the planner's last notes, written at this time; the observation column is fresh for this row")}
-st.dataframe(chunk[cols], column_config=cfg, hide_index=True, width="stretch",
-             row_height=110 if zf else 35, height=min(900, 60 + len(chunk) * (112 if zf else 37)))
-
-# ---------------------------------------------------------------- replay: frame + the prompt the model had at that moment
-calls_file = run / "calls.json"
-st.subheader("Replay with prompts")
 video = exp / "videos" / f"{run.name}.mp4"
+calls_file = run / "calls.json"
+if not video.exists() and zf and calls_file.exists():
+    if st.button("make video (real time mp4, needs ffmpeg, takes a minute or two)"):
+        import make_video
+        video.parent.mkdir(exist_ok=True)
+        vbar = st.progress(0.0, text="rendering ...")
+        make_video.video(run, video, progress=lambda fr, tx: vbar.progress(min(1.0, fr), text=f"rendering: {tx}"))
+        vbar.empty()
+        st.rerun()
 if video.exists():
-    with st.expander("video (real time, captions: time / score / command / SEE)"):
-        vcol, _ = st.columns([2, 3])
-        vcol.video(str(video))
-if not zf:
-    st.caption("no frames.zip in this run")
-elif not calls_file.exists():
-    st.caption("no calls.json: this run was made before prompts were logged")
-else:
-    cj = json.loads(calls_file.read_text())
-    calls, systems = cj["calls"], cj["systems"]
-    steps = [s for s in load_steps(str(run / "steps.js")) if f"{s['n']:05d}.jpg" in frames_zip(str(zpath)).namelist()]
-    ts = [s["t"] for s in steps]
-    if "rt" not in st.session_state or st.session_state.get("rt_run") != str(run):
-        st.session_state.rt, st.session_state.rt_run = 0.0, str(run)
-    b1, b2, b3, b4 = st.columns(4)
-    starts = sorted(c["t0"] for c in calls if c["mode"] in ("line", "see"))
-    if b1.button("<< previous call"):
-        st.session_state.rt = max([x for x in starts if x < st.session_state.rt - 0.01] or [0.0])
-    if b2.button("next call >>"):
-        st.session_state.rt = min([x for x in starts if x > st.session_state.rt + 0.01] or [ts[-1]])
-    if b3.button("-1 s"):
-        st.session_state.rt = max(0.0, st.session_state.rt - 1)
-    if b4.button("+1 s"):
-        st.session_state.rt = min(ts[-1], st.session_state.rt + 1)
-    t = st.slider("game time (s)", 0.0, float(ts[-1]), key="rt", step=0.2)
-    step = min(steps, key=lambda s: abs(s["t"] - t))
-    meta = step.get("meta") or {}
-    left, right = st.columns([2, 3])
-    left.image(Image.open(io.BytesIO(frames_zip(str(zpath)).read(f"{step['n']:05d}.jpg"))), caption=f"frame {step['n']}  t={step['t']}s  best score {step.get('score')}", width=520)
-    left.write(f"action played at this tick: **{meta.get('cmd') or step.get('tool')}** (mode {meta.get('mode')})")
-    started = [c for c in calls if c["t0"] <= t]
-    for who, modes in (("actor call (latest started)", ("line", "see")), ("plan / coach call (latest started)", ("plan",))):
-        c = next((c for c in reversed(started) if c["mode"] in modes), None)
-        if c is None:
-            right.caption(f"{who}: none yet")
-            continue
-        state = "REPLY NOT BACK YET at this moment" if c["t1"] > t else "reply already back"
-        right.markdown(f"**{who}**: {c['mode']} ({c['who']}), started {c['t0']}s, took {c['t1'] - c['t0']:.2f}s, {c['images']} image(s), {state}")
-        ci = run / "callimgs.zip"
-        if c.get("files") and ci.exists():
-            with zipfile.ZipFile(ci) as zi:
-                for f_ in c["files"]:
-                    right.image(zi.read(f_), caption=f"image the model received ({f_})", width=520)
-        right.text_area("user text sent", c["text"], height=260, key=f"txt{modes[0]}{c['t0']}")
-        right.text_area("reply", c["reply"], height=110, key=f"rep{modes[0]}{c['t0']}")
-        with right.expander("system prompt"):
-            st.code(systems.get(c["system"], ""), language=None)
+    st.video(str(video))
+elif not zf:
+    st.caption("no frames.zip in this run (run with frames=True to get a video)")
+
+with st.expander("decision table (one row per decision)", expanded=False):
+    modes = sorted(df["mode"].unique())
+    default = [m for m in modes if m not in ("code", "idle", "scout")]
+    sel = st.multiselect("mode", modes, default=default or modes, help="code/idle/scout are one row per 0.2 s tick and drown the rest")
+    only_text = st.checkbox("only rows with model text (see / plan / read / learned)", value=False)
+    query = st.text_input("search in any text column")
+    view = df[df["mode"].isin(sel)]
+    if only_text:
+        view = view[(view[["see", "plan", "read", "learned"]] != "").any(axis=1)]
+    if query:
+        q = query.lower()
+        view = view[view[["action", "see", "plan", "read", "score_read", "learned"]].apply(lambda r: q in " ".join(r.astype(str)).lower(), axis=1)]
+
+    per = 60
+    pages = max(1, (len(view) + per - 1) // per)
+    page = st.number_input(f"page (1-{pages}, {len(view)} rows)", 1, pages, 1)
+    chunk = view.iloc[(page - 1) * per: page * per].copy()
+    cols = ["t", "mode", "arm", "action", "see", "plan", "read", "score_read", "learned", "notes_t", "score", "error"]
+    if zf:
+        chunk.insert(0, "frame", [thumb(zf, int(n)) for n in chunk["n"]])
+        cols = ["frame"] + cols
+    cfg = {"frame": st.column_config.ImageColumn("frame", width="medium"),
+           "t": st.column_config.NumberColumn("t (s)", format="%.1f", width="small"),
+           "action": st.column_config.TextColumn("action", width="medium"),
+           "see": st.column_config.TextColumn("observation", width="large"),
+           "plan": st.column_config.TextColumn("plan", width="large"),
+           "read": st.column_config.TextColumn("screen read", width="large"),
+           "learned": st.column_config.TextColumn("learned", width="large"),
+           "notes_t": st.column_config.NumberColumn("notes from t", format="%.1f", width="small",
+                                                    help="plan / screen read / learned come from the planner's last notes, written at this time; the observation column is fresh for this row")}
+    st.dataframe(chunk[cols], column_config=cfg, hide_index=True, width="stretch",
+                 row_height=110 if zf else 35, height=min(900, 60 + len(chunk) * (112 if zf else 37)))
+
 
 # score over time + logs
 if df["score"].notna().any():

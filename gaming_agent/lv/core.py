@@ -3,6 +3,7 @@
 # nihilisticneuralnet's QwenFN agent. Kept as the v2 baseline; edits are marked "# LOCAL:".
 import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
+from lv.binds import BINDS
 
 def describe_inputs(obs):
     remaining = float(getattr(obs, 'program_left_s', 0) or 0)
@@ -50,14 +51,16 @@ MAX_PROGRAM_MS = 5000
 IMG_SIDE = int(__import__('os').environ.get('GGA_IMG_SIDE', 1024))  # LOCAL: env override
 # screenshot long side handed to the processor
 FROZEN_EPS = 0.004       # mean |diff| (0..1) under which the screen counts as unchanged
-BIG_CHANGE = 0.22        # scene change (level / game over / menu) -> re-plan
+COACH_HISTORY = os.environ.get('GGA_COACH_HISTORY', '0') == '1'   # the coach sees its own last two replies word for word
+COACH_DIFF = os.environ.get('GGA_COACH_DIFF', '0') == '1'         # the coach gets a change image (what moved since ~2 s ago) and the frame before the last big scene change
+BIG_CHANGE = 0.1        # scene change (level / game over / menu) -> re-plan
 NOCPU = os.environ.get('GGA_NOCPU', '1') == '1'   # DEFAULT ON (LLM only): the model plays every step: no CPU scout filling in while a plan is written, no scripted unstick probes, no scripted fallback for an empty reply (GGA_NOCPU=0 brings the CPU helpers back) (best with GGA_CONCURRENT=1)
-TURN = os.environ.get('GGA_TURN', '1') == '1'   # turn-based games: when the coach's PACE line says turn-based (judged from measured screen behaviour, not from the brief's wording) a still screen is never 'frozen', no random-key scout, one tap per reply, no holds
+TURN = os.environ.get('GGA_TURN', '1') == '1'   # turn-based games: when the coach's PACE line says turn-based (judged by the coach from what the screen does, not from the brief's wording) a still screen is never 'frozen', no random-key scout, one tap per reply, no holds
 UNSTICK_AFTER = 6        # frozen replies before scripted probes are interleaved
 MOTION = os.environ.get('GGA_MOTION', '0') == '1'   # the actor's picture is the NOW frame blended with the frame from MOTION_LAG s ago (tinted cyan): moving things show twice
 MOTION_LAG, MOTION_W = 0.6, 0.45                          # age of the history frame, weight of the history copy
 MOTION_HELP = 'Motion: the screenshot is two moments blended. The solid picture is NOW; the faint cyan-tinted copy shows where things were 0.6 s ago. Anything that appears twice is moving from the cyan copy to the solid one, and the gap is how far it moved. Aim and move for where it is going, not where it was.'
-GRID_MODE = os.environ.get('GGA_GRID', '1')       # '1' faint magenta lines every 100 units; '2' finer grid (minor lines every 50, labels on all four edges, line colour contrasts with the picture); '0' none
+GRID_MODE = os.environ.get('GGA_GRID', '3')       # '1' faint magenta lines every 100 units; '2' finer grid (minor lines every 50, labels on all four edges, line colour contrasts with the picture); '0' none
 GRID_OVERLAY = GRID_MODE != '0'      # faint 0-999 axis grid drawn on the screenshot (axis-grid grounding scaffold); GGA_GRID=0 turns grid and its prompt lines off
 GRID_BULLET = '- The magenta grid lines are a coordinate aid, not part of the game.' if GRID_OVERLAY else ''
 GRID_IGNORE = ' Ignore the magenta grid lines, they are not part of the game.' if GRID_OVERLAY else ''
@@ -89,8 +92,8 @@ if not GRID_OVERLAY:
     COMMANDS = COMMANDS.replace('; the faint magenta lines and labels mark every 100 units', '')
 if GRID_MODE == '3':
     COMMANDS = COMMANDS.replace('over the screenshot: x 0=left..999=right, y 0=top..999=bottom; the faint magenta lines and labels mark every 100 units',
-                                'over the game picture, which sits inside a black margin that only holds the numbers: x 0=left edge of the picture..999=right edge, y 0=top edge..999=bottom edge; thin grid lines mark every 50 units and the numbered ones every 100')
-    GRID_HELP = GRID_HELP.replace('Numbers on the top edge are x values and numbers on the left edge are y values, one line every 100 units', 'Numbers in the black margin on the top and bottom are x values and numbers in the margin on the left and right are y values, a numbered line every 100 units and a fainter line halfway between (every 50)')
+                                'over the game picture, which sits inside a black margin that only holds the numbers: x 0=left edge of the picture..999=right edge, y 0=top edge..999=bottom edge; thin grid lines mark every 100 units')
+    GRID_HELP = GRID_HELP.replace('Numbers on the top edge are x values and numbers on the left edge are y values, one line every 100 units', 'Numbers in the black margin on the top and bottom are x values and numbers in the margin on the left and right are y values, a numbered line every 100 units')
     GRID_HELP = GRID_HELP.replace('the magenta grid is drawn on the screenshot', 'the grid is drawn on the game picture')
 if GRID_MODE == '2':
     COMMANDS = COMMANDS.replace('the faint magenta lines and labels mark every 100 units', 'thin grid lines mark every 50 units and the numbered ones every 100')
@@ -126,11 +129,20 @@ SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing
 
 if os.environ.get('GGA_REASON', '0') == '1':         # the SEE line carries a decision: what matters now, what to do about it and why
     SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
-        'Reply with exactly two lines. SEE: ONE sentence of at most 30 words, the reasoning, in the form "<what matters now>, so I should <action> to <goal>" '
-        '(for example: the green line is left of me and an orange square is falling on my right, so I should steer left to stay on the line and dodge). '
-        'Name at least one object you can really see in the screenshot with its grid position, for example "ship at (700,300)" (if the GAME MODEL has an OBJECTS line, find the player by the look it gives), and the goal that the NOTES, your strategy or the brief give you. ACT: ONE line of commands that does exactly what you said.')
+        'Reply with exactly two lines. SEE: ONE sentence of at most 30 words, the reasoning, in the form "<what my last input did, from the Recent inputs list and the screenshot>, so I should <action>" '
+        '(for example: my last input changed only a few pixels and the player is still where it was, so it did not work and I should try a different input). '
+        'If the same input was tried two or more times and the screen barely changed, it did not work: choose a different input. '
+        'Name at least one object you can really see in the screenshot with its grid position, for example "ship at (700,300)" (if the GAME MODEL has an OBJECTS line, find the player by the look it gives), and what the NOTES, your strategy or the brief ask for. ACT: ONE line of commands that does exactly what you said.')
 
-AHEAD = os.environ.get('GGA_AHEAD', '0') == '1'     # time-aware actor: two screenshots (before, NOW) + measured reply delay, it predicts where things will be when its inputs land
+_SEE_MED = SYSTEM_ACT_SEE[SYSTEM_ACT_SEE.index('Reply with exactly two lines'):]       # the SEE instruction in use (the medium effort level)
+_SEE_LOW = 'Reply with exactly two lines. SEE: ONE short sentence of at most 15 words: what the screen shows now and what to do. ACT: ONE line of commands that does exactly that.'
+_SEE_HIGH = ('Reply with exactly two lines. SEE: at most 60 words in the form "<Observation: what the NOTES and the GAME MODEL from your coach say matters, the state now on the screenshot '
+             '(name what you can really see with its grid position, and numbers you can read), and what my last input did, from the Recent inputs list>. So I should <do X> to <get Y>" '
+             'where Y is the reward: the score or metric the coach named, or the lesson the coach wants tested. '
+             'If the same input was tried two or more times and the screen barely changed, it did not work: choose a different input. ACT: ONE line of commands that does exactly what you said.')
+EFFORT = os.environ.get('GGA_ACTOR_EFFORT', 'med')    # actor effort: low | med | high | auto (turn-based games high, real-time med, low while replies are slow)
+COACH_STATE = os.environ.get('GGA_COACH_STATE', '0') == '1'   # the coach is given the whole game so far: all score readings, restarts, what every kind of input did, digests of all its earlier cards and its last thinking
+AHEAD = os.environ.get('GGA_AHEAD', '0') == '1'     # time-aware actor: ONE screenshot (NOW) + measured reply delay, it predicts where things will be when its inputs land
 SYSTEM_ACT_AHEAD = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
     'Reply with exactly two lines. SEE: ONE short sentence that predicts the situation when your inputs land (what moves where, how fast, '
     'where the player will be, what to reach or avoid then). ACT: ONE line of commands for THAT moment, not for the screenshot as it is now.')
@@ -141,6 +153,73 @@ KEY_COMMANDS = '''Commands (MS = milliseconds):
   hold KEYS [MS]     hold keys together (join with +, example: hold KEY1+KEY2 300); WITHOUT MS the hold lasts until your next reply
   wait MS            press nothing for MS (replaces the running input; nothing stays pressed afterwards)
 In the commands KEY, KEY1, KEY2 stand for real key names: a single character (w a s d r 1 2 ...) or ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Escape Shift Tab Backspace. Use only keys the controls or the brief name.'''
+
+
+CMDSET = os.environ.get('GGA_CMDSET', '1') == '1'            # the actor's system prompt and grammar list only the commands this game can use
+COACH_BRIEF = os.environ.get('GGA_COACH_BRIEF', '1') == '1'  # once the coach has written GAME + CONTROLS the actor gets those (+ the brief's scoring sentences) instead of the raw brief
+_SYSTEMS = {}
+REWARD = os.environ.get('GGA_REWARD', '1') == '1'       # the actor is told how the coach's score readings moved and what it decided to do in between
+
+
+def actor_system(mouse, turn, keys, effort='med'):
+    """SYSTEM_ACT_SEE cut down to this game: no mouse commands and no click-aiming text for keyboard-only games, taps only when turn-based."""
+    key = (bool(mouse), bool(turn), tuple(keys or ()), BINDS.sig(), BINDS.only(turn), effort)
+    if key in _SYSTEMS:
+        return _SYSTEMS[key]
+    head = COMMANDS.split(chr(10))[0] if mouse else 'Commands (MS = milliseconds):'
+    rows = []
+    if mouse:
+        rows += ['  click X Y               left click', '  rclick X Y              right click',
+                 '  clicks X Y N            N fast left clicks on one spot (N up to 40, about 16 per second)',
+                 '  move X Y [MS]           move the pointer there (hover / aim), then wait MS',
+                 '  drag X1 Y1 X2 Y2        press at X1 Y1, drag to X2 Y2, release']
+    rows.append('  tap KEY' + ('' if turn else ' [N]') + '             press KEY once' + ('' if turn else ' (or N times)'))
+    if not turn:
+        rows.append('  hold KEYS [MS]          hold keys together for MS, join keys with + (example: hold KEY1+KEY2 400)')
+        if mouse:
+            rows.append('  hold KEYS+Mouse X Y [MS]  also hold the left mouse button with the pointer at X Y (aim and fire)')
+        rows += ['  continue                keep the current input program running (use alone)',
+                 '  wait MS                 press nothing for MS (replaces the running input; nothing stays pressed afterwards)']
+    if mouse:
+        rows.append('  type TEXT               type letters')
+    only = BINDS.only(turn)
+    if only:                                  # the actor acts with the coach's named actions; turning them into keys and mouse is the code's job
+        rows = [r for r in rows if r.lstrip().startswith(('click X', 'rclick'))] if mouse else []
+        rows += ['  wait MS                 do nothing for MS', '  continue                keep the current input going (use alone)']
+    if BINDS.items:
+        rows.append('Actions of this game (give them like commands, N = a number; each does what is written after the =):' if only else 'Shortcuts for this game (use them like commands, N = a number):')
+        rows += BINDS.prompt_rows()
+    out = [head] + rows
+    if only:
+        out.append('Use the actions above for everything in play; click only for menus and buttons. Give one action, or two joined with ";" when they really happen in order.')
+    elif keys:
+        out.append('Keys this game uses: ' + ' '.join(keys) + '. KEY stands for one of them' + ('; use only these.' if not turn else '.'))
+    else:
+        out.append('In the commands KEY, KEY1, KEY2 stand for real key names: a single character (w a s d r 1 2 ...) or ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Escape Shift Tab Backspace. Use only keys the controls or the brief name.')
+    if only:
+        pass
+    elif turn:
+        out.append('Give ONE command per reply: the game does not move until you press a key, and each tap is one step.')
+    else:
+        ex = 'clicks 480 520 15; click 850 200' if mouse else 'tap Enter; hold KEY 300'
+        out.append('One command is usually enough. Chain commands with ";" only for a fixed sequence that really runs in order (a menu, a combo), e.g.' + chr(10) + '  ' + ex)
+        out.append('Opposite keys (left and right, up and down) cancel each other: do not alternate them in one line, and never repeat a command to fill the line.')
+        out.append('A hold without MS at the end lasts until your next reply. The game keeps running until your reply arrives. A new input replaces the running program; continue preserves it.')
+    if GRID_OVERLAY:
+        if mouse:
+            out.append(GRID_HELP.lstrip(chr(10)))
+        else:
+            out.append('The thin grid lines and the numbers in the black margin mark positions on a 0-999 grid over the game picture (x 0=left edge..999=right edge, y 0=top edge..999=bottom edge). The grid is not part of the game: use it to say where things are.')
+    text = SYSTEM_ACT_SEE.replace(COMMANDS, chr(10).join(out))
+    if effort != 'med':
+        text = text.replace(_SEE_MED, _SEE_LOW if effort == 'low' else _SEE_HIGH)
+    if not mouse:
+        text = text.replace('- Click exactly on the centre of the buttons and targets you see.' + chr(10), '')
+        text = text.replace('click its button (Play, Start, Retry, Continue, OK, Next) or press the key it names', 'press the key it names')
+    if turn:
+        text = text.replace(' A line made of waits does nothing.', '')
+    _SYSTEMS[key] = text
+    return text
 
 
 def act2_system(mouse=True):
@@ -207,26 +286,31 @@ LEARNED: what the inputs did and did not do so far
 PLAN: the best concrete tactic for the next 30 seconds (where to click, which keys, what to avoid)
 ACT: one line of commands to run now'''
 
+BINDS_ON = os.environ.get('GGA_BINDS', '0') == '1'      # the coach may write shortcut commands (BIND lines); off by default
+BIND_LINE = 'BIND: the named actions the player will use, one line per action, written with the normal commands: `name p1 p2 = command` (p1 p2 = numbers the player gives, such as a screen position; `name = command` takes none). Name each action as a verb of this game and cover every input the player needs while playing: each direction of movement, firing or using something at a point, other abilities (example forms: `fire x y = hold Mouse x y 400`, `go_left = hold KEY 300` with the real key from the controls). The player then plays ONLY with these actions plus click, wait and continue, so leave none out; menus and buttons are done with click. Up to 10 lines, only inputs the controls or your tests showed; write the same line again only to change it' + chr(10)
 COACH = os.environ.get('GGA_COACH', '0') == '1'     # coach mode: the planner keeps a journal of cause -> effect -> why, thinks longer, its notes outlive slow replies
 SYSTEM_COACH = SYSTEM_PLAN.split('Reply in exactly this format')[0].replace(
     'Work out how this game is played and how to score more, then give the next inputs.',
-    'You are not the one playing. Your job is to build and keep up to date an understanding of this game that makes the player better every minute: what the game is, how fast it is, what works and what does not, and how to tell good play from bad. You also get your GAME MODEL and JOURNAL from earlier turns; correct them when the evidence says they are wrong, and leave them alone when it does not.') +     'Before you write the STRATEGY, check it against how the brief defines the score: never plan something that would make that score smaller. Think like a player who learns the rules by experiment: compare the screenshots and the log, read every number on the screen (resources, score, health, time, wave), and say what each input CAUSED, using numbers before and after when you can. The brief describes screens the game MAY show; only treat a screen as shown when the screenshot itself shows it. Your notes are read 10-30 s after you write them and the game has moved on by then. So in WORKS, FAILS, MOVE, NEXT and STRATEGY never write the position of anything that moves (the player, enemies, projectiles, the camera): describe it relative to something fixed or in steps and directions (for example: 3 tiles up from the start door, then left along the corridor), and give grid coordinates only for things that stay put (stairs, doors, buttons, walls, HUD values), saying which floor, level or screen they belong to. Use the measured PACE numbers and the log, not guesses: a game that changes by itself while nobody presses anything is real-time; a game whose screen stays completely still until a key is pressed, then changes once and stops, is turn-based.' + chr(10) + chr(10) + '''Reply in exactly this format, one line each:
-SCREEN: what is on screen now (include the numbers you can read)
-SCORE: the score, money or level shown, or ?
+    'You are not the one playing. Your job is to build and keep up to date an understanding of this game that makes the player better every minute: what the game is, how fast it is, what works and what does not, and how to tell good play from bad. You also get your GAME MODEL and JOURNAL from earlier turns; correct them when the evidence says they are wrong, and leave them alone when it does not.') +     'Before you write the STRATEGY, check it against how the brief defines the score: never plan something that would make that score smaller. Think like a player who learns the rules by experiment: compare the screenshots and the log, read every number on the screen (resources, score, health, time, wave), and say what each input CAUSED (judge it with numbers before and after, but write down the lesson, not the numbers). The brief describes screens the game MAY show; only treat a screen as shown when the screenshot itself shows it. The player reads your notes 10-30 s after you write them, and the screen has changed by then, so a note about the present state only confuses it. Write only what stays true: what the rules are, what kinds of objects look like and do, what to avoid, what worked or failed as a LESSON (the input and why), and what to do in the future as a rule (when X is on the screen, do Y). Never write a state of the moment: no positions of anything that moves, no current values or counts (health, energy, score, resources, how many things are built), no words like now, currently, so far or "no buildings yet". Use the numbers you see to judge, then write the lesson without them. A place may be named only if it stays fixed (a HUD readout, a button, a wall) and then say which screen or level. Use the measured PACE numbers and the log, not guesses: a game that changes by itself while nobody presses anything is real-time; a game whose screen stays completely still until a key is pressed, then changes once and stops, is turn-based.' + chr(10) + chr(10) + '''Reply in exactly this format, one line each:
 GAME: what this game is, what you control, what the score counts and what ends or hurts a run (one line; write unchanged when your GAME MODEL is still right)
+CONTROLS: the inputs this game uses and what each does (keys, mouse buttons, menu buttons), from the brief and what you saw; leave out inputs that do nothing in play; write unchanged when your GAME MODEL is still right
 OBJECTS: what each kind of object LOOKS like (colour, shape, size) and what it is or does: first the PLAYER (the thing that moves when an input is pressed: check the log's 'changed near (x,y)' against the screenshots), then up to 4 kinds of target, pickup, enemy, hazard, wall or exit; look only, no positions (they move); write unchanged when your GAME MODEL is still right
-PACE: real-time, turn-based or unknown, then the evidence (the PACE numbers, whether the screen moves when nothing is pressed, what one press does) (write unchanged when still right)
-METRICS: up to 4 values or events on the screen that show good play, each as name at (x,y) and better when higher or lower (score, money, health, floor, timer, a bar), or unchanged
-WORKS: one NEW confirmed fact: input -> measured result -> why it helps (not a repeat of the journal), or none
-FAILS: one NEW thing that did not work: the exact input and place (grid coordinates) and what happened, or none
+PACE: real-time, turn-based or unknown, then the evidence (whether the screen moves when nothing is pressed, what one press does) (write unchanged when still right)
+METRICS: up to 4 readings that show good play (names and where to look, never their current values). The FIRST one is what the brief says the score counts (or the closest thing on the screen: a timer, a counter, the score readout), and say if it is not shown. Then at most 3 helpers (a resource that only matters if it limits you, health, a bar). Each one: name, where it is, and better when higher / lower / only a limit. Give (x,y) ONLY for a readout fixed on the screen (HUD text); for a bar or number attached to something that moves write 'on the <thing>' and no coordinates. Read the position from the grid lines, not from memory. Or unchanged
+WORKS: one NEW confirmed lesson: input -> what it does -> why it helps, as a rule that stays true (no numbers of the moment, not a repeat of the journal), or none
+FAILS: one NEW lesson about what did not work or hurt: the input, where it was tried (only if the place is fixed) and what it caused, as a rule to avoid (no numbers of the moment), or none
 MOVE: how far and which way one input moved the player, measured from the screenshots and the log (example: hold KEY 200 -> about 1 player width in the direction of that key), or ?
-NEXT: one input or place you have not tried yet that the journal and the log do not already cover (grid coordinates or keys), or none
-STRATEGY: a plan for the next minute that is NEW: built only on your GAME MODEL, JOURNAL and the log (what worked, what failed, what you have not tried), as a short ordered list with concrete keys and places. Never repeat the game description, the controls or your earlier strategy; if you learned nothing new write: unchanged
+NEXT: one input or idea you have not tried yet that the journal does not already cover, as a rule for the future (keys, kinds of target; coordinates only for fixed things), or none
+STRATEGY: what the player should do from now on, written as rules that stay true (when X appears do Y; always avoid Z; first do A, then B), built only on your GAME MODEL, JOURNAL and the log (what worked, what failed, what you have not tried). Concrete keys and kinds of target, not the current positions of moving things. Never repeat the game description, the controls or your earlier strategy; if you learned nothing new write: unchanged
+SCREEN: what is on screen now, for yourself only (the player never sees this line; include the numbers you can read)
+SCORE: the score, money or level shown now, for yourself only, or ?
 ACT: one line of commands to run now'''
 
 SYSTEM_COACH = SYSTEM_COACH.replace('say in LEARNED what caused it', 'say in WORKS or FAILS what caused it')
+if BINDS_ON:
+    SYSTEM_COACH = SYSTEM_COACH.replace(chr(10) + 'OBJECTS: what each kind', chr(10) + BIND_LINE + 'OBJECTS: what each kind', 1)
 
-COACH_ACT = os.environ.get('GGA_COACH_ACT', '1') == '1'   # 0: the coach only writes journal / move / strategy; the actor always makes its own move (no stale ACT line from the plan)
+COACH_ACT = os.environ.get('GGA_COACH_ACT', '0') == '1'   # default 0: the coach only writes journal / move / strategy; the actor always makes its own move (no stale ACT line from the plan)
 REVIEW = COACH and os.environ.get('GGA_REVIEW', '0') == '1'   # coach reviews ~30 s of play (contact sheet + timeline) and plans for the highest score
 SYSTEM_REVIEW = f'''You are a top player coaching a real-time browser game you have never seen. Your job: work out how to get the HIGHEST POSSIBLE SCORE in this game, from what really happened so far, and turn it into a plan the fast player (a weaker model that acts every second) can follow.
 
@@ -332,7 +416,7 @@ def _pick_line(text):
     return text.splitlines()[0] if text.strip() else ''
 
 
-def parse_program(text):
+def parse_program(text, binds=True):
     ops = []
     for part in re.split(r'[;|]', _pick_line(text)):
         toks = re.sub(r'[,()=]', ' ', part).split()
@@ -340,6 +424,11 @@ def parse_program(text):
             continue
         verb = toks[0].lower().rstrip(':')
         args = toks[1:]
+        if binds and verb in BINDS.items:                      # a binding the coach wrote: run its template
+            ops += parse_program(BINDS.expand(verb, args), binds=False)
+            if len(ops) >= 12:
+                break
+            continue
         nums = [float(a) for a in args if _NUM.match(a)]
         words = [a for a in args if not _NUM.match(a)]
         xy = lambda i=0: (_clamp(int(nums[i]), 0, 999), _clamp(int(nums[i + 1]), 0, 999))
@@ -404,6 +493,10 @@ def parse_program(text):
         if len(ops) >= 12:
             break
     return ops
+
+
+def parse_program_plain(text):
+    return parse_program(text, binds=False)
 
 
 START_KEYS = {'Space', 'Enter'}
@@ -631,7 +724,7 @@ def _font(size):
         return ImageFont.load_default()
 
 
-CROP = os.environ.get('GGA_CROP', '0')     # '0' off; 'keys' crop to the play area in keyboard-only games; '1' in every game (small play area inside a plain margin)
+CROP = os.environ.get('GGA_CROP', '1')     # default on ('0' off; 'keys' crop to the play area in keyboard-only games; '1' in every game (small play area inside a plain margin; the 0-999 grid then covers the cropped area and the Compiler maps it back to the screen))
 CROP_MAX_AREA = 0.6                         # only crop when the play area is at most this share of the screen
 
 
@@ -700,15 +793,15 @@ def grid_overlay2(img):
 
 def grid_overlay3(img):
     """GGA_GRID=3: the picture is NOT covered by numbers. It is placed in a black margin; the 0-999 numbers sit in the margin on all
-    four sides and thin grid lines (every 50, stronger every 100, light on dark parts and dark on light parts) run across the picture."""
+    four sides and thin grid lines (every 100, light on dark parts and dark on light parts) run across the picture."""
     import PIL.ImageFilter as _F
     im = img.convert('RGB')
     w, h = im.size
     a = np.asarray(im, dtype=np.float32)
     lum = np.asarray(im.convert('L').filter(_F.GaussianBlur(3)), dtype=np.float32) / 255.0
     ink = np.where(lum > 0.5, 0.0, 255.0)
-    for v in range(50, 1000, 50):
-        alpha = 0.6 if v % 100 == 0 else 0.3
+    for v in range(100, 1000, 100):
+        alpha = 0.6
         x = round(v * (w - 1) / 999)
         y = round(v * (h - 1) / 999)
         a[:, x, :] = a[:, x, :] * (1 - alpha) + ink[:, x, None] * alpha
@@ -745,15 +838,37 @@ def _medium(img):
     return np.asarray(img.convert('L').resize((192, 108), Image.BILINEAR), dtype=np.float32) / 255.0
 
 
-def changed_px(prev, cur):
-    """How many pixels of the 192x108 grey frames differ clearly. Local on purpose: a mean over the whole screen hides one small sprite or a HUD number that changed."""
-    return int((np.abs(cur - prev) > LOCAL_PX).sum())
+def changed_px(prev, cur, ignore=None):
+    """How many pixels of the 192x108 grey frames differ clearly. Local on purpose: a mean over the whole screen hides one small sprite or a HUD number that changed.
+    ignore: boolean mask of ambient pixels (things that keep animating by themselves) that do not count."""
+    d = np.abs(cur - prev) > LOCAL_PX
+    if ignore is not None:
+        d &= ~ignore
+    return int(d.sum())
 
 
-def describe_change(prev, cur):
+AMB_N, AMB_FRAC, AMB_MAX = 24, 0.35, 0.15
+
+
+def ambient_mask(hist):
+    """Pixels that changed in many of the last steps whatever we pressed = ambient animation. None when there is not enough history or when so much of the
+    screen changes all the time (scrolling, a moving camera) that a mask would hide real effects."""
+    if len(hist) < 8:
+        return None
+    m = np.mean(np.stack(hist), axis=0) >= AMB_FRAC
+    if not m.any() or m.mean() > AMB_MAX:
+        return None
+    g = m.copy()                                    # one pixel of margin: animated sprites jitter
+    g[1:] |= m[:-1]; g[:-1] |= m[1:]; g[:, 1:] |= m[:, :-1]; g[:, :-1] |= m[:, 1:]
+    return g
+
+
+def describe_change(prev, cur, ignore=None):
     """What an input did to the screen, from two 192x108 grey frames: how much changed, where (0-999 grid) and, when the whole view moved, which way and how far.
     Generic: pixels only, no game knowledge."""
     d = np.abs(cur - prev) > LOCAL_PX
+    if ignore is not None:
+        d &= ~ignore
     n = int(d.sum())
     if n < LOCAL_MIN:
         return 'no visible change'
@@ -762,7 +877,7 @@ def describe_change(prev, cur):
     ys, xs = np.nonzero(d)
     cx, cy = int(xs.mean() * 999 / (w - 1)), int(ys.mean() * 999 / (h - 1))
     if frac < 0.005:
-        out = f'a small change near ({cx},{cy}) ({n} pixels)'
+        out = f'a tiny change (only {n} pixels, near ({cx},{cy}))'
     else:
         out = f'{100 * frac:.1f}% of the screen changed'
         if frac < 0.25:
@@ -1021,9 +1136,25 @@ UNSTICK = [
 from concurrent.futures import ThreadPoolExecutor
 from lv.explorer import Explorer  # LOCAL: package import
 from lv import ocr as _ocr  # LOCAL
+from lv.ctrl import Controller as CtrlController, SYSTEM_RULES, DIRS as CTRL_DIRS
+from lv.pilot import Pilot, SYSTEM_PILOT, SYSTEM_SCORE
+from lv.gdino import DETECTOR
 
 # Game state is owned by step(). The worker only receives a frozen prompt and images.
 PLAN_WORKER = ThreadPoolExecutor(max_workers=1)
+PILOT = os.environ.get('GGA_PILOT', '0') == '1'   # slow loop: the model writes a Python program (lv/pilot.py), the CPU runs it every tick, score readings tell the model how it did; real-time games only (turn-based ones stay on the actor + coach)
+PILOT_TOKENS = int(os.environ.get('GGA_PILOT_TOKENS', 2200))      # what one write may think + code
+PILOT_SCORE_EVERY_S = float(os.environ.get('GGA_PILOT_SCORE_EVERY', 4.0))
+PILOT_MIN_GAP_S = 6.0
+SCORE_WORKER = ThreadPoolExecutor(max_workers=1)
+CTRL = PILOT or os.environ.get('GGA_CTRL', '0') == '1'     # rule controller: the model writes a few rules (lv/ctrl.py), the CPU runs them every tick; the actor only plays while there are no rules (menus, game over)
+CTRL_WORKER = ThreadPoolExecutor(max_workers=1)
+CTRL_EVERY_S = float(os.environ.get('GGA_CTRL_EVERY', 15.0))   # seconds between rule rewrites
+CTRL_FIRST_S = 4.0                                 # seconds of live (changing) screen before the first rules are written
+CTRL_TOKENS = 380
+GDINO = os.environ.get('GGA_GDINO', '')           # Grounding DINO: 'actor' = its detections go into the actor's prompt as a hint line; 'ctrl' = its words go on the numbered objects the rule writer sees (needs GGA_CTRL=1)
+GD_WORKER = ThreadPoolExecutor(max_workers=1)
+GD_EVERY_S = 0.6                                   # least seconds between two detector runs (actor mode)
 OCR_WORKER = ThreadPoolExecutor(max_workers=1)   # LOCAL
 MAX_PLAN_AGE_S = float(__import__('os').environ.get('GGA_MAX_PLAN_AGE', 4.0))  # LOCAL: env override
 
@@ -1046,10 +1177,14 @@ class Agent:
         self.notes_t = 0.0                   # game time of the screenshot the notes were written from
         self.journal = []                    # coach mode: [(t, 'cause -> result -> why')]
         self.strategy = ''
+        self.next_try = ''
         self.move_fact = ''                  # coach mode: how far one input moves the player (MOVE line)
         self.plan_t = None
         self.log = deque(maxlen=40)         # {'t', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)
+        self.coach_replies = deque(maxlen=2)   # (game time asked, full reply text) of the coach's last answers
+        self.score_all, self.card_hist, self.input_stats = [], [], {}    # whole-game memory for the coach: every score reading, (time, thinking, reply) of every card, per kind of input [times, times the screen changed]
+        self.scene_before, self.scene_t = None, -99.0   # (time, frame) just before the last big scene change (game over, level, menu)
         self.raw_hist = deque(maxlen=12)    # GGA_MOTION: (elapsed, plain frame without the grid)
         self.motion_on = False
         self.hist, self.hist_t = deque(maxlen=40), -9.0   # review: a small frame every 1.5 s (~60 s) for the contact sheet
@@ -1057,7 +1192,6 @@ class Agent:
         self.prev_small = None
         self.prev_medium, self.step_dt, self.last_prog_s = None, 0.2, None   # local change measure, seconds between steps, length of the last program (None = a key is held until the next reply)
         self.game_model = {}                                                      # the coach's GAME / OBJECTS / PACE / METRICS lines
-        self.pace_idle, self.pace_stale = deque(maxlen=60), deque(maxlen=30)     # idle moments (1 = the screen changed by itself), fraction of the screen that changed between two replies
         self.crop, self.crop_boxes, self.crop_seen = None, [], 0     # GGA_CROP: play-area box, found in the first steps of the game
         self.frozen = 0
         self.scores = deque(maxlen=6)
@@ -1065,12 +1199,20 @@ class Agent:
         self.use_sequence = True
         self.seq_refusals = 0
         self.last_tool = None
+        self.amb_hist = []                  # recent step-to-step change masks (ambient animation estimate)
+        self.ctrl = Pilot() if PILOT else CtrlController()        # GGA_CTRL: objects, player discovery and the model's rules (GGA_PILOT: the model's program)
+        self.score_future, self.score_t = None, -9.0
+        self.ctrl_pending, self.ctrl_t, self.ctrl_reply, self.ctrl_cmd = None, None, '', ''
+        self.live_s, self.last_big, self.last_dirs = 0.0, -99.0, ()
+        self.coach_applied = set()
+        self.gd_future, self.gd_t, self.gd_dets, self.gd_future_t = None, -9.0, (None, []), 0.0      # Grounding DINO: job in flight, time of the last run, (game time of the frame, detections)
         self.noop = {}                      # screen_key -> set of commands that changed nothing there
         self.unstick_i = 0
         self.last_action = 'none'
         self.mode = ''
         self.brief = None                   # read_brief(info), on the first observation of the game
         self.card = None                    # parse_card(...): the game card made from the first screenshot
+        BINDS.reset()
         restrict(None)
         self.buttons = {}                   # screen_key -> click points found on that screen
         self.last_good = None               # the last program after which the screen moved
@@ -1085,6 +1227,13 @@ class Agent:
             print('agent error:', repr(e)[:300])
             action = Action('skip')
         return action
+
+    def _mv(self, img):
+        """192x108 grey of an image cut to the current play-area box (the view the model sees)."""
+        if self.crop is not None:
+            w, h = img.size
+            img = img.crop((int(self.crop[0] * w), int(self.crop[1] * h), int(round(self.crop[2] * w)), int(round(self.crop[3] * h))))
+        return _medium(img)
 
     def _crop(self, frame):
         """The frame, cut to the play area once that is known (GGA_CROP). The box is the union of the first 8 detections,
@@ -1102,6 +1251,22 @@ class Agent:
                 self.crop = (max(0.0, x0), max(0.0, y0), min(1.0, x1), min(1.0, y1))
                 self.crop_seen = 99
                 print('crop box', [round(float(v), 3) for v in self.crop], flush=True)
+        elif self.crop is not None and self.crop_seen == 99 and self.steps % 5 == 0:
+            # the box came from the first frames (often a title panel): keep watching. No plain margin any more -> the play area is the whole screen, drop the crop;
+            # content outside the box -> grow the box to it (or drop it when it is no longer a small part of the screen).
+            box = play_box(frame)
+            c = self.crop
+            if box is None:
+                self.crop, self.crop_seen = None, 100
+                print('crop dropped (no plain margin any more)', flush=True)
+            elif box[0] < c[0] - 0.005 or box[1] < c[1] - 0.005 or box[2] > c[2] + 0.005 or box[3] > c[3] + 0.005:
+                new = (max(0.0, min(c[0], box[0] - 0.01)), max(0.0, min(c[1], box[1] - 0.01)), min(1.0, max(c[2], box[2] + 0.01)), min(1.0, max(c[3], box[3] + 0.01)))
+                if (new[2] - new[0]) * (new[3] - new[1]) > CROP_MAX_AREA:
+                    self.crop, self.crop_seen = None, 100
+                    print('crop dropped (play area grew)', flush=True)
+                else:
+                    self.crop = new
+                    print('crop box grown', [round(float(v), 3) for v in new], flush=True)
         if self.crop is None:
             return frame
         w, h = frame.size
@@ -1127,32 +1292,35 @@ class Agent:
         W = int(info.get('width') or frame.size[0])
         H = int(info.get('height') or frame.size[1])
 
-        # screen-change feedback for the previous input
+        # screen-change feedback for the previous input (measured on the same cropped view the model gets, so the (x,y) in the log are on its own 0-999 grid)
+        crop_before = self.crop
+        view = self._crop(frame)
+        if self.crop != crop_before:
+            self.prev_medium = None
+            self.amb_hist = []
         small = _small(frame)
-        medium = _medium(frame)
+        medium = _medium(view)
         first = self.prev_medium is None
         delta = 1.0 if self.prev_small is None else float(np.abs(small - self.prev_small).mean())
-        n_step = LOCAL_MIN if first else changed_px(self.prev_medium, medium)          # pixels that changed since the previous step: local, so one sprite or one HUD number counts
+        amb = ambient_mask(self.amb_hist)
+        if not first:
+            self.amb_hist.append(np.abs(medium - self.prev_medium) > LOCAL_PX)
+            del self.amb_hist[:-AMB_N]
+        n_step = LOCAL_MIN if first else changed_px(self.prev_medium, medium, amb)          # pixels that changed since the previous step (ambient animation ignored): local, so one sprite or one HUD number counts
         recent = list(getattr(obs, 'frames', None) or [])
         n_motion = 0
         if len(recent) >= 2:
             a, b = _jpeg_of(recent[0]), _jpeg_of(recent[-1])
             if a and b:
-                n_motion = changed_px(_medium(Image.open(io.BytesIO(a))), _medium(Image.open(io.BytesIO(b))))
+                n_motion = changed_px(self._mv(Image.open(io.BytesIO(a))), self._mv(Image.open(io.BytesIO(b))), amb)
         moved = first or max(n_step, n_motion) >= LOCAL_MIN
-        if not first:
-            self.pace_stale.append(n_step / medium.size)
-            held = getattr(obs, 'held', None) or {}
-            idle = float(getattr(obs, 'program_left_s', 0) or 0) <= 0 and not (held.get('keys') or held.get('buttons')) and self.last_prog_s is not None
-            window = min(0.5, self.step_dt - (self.last_prog_s or 0) - 0.05) if idle else 0
-            k = int(window * 20)
-            if k >= 4 and len(recent) > k:
-                a, b = _jpeg_of(recent[-1 - k]), _jpeg_of(recent[-1])
-                if a and b:                                   # the last moments before this step, when none of our input was running
-                    self.pace_idle.append(int(changed_px(_medium(Image.open(io.BytesIO(a))), _medium(Image.open(io.BytesIO(b)))) >= LOCAL_MIN))
         if self.log and self.log[-1]['change'] is None:
             self.log[-1]['change'] = delta
-            self.log[-1]['result'] = describe_change(self.prev_medium, medium) if not first else ''
+            if self.log[-1].get('cmd'):
+                st = self.input_stats.setdefault(re.sub('[0-9]+', 'N', self.log[-1]['cmd'])[:70], [0, 0])
+                st[0] += 1
+                st[1] += 1 if moved else 0
+            self.log[-1]['result'] = describe_change(self.prev_medium, medium, amb) if not first else ''
             if moved and self.log[-1].get('ops'):
                 self.last_good = self.log[-1]['ops']
             if not moved and self.log[-1]['key'] and 'mode' in self.log[-1]:
@@ -1171,7 +1339,6 @@ class Agent:
         elif self.last_tool == 'sequence':
             self.seq_refusals = 0
 
-        view = self._crop(frame)
         img = view.copy()
         img.thumbnail((IMG_SIDE, IMG_SIDE))
         self.motion_on = False
@@ -1200,12 +1367,18 @@ class Agent:
                 img = draw_marks(img, self.marks)
             except Exception as e:
                 print('marks error:', repr(e)[:120])
+        if COACH_DIFF and self.frames and delta > BIG_CHANGE and el - self.scene_t > 3.0:
+            self.scene_before, self.scene_t = self.frames[-1], el
         self.frames.append((el, img))
         if REVIEW and el - self.hist_t >= 1.5:
             self.hist.append((el, view.resize((256, 160))))
             self.hist_t = el
         self.steps += 1
         self._frame, self._skey = frame, skey
+        if CTRL:
+            self._ctrl_tick(info, view, plain, el, delta)
+        if GDINO == 'actor':
+            self._gd_tick(plain, el)
         if OCR:                                      # LOCAL: non-blocking text read, refreshed about every 1.5 s
             if self.ocr_future is not None and self.ocr_future.done():
                 try:
@@ -1231,12 +1404,16 @@ class Agent:
             if ready:
                 self.pending = None
                 reply = future.result()
+                if reply and reply.strip():
+                    self.coach_replies.append((requested, reply.strip()))
+                    from lv.backend import PLANNER, COACH_THINK
+                    self.card_hist.append((requested, getattr(PLANNER or MANAGER, 'last_thought', '') if COACH_THINK else '', reply.strip()))
                 if 0 <= el - requested <= MAX_PLAN_AGE_S and not self.plan_scene_changed:
                     self.last_plan_reply = reply
-                    plan_action = self._read_plan(reply, requested)
+                    plan_action = self._read_plan(reply, requested, self.coach_applied)
                 elif (COACH or _concurrent()) and el - requested >= 0:
                     self.last_plan_reply = reply
-                    self._read_plan(reply, requested)            # too old to act on, but what it learned still counts
+                    self._read_plan(reply, requested, self.coach_applied)            # too old to act on, but what it learned still counts
                     self.dropped_plans += 1
                 else:
                     self.dropped_plans += 1
@@ -1252,7 +1429,12 @@ class Agent:
             self.plan_scene_changed = False
             self.pending = (self._request_plan(info, el, refused), el, small.copy())
             need_plan = False
-        if plan_action:
+        ctrl_ops = None
+        if CTRL and not plan_action and self.ctrl.active(el) and not self._turn_mode() and self.frozen < 3:
+            ctrl_ops, clabel = self.ctrl.act(el)
+        if ctrl_ops is not None:
+            self.mode, text = 'ctrl', ''
+        elif plan_action:
             self.mode, text = 'plan', plan_action
         elif self.frozen >= UNSTICK_AFTER and self.frozen % 2 == 0 and not need_plan and not NOCPU:
             self.mode = 'unstick'
@@ -1274,15 +1456,20 @@ class Agent:
             elif AHEAD:
                 text = MANAGER.generate(SYSTEM_ACT_AHEAD, *self._ahead_inputs(info, el, refused, skey, img), '', T('ACT_MAX_TOKENS'), 'see')
             else:
-                text = MANAGER.generate(SYSTEM_ACT_SEE if SEE else SYSTEM_ACT, [aimg], self._with_motion(self._act_prompt(info, el, refused, skey)), '',
+                text = MANAGER.generate(self._actor_system(), [aimg], self._with_motion(self._act_prompt(info, el, refused, skey)), '',
                                         T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
 
         if MARKS and self.marks:                     # LOCAL: mark N -> click at the box centre
             by_n = {n: (x, y) for n, x, y, _ in self.marks}
             text = re.sub(r'mark\s+(\d)', lambda m: 'click %d %d' % by_n[int(m.group(1))] if int(m.group(1)) in by_n else '', text)
-        ops = sanitize(adapt_keys(parse_program(text), self.brief), idle=PROMPT2 and self.mode == 'act' and self.frozen < 2)   # FIX: no start-key spam, no all-wait lines (PROMPT2: waits idle while the game runs)
+        if ctrl_ops is not None:
+            ops = adapt_keys(ctrl_ops, self.brief) if self.brief else ctrl_ops
+        else:
+            ops = sanitize(adapt_keys(parse_program(text), self.brief), idle=PROMPT2 and self.mode == 'act' and self.frozen < 2)   # FIX: no start-key spam, no all-wait lines (PROMPT2: waits idle while the game runs)
         if self._turn_mode() and ops:
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game
+        if not ops and self.mode.startswith('ctrl') and PILOT:
+            ops = [{'op': 'wait', 'ms': 200}]                # the program chose to do nothing this tick
         if not ops:                          # empty / unparseable reply: keep playing instead of skip
             if NOCPU:                        # LLM only: an empty reply plays nothing new (the running program goes on)
                 ops, self.mode = [{'op': 'continue'}], self.mode + '+empty'
@@ -1295,31 +1482,163 @@ class Agent:
         self.pointer = (comp.px, comp.py)
         self.last_tool = action.tool
         cmd = fmt_program(ops) or 'skip'
+        if BINDS.items and self.mode.startswith('act'):                       # the log shows the actions as the actor named them
+            said = _pick_line(text or '').strip()
+            if said and any((re.split(r'[\s,()=]+', p.strip()) or [''])[0].lower() in BINDS.items for p in re.split(r'[;|]', said)):
+                cmd = said[:140]
         self.last_action = f'[{self.mode}] {cmd}'
         self.last_prog_s = _prog_seconds(ops)
         see = re.search(r'SEE:\s*(.*)', text or '') if self.mode.startswith('act') else None
-        self.log.append({'t': el, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': see.group(1)[:140] if see else '', 'mode': self.mode,
-                         'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None})
+        self.last_dirs = tuple(sorted({CTRL_DIRS[k] for o in ops for k in ([o['key']] if o['op'] == 'tap' else o.get('keys', [])) if k in CTRL_DIRS})) if CTRL else ()
+        if not (self.mode.startswith('ctrl') and cmd == self.ctrl_cmd):          # the controller acts every tick: the log only keeps changes of what it does
+            self.log.append({'t': el, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': see.group(1)[:140] if see else '', 'mode': self.mode,
+                             'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None})
+        if self.mode.startswith('ctrl'):
+            self.ctrl_cmd = cmd
         return action
 
+    def _ctrl_tick(self, info, view, plain, el, delta):
+        """Every step: track objects, take in the rules the model wrote, and ask for new ones now and then."""
+        if PILOT:
+            return self._pilot_tick(info, view, plain, el, delta)
+        c = self.ctrl
+        c.update(view, el, self.last_dirs)
+        if self.frozen == 0:
+            self.live_s += min(self.step_dt, 1.0)
+        if delta > BIG_CHANGE and el - self.last_big > 3.0 and c.active():
+            c.deaths.append(el)
+            self.last_big = el
+        if self.ctrl_pending is not None and self.ctrl_pending[0].done():
+            fut, _ = self.ctrl_pending
+            self.ctrl_pending = None
+            try:
+                reply = fut.result()
+            except Exception as e:
+                print('ctrl error:', repr(e)[:200], flush=True)
+                reply = ''
+            self.ctrl_reply = reply
+            n, problems = c.set_rules(reply, el)
+            print(f'ctrl t={el:.0f}s: {n} rules', problems[:3] if problems else '', flush=True)
+        if (self.ctrl_pending is None and MANAGER.ready() and not self._turn_mode() and self.frozen == 0 and self.live_s >= CTRL_FIRST_S and c.objs
+                and (self.ctrl_t is None or el - self.ctrl_t >= CTRL_EVERY_S)):
+            self.ctrl_t = el
+            from lv.backend import PLANNER
+            c.make_snapshot(dets=DETECTOR.detect(plain) if GDINO == 'ctrl' else None)
+            self.ctrl_pending = (CTRL_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_RULES, [c.marked(plain)], self._ctrl_text(info, el), 'THINK:', CTRL_TOKENS, 'ctrl'), el)
+
+    def _pilot_tick(self, info, view, plain, el, delta):
+        """GGA_PILOT, every step: track objects, read the score now and then, take in a finished program, and ask for the next one when the running one has had its turn."""
+        c = self.ctrl
+        c.set_keys((self.card or {}).get('keys'))
+        c.update(view, el, self.last_dirs)
+        if self.frozen == 0:
+            self.live_s += min(self.step_dt, 1.0)
+        if delta > BIG_CHANGE and el - self.last_big > 3.0 and c.active():
+            c.note_death(el)
+            self.last_big = el
+        realtime = bool(self.game_model.get('PACE')) and not self._turn_mode()      # the coach has judged the pace: real-time games get the pilot, turn-based ones stay on the actor
+        self._pilot_score(info, plain, el, realtime)
+        if self.ctrl_pending is not None and self.ctrl_pending[0].done():
+            fut, _ = self.ctrl_pending
+            self.ctrl_pending = None
+            try:
+                reply = fut.result()
+            except Exception as e:
+                print('pilot error:', repr(e)[:200], flush=True)
+                reply = ''
+            problem = c.set_program(reply, el) if reply else 'no reply from the model'
+            print(f'pilot t={el:.0f}s: ' + (f'v{c.cur.n} running' if problem is None else f'unusable: {problem}'), flush=True)
+        if (self.ctrl_pending is None and MANAGER.ready() and realtime and self.frozen == 0 and self.live_s >= CTRL_FIRST_S and c.objs and not c.disabled
+                and (self.ctrl_t is None or el - self.ctrl_t >= PILOT_MIN_GAP_S) and (c.cur is None or c.window_done(el))):
+            self.ctrl_t = el
+            c.review(el)
+            if c.disabled:
+                print(f'pilot t={el:.0f}s: three programs earned nothing, back to the actor', flush=True)
+            else:
+                from lv.backend import PLANNER
+                c.make_snapshot()
+                self.ctrl_pending = (CTRL_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_PILOT, [c.marked(plain)], self._pilot_text(info, el), 'THINK:', PILOT_TOKENS, 'ctrl'), el)
+
+    def _pilot_score(self, info, plain, el, realtime):
+        """A small model call every few seconds reads the score number off the screen (the pilot needs it to judge its programs)."""
+        f = self.score_future
+        if f is not None and f[0].done():
+            self.score_future = None
+            try:
+                reply = f[0].result()
+            except Exception as e:
+                print('score read error:', repr(e)[:200], flush=True)
+                reply = ''
+            m = re.search(r'SCORE:\s*([^\n]*)', reply or '')
+            d = re.search(r'\d[\d,]*', m.group(1)) if m else None
+            self.ctrl.note_score(f[1], int(d.group().replace(',', '')) if d else None)
+        if self.score_future is None and realtime and MANAGER.ready() and self.frozen == 0 and self.live_s >= CTRL_FIRST_S and el - self.score_t >= PILOT_SCORE_EVERY_S:
+            self.score_t = el
+            small = plain.copy()
+            small.thumbnail((768, 768))
+            sentences = [x for x in re.split(r'(?<=[.!?])\s+', str(info.get('description', ''))) if re.search(r'\bscor|\bpoints?\b', x, re.I)]
+            metric = (self.game_model.get('METRICS') or '')[:200]
+            q = 'What the brief says about the score: ' + (' '.join(sentences)[:300] or 'not stated') + (chr(10) + 'Your notes on what to read: ' + metric if metric else '') + chr(10) + 'Read the score now.'
+            self.score_future = (SCORE_WORKER.submit(MANAGER.generate, SYSTEM_SCORE, [small], q, 'SCORE:', 12, 'score'), el)
+
+    def _pilot_text(self, info, el):
+        c = self.ctrl
+        text = [self._brief(info)]
+        gm = [f'{k}: {self.game_model[k]}' for k in ('GAME', 'CONTROLS', 'OBJECTS', 'PACE', 'METRICS') if self.game_model.get(k)]
+        if gm:
+            text.append('Notes from your coach (what the game is; no positions):' + chr(10) + chr(10).join(gm))
+        text.append(self._time(info, el))
+        text.append(c.table())
+        text.append('Direction keys: ' + (', '.join(f'{d} = {k}' for d, k in c.dirs.items()) or 'none known') + '. Keys this game uses: ' + ' '.join(c.keys) + '.')
+        text.append(c.report(el))
+        text.append('The screenshot (next message) is NOW, with a numbered box on each object (the numbers only help you read the picture; in the code identify things by colour, size and moving). Write the THINK line, then the code block.')
+        return chr(10).join(text)
+
+    def _gd_tick(self, plain, el):
+        """Actor mode: keep one detector job running on the newest frame; the result is shown to the actor with its age."""
+        if self.gd_future is not None and self.gd_future.done():
+            try:
+                self.gd_dets = (self.gd_future_t, self.gd_future.result())
+            except Exception as e:
+                print('gdino error:', repr(e)[:200], flush=True)
+            self.gd_future = None
+        if self.gd_future is None and el - self.gd_t >= GD_EVERY_S:
+            self.gd_t, self.gd_future_t = el, el
+            self.gd_future = GD_WORKER.submit(DETECTOR.detect, plain.copy())
+
+    def _gd_text(self, el):
+        t, dets = self.gd_dets
+        if t is None or not dets or el - t > 2.5:
+            return ''
+        items = [f'{lab} ({(b[0] + b[2]) / 2:.0f},{(b[1] + b[3]) / 2:.0f})' for lab, sc, b in sorted(dets, key=lambda d: -d[1]) if (b[2] - b[0]) * (b[3] - b[1]) < 0.25 * 999 * 999][:12]
+        return (f'A separate picture-recognition model looked at the screenshot from {el - t:.1f} s ago and named these things (positions on the 0-999 grid; it often misses small things '
+                'and mislabels, so trust the screenshot over it): ' + '; '.join(items) + '.')
+
+    def _ctrl_text(self, info, el):
+        c = self.ctrl
+        text = [self._brief(info)]
+        gm = [f'{k}: {self.game_model[k]}' for k in ('GAME', 'OBJECTS', 'PACE') if self.game_model.get(k)]
+        if gm:
+            text.append("Notes from your coach (what the game is; no positions):" + chr(10) + chr(10).join(gm))
+        text.append(self._time(info, el))
+        text.append(c.table())
+        if c.rules:
+            text.append('Your current rules:' + chr(10) + (c.text_view or c.text))
+            tel = c.telemetry(el)
+            if tel:
+                text.append('How they did: ' + tel)
+        text.append('The screenshot (next message) is NOW, with a numbered box on each object. Write the THINK line, then the KIND and RULE lines.')
+        return chr(10).join(text)
+
     def _ahead_inputs(self, info, el, refused, skey, img):
-        """(images, prompt) for the time-aware actor: an older screenshot (~0.6 s back) and NOW, plus how long a reply takes to land."""
+        """([one screenshot], prompt) for the time-aware actor: the NOW screenshot and how long a reply takes to land (measured), so it acts for where things will be."""
         from lv.backend import TIMINGS
         recent = TIMINGS['see'][-5:]
         lag = (sum(recent) / len(recent) if recent else 0.6) + 0.2          # model call + wait for the next 200 ms tick
-        old = None
-        for t, im in reversed(list(self.frames)[:-1]):
-            if el - t >= 0.5:
-                old = (t, im)
-                break
-        text = self._act_prompt(info, el, refused, skey).rsplit('The screenshot is NOW. Your commands:', 1)[0]
-        if old is None:
-            text += f'Your reply takes about {lag:.1f} s to reach the game, so the screenshot is already that old when your inputs land.'
-            return [img], text + chr(10) + 'The screenshot is NOW. Your commands:'
-        text += (f'Two screenshots: the first is {el - old[0]:.1f} s ago, the second is NOW. Compare them to see what moves and how fast. '
-                 f'Your reply takes about {lag:.1f} s to reach the game, so what you see NOW is already {lag:.1f} s old when your inputs land: '
-                 'extrapolate the movement and act for that moment.')
-        return [old[1], img], text + chr(10) + 'Your commands:'
+        text = self._act_prompt(info, el, refused, skey).rsplit('The screenshot (the next message) is NOW. Your commands:', 1)[0]
+        text += (f'Your reply takes about {lag:.1f} s to reach the game, so what you see NOW is already {lag:.1f} s old when your inputs land: '
+                 'predict where the things that move will be by then (the recent inputs and what they did are above) and act for that moment, not for the screenshot as it is.')
+        return [img], text + chr(10) + 'The screenshot (the next message) is NOW. Your commands:'
 
     def _ocr_action(self, obs, tools, el, skey):
         """A frozen screen that names a way forward (a Play button, 'press Space'): try that exactly, once each."""
@@ -1366,29 +1685,20 @@ class Agent:
         return TURN and self.game_model.get('PACE', '').lower().startswith('turn')
 
     def _pace_text(self):
-        """Facts the coach needs to judge the pace of the game: measured from the screen, no interpretation."""
-        parts = []
-        if len(self.pace_idle) >= 4:
-            parts.append(f'in {len(self.pace_idle)} moments when none of your input was running, the screen changed by itself in {sum(self.pace_idle)} of them')
-        if len(self.pace_stale) >= 4:
-            med = sorted(self.pace_stale)[len(self.pace_stale) // 2]
-            parts.append(f'between one reply and the next (about {self.step_dt:.1f} s) a median {100 * med:.2f}% of the screen changed')
-        own = [e for e in self._own_log()[-20:] if e.get("result")]
-        if len(own) >= 3:
-            parts.append(f"{sum(e['result'] != 'no visible change' for e in own)} of your last {len(own)} inputs changed the screen")
-        out = ('PACE (measured): ' + '; '.join(parts) + '.') if parts else ''
+        """The turn-based instruction for the actor, when the coach's PACE line says the game is turn-based."""
+        out = ''
         if self._turn_mode():
-            out += (chr(10) if out else '') + 'TURN-BASED (judged by your coach from the measured screen): nothing moves until you press a key, so give exactly ONE command per reply (example: tap ArrowRight), then look at the result before the next one.'
+            out += (chr(10) if out else '') + 'TURN-BASED (judged by your coach from the screen): nothing moves until you press a key, so give exactly ONE command per reply, no ";" and no repeated taps (example: tap ArrowRight), then look at what it did before the next one.'
         return out
 
     def _with_motion(self, prompt):
         """GGA_MOTION: the picture is a blend, so say so, right before the line that asks for the reply (the NOW wording is changed to match)."""
         if not (MOTION and self.motion_on):
             return prompt
-        for tail in ('The screenshot is NOW. Your commands:', 'Reply with SEE and ACT.'):
+        for tail in ('The screenshot (the next message) is NOW. Your commands:', 'Reply with SEE and ACT.'):
             if tail in prompt:
                 head = prompt.rsplit(tail, 1)[0]
-                return head + MOTION_HELP + chr(10) + tail.replace('The screenshot is NOW.', 'The screenshot is the NOW / 0.6 s ago blend described above.')
+                return head + MOTION_HELP + chr(10) + tail.replace('The screenshot (the next message) is NOW.', 'The screenshot (the next message) is the NOW / 0.6 s ago blend described above.')
         return prompt + chr(10) + MOTION_HELP
 
     def _unstick_text(self):
@@ -1439,6 +1749,75 @@ class Agent:
             parts.append('GAME CARD (' + self.card['lines'] + ')')
         return '\n'.join(parts)
 
+    def _actor_brief(self, info):
+        """The actor's game description: the raw brief until the coach has written GAME and CONTROLS, then the title, the brief's scoring sentences and the coach's model (in _coach_text)."""
+        gm = self.game_model
+        if not (COACH and COACH_BRIEF and gm.get('GAME') and gm.get('CONTROLS')):
+            return self._brief(info)
+        score = [x for x in re.split(r'(?<=[.!?])\s+', str(info.get('description', ''))) if re.search(r'\bscor|\bpoints?\b', x, re.I)]
+        if not score:
+            return self._brief(info)
+        parts = [f"Title: {info['title']}"] if info.get('title') else []
+        parts.append('Scoring (from the brief): ' + ' '.join(score))
+        return '\n'.join(parts)
+
+    def _actor_system(self):
+        """The actor's system prompt and grammar for this game right now: mouse commands only when the card says the mouse is used (or the screen is stuck), taps only when turn-based."""
+        if not (CMDSET and SEE):
+            return SYSTEM_ACT_SEE if SEE else SYSTEM_ACT
+        card = self.card or {}
+        mouse = True if not card else bool(card.get('mouse')) or self.frozen >= 3
+        turn = self._turn_mode()
+        keys = card.get('keys')
+        eff = self._actor_effort(turn)
+        restrict(keys, mouse, turn, eff)
+        return actor_system(mouse, turn, keys, eff)
+
+    def _actor_effort(self, turn):
+        """low / med / high for the actor's SEE line. auto: turn-based = high (nothing moves while it thinks); real-time = med, low while its replies
+        take over 2 s (the coach is running or the picture is heavy) until they are back under 1.5 s."""
+        if EFFORT in ('low', 'med', 'high'):
+            return EFFORT
+        from lv.backend import TIMINGS
+        lat = TIMINGS['see'][-4:]
+        avg = sum(lat) / len(lat) if lat else 0.0
+        prev = getattr(self, 'effort', 'med')
+        if turn:
+            eff = 'high'
+        elif avg > 2.0 or (prev == 'low' and avg > 1.5):
+            eff = 'low'
+        else:
+            eff = 'med'
+        if eff != prev:
+            print(f'actor effort {prev} -> {eff} (last replies {avg:.1f} s, turn-based {turn})', flush=True)
+        self.effort = eff
+        return eff
+
+    def _reward_text(self, el):
+        """How the score the coach read moved between its last readings, next to what the actor itself decided in that time (its own 'so I should ...' phrases)."""
+        if not (COACH and REWARD):
+            return ''
+        pts = []
+        for t, sc in self.scores:
+            m = re.search(r'\d[\d,]*', sc)
+            if m:
+                pts.append((t, int(m.group().replace(',', ''))))
+        rows = []
+        for (t0, v0), (t1, v1) in list(zip(pts, pts[1:]))[-2:]:
+            seen = {}
+            for e in self._own_log():
+                if t0 < e['t'] <= t1 and e.get('see'):
+                    m = re.search(r'so I should (.+)', e['see'], re.I)
+                    ph = re.sub(r'\s*\(\d+,\s*\d+\)', '', m.group(1)).strip(' .')[:70] if m else ''
+                    if ph:
+                        seen.setdefault(re.sub(r'\d+', '', ph.lower()), [ph, 0])[1] += 1
+            if seen:
+                top = sorted(seen.values(), key=lambda x: -x[1])[:3]
+                rows.append(f'  t={t0:.0f}s {v0} -> t={t1:.0f}s {v1} ({v1 - v0:+d}): you decided to ' + '; '.join(f'{ph} (x{n})' if n > 1 else ph for ph, n in top))
+        if not rows:
+            return ''
+        return 'Score readings (from your coach) and what you decided to do in between (the score can also change because of earlier moves):' + chr(10) + chr(10).join(rows)
+
     def _own_log(self):
         """Inputs the model chose (grid units). The CPU scout fill-ins and scripted OCR actions have no mode: they say nothing about what the model's own commands did."""
         return [e for e in self.log if 'mode' in e]
@@ -1458,6 +1837,17 @@ class Agent:
                      'Try something different (click a visible button, Enter, Space, other keys).')
         if self._looping():
             w.append('You repeated the same input 4 times with almost no effect. Change it.')
+        nothing = []                                  # inputs since the last visible change that changed nothing
+        for e in reversed(self._own_log()):
+            if e.get('result') is None:
+                continue
+            if e['result'] != 'no visible change':
+                break
+            if e['cmd'] not in nothing and not e['mode'].endswith('empty'):
+                nothing.append(e['cmd'])
+        if nothing and self._own_log() and self._own_log()[-1].get('result') == 'no visible change':
+            w.append('Since the last visible change these inputs changed nothing: ' + ' | '.join(c[:50] for c in nothing[:4])
+                     + '. Do not repeat them; try another input.')
         dead = sorted(self.noop.get(skey, ()))[:5]
         if dead:
             w.append('On this screen these inputs did nothing: ' + ' | '.join(d[:60] for d in dead))
@@ -1480,16 +1870,14 @@ class Agent:
                 + '; '.join(f'{n}=({x},{y})' for n, x, y, _ in self.marks))
 
     def _act_prompt(self, info, el, refused, skey):
-        text = [self._brief(info), self._time(info, el)]
+        text = [self._actor_brief(info)]                     # least changing first: the server reuses the cached start of the prompt, only the tail and the image are new each call
         if COACH and (self.strategy or self.journal or self.game_model):
             text.append(self._coach_text(el, 4))
         elif self.notes:
             text.append(f'NOTES from your coach, written {el - self.notes_t:.0f} s ago from an older screenshot (the game moves on: if they disagree with the NOW screenshot, trust the screenshot):\n' + self.notes)
         if MEMORY:
             text.append(MEMORY)
-        pt = self._pace_text()
-        if pt:
-            text.append(pt)
+        text.append(self._time(info, el))
         text.append('Recent inputs (oldest first):\n' + self._log_text(4))
         w = self._warnings(refused, skey)
         if w:
@@ -1500,7 +1888,18 @@ class Agent:
         ot = self._ocr_text()
         if ot:
             text.append(ot)
-        text.append('The screenshot is NOW. Your commands:')
+        gt = self._gd_text(el) if GDINO == 'actor' else ''
+        if gt:
+            text.append(gt)
+        rt = self._reward_text(el)
+        if rt:
+            text.append(rt)
+        if COACH and self.next_try:
+            text.append(f"Your coach's idea to try next (written {el - self.notes_t:.0f} s ago): {self.next_try}")
+        pt = self._pace_text()
+        if pt:
+            text.append(pt)
+        text.append('The screenshot (the next message) is NOW. Your commands:')
         return '\n'.join(text)
 
     def _act2_prompt(self, info, el, refused, skey):
@@ -1542,16 +1941,22 @@ class Agent:
             imgs, text = self._review_inputs(info, el)
             return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_REVIEW, imgs, text, 'SCREEN:', T('PLAN_MAX_TOKENS'), 'plan')
         imgs = self._plan_images(el)
-        text = [self._brief(info), self._time(info, el)]
+        text = [self._brief(info)]
         if COACH:
             if self.strategy or self.journal or self.game_model:
                 text.append(self._coach_text(el, 12))
         elif self.notes:
             text.append(f'Your previous notes (written {el - self.notes_t:.0f} s ago):\n' + self.notes)
+        if COACH and COACH_STATE and (self.card_hist or self.score_all or self.input_stats):
+            text.append(self._state_text(el))
+        if COACH and COACH_HISTORY and self.coach_replies:
+            text.append('YOUR LAST REPLIES (word for word, oldest first; build on them, correct what the screenshots contradict, do not just copy them):' + chr(10)
+                        + chr(10).join(f'--- written at game time {t:.0f} s ---' + chr(10) + r[:1500] for t, r in self.coach_replies))
         if MEMORY:
             text.append(MEMORY)
         if self.scores:
             text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
+        text.append(self._time(info, el))
         pt = self._pace_text()
         if pt:
             text.append(pt)
@@ -1567,24 +1972,43 @@ class Agent:
         ot = self._ocr_text()
         if ot:
             text.append(ot)
+        extra = self._diff_images(el) if (COACH and COACH_DIFF) else []
+        for note, _ in extra:
+            text.append(note)
         from lv.backend import PLANNER
-        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs], '\n'.join(text), 'SCREEN:',
-                               T('PLAN_MAX_TOKENS'), 'plan')
+        applied = set()
+        self.coach_applied = applied
+        stream = (lambda t, el=el, applied=applied: self._coach_partial(t, el, applied)) if COACH else None      # coach lines are used as they are finished
+        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [im for _, im in extra], '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
+                                  T('PLAN_MAX_TOKENS'), 'plan', on_partial=stream)
 
-    def _read_plan(self, out, el):
+    def _coach_partial(self, text, el, applied):
+        """Called from the coach thread whenever a line of its reply is finished: apply the finished fields now (the last line may still be growing)."""
+        done = text.rsplit(chr(10), 1)[0]
+        if done.strip():
+            self._read_plan(done, el, applied)
+
+    def _read_plan(self, out, el, applied=None):
         fields = {}
         for line in out.splitlines():
             m = re.match(r'\s*(SCREEN|SCORE|LEARNED|PLAN|ACT)\s*:\s*(.*)', line)
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECT|GAME|OBJECTS|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|WIN|TEST)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECT|GAME|CONTROLS|OBJECTS|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|WIN|TEST)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
+            if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
+                for k in list(fields):
+                    if k in applied:
+                        del fields[k]
+                applied.update(fields)
+            for m in (re.finditer(r'(?m)^\s*BIND\s*:\s*(.*)', out) if BINDS_ON else ()):                 # shortcuts: one line each, repeats change nothing
+                BINDS.add(m.group(1).strip(), parse_program_plain, _VERBS)
             if fields.get('WIN'):
                 self.win = fields['WIN'][:400]
             if fields.get('TEST'):
                 self.test = fields['TEST'][:300]
-            for k in ('GAME', 'OBJECTS', 'PACE', 'METRICS'):          # the stable game model: only replaced when the coach writes something new
+            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'PACE', 'METRICS'):          # the stable game model: only replaced when the coach writes something new
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)):
                     self.game_model[k] = v[:450 if k == 'OBJECTS' else 300]
@@ -1602,8 +2026,10 @@ class Agent:
                 del self.journal[:-14]
             if strat and strat.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a'):
                 self.strategy, self.notes_t = strat[:600], el
-                if nxt and nxt.lower().strip('. ') not in ('none', '?', 'n/a'):
+                if PROMPT2 and nxt and nxt.lower().strip('. ') not in ('none', '?', 'n/a'):
                     self.strategy = (self.strategy + ' NEXT TRY: ' + nxt)[:700]
+            if nxt and nxt.lower().strip('. ') not in ('none', '?', 'n/a'):
+                self.next_try = nxt[:240]
             notes = []
         else:
             notes = [f'{k}: {fields[k][:220]}' for k in ('SCREEN', 'LEARNED', 'PLAN') if fields.get(k)]
@@ -1613,19 +2039,79 @@ class Agent:
         sc = fields.get('SCORE', '').strip()
         if sc and sc != '?':
             self.scores.append((el, sc[:24]))
+            self.score_all.append((el, sc[:24]))
         if COACH and not COACH_ACT:
             return None                              # the plan never plays a move: it only feeds the journal and strategy
         return 'ACT: ' + fields.get('ACT', '')
 
     def _coach_text(self, el, n):
-        rows = ['JOURNAL of what your inputs really caused (cause -> result -> why), oldest first; positions in it were true only at that time:'] + [f'  t={t:.0f}s: {e}' for t, e in self.journal[-n:]] if self.journal else []
+        rows = ['JOURNAL: lessons learned so far about what your inputs cause (oldest first):'] + [f'  - {e}' for t, e in self.journal[-n:]] if self.journal else []
         if self.win:
             rows.insert(0, 'RULES (from your coach): ' + self.win)
         if self.game_model:
             rows.insert(0, 'GAME MODEL (from your coach):' + chr(10) + chr(10).join(f'  {k}: {v}' for k, v in self.game_model.items()))
         if self.strategy:
-            rows.append(f'YOUR STRATEGY, written {el - self.notes_t:.0f} s ago (follow it; the game moves on: positions of the player or anything that moves are OLD, find them again on the NOW screenshot, and numbers on the NOW screenshot beat numbers here):' + chr(10) + self.strategy)
+            rows.append(f'YOUR STRATEGY (rules from your coach, written at game time {self.notes_t:.0f} s; follow them, but what is on the NOW screenshot, its positions and numbers, beats anything written here):' + chr(10) + self.strategy)
         return chr(10).join(rows)
+
+    def _state_text(self, el):
+        """The whole game so far, kept by the code (no time window): every score reading, restarts, what each kind of input did, digests of all earlier cards, the last thinking."""
+        nl = chr(10)
+        out = ['WHOLE GAME SO FAR (kept by the code from the start of this game, nothing is cut by age; use it to see what changed over the game and what you already tried):']
+        if self.score_all:
+            pts = self.score_all if len(self.score_all) <= 30 else self.score_all[:5] + self.score_all[-25:]
+            out.append('Score readings: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in pts))
+            nums = []
+            for t, s in self.score_all:
+                d = re.sub('[^0-9.]', '', s)
+                nums.append((t, float(d)) if d.replace('.', '', 1).isdigit() else None)
+            falls = [f'{b[0]:.0f}s ({a[1]:g} -> {b[1]:g})' for a, b in zip(nums, nums[1:]) if a and b and a[1] >= 10 and b[1] < 0.5 * a[1]]
+            if falls:
+                out.append('The score fell (a restart or a lost life) at: ' + ', '.join(falls[-8:]))
+        if self.input_stats:
+            rows = sorted(self.input_stats.items(), key=lambda kv: -kv[1][0])[:10]
+            out.append('What each kind of input did over the whole game (N = a number; times used, share of them after which the picture changed):' + nl
+                       + nl.join(f'  {k}: {n} times, {100 * m // max(1, n)}% changed' for k, (n, m) in rows))
+        hist = self.card_hist if len(self.card_hist) <= 12 else self.card_hist[:2] + self.card_hist[-10:]
+        if hist:
+            lines = []
+            for t, th, rep in hist[:-1]:
+                bits = []
+                for key in ('STRATEGY', 'WORKS', 'FAILS'):
+                    m = re.search(r'(?m)^' + key + r': *(.*)', rep)
+                    if m and m.group(1).strip().lower().strip('. ') not in ('none', 'none yet', 'unchanged', '?'):
+                        bits.append(f'{key}: {m.group(1).strip()[:150]}')
+                if th:
+                    bits.append('thinking: ' + th.replace(nl, ' ')[:160])
+                lines.append(f'  t={t:.0f}s ' + ' | '.join(bits or ['(nothing new)']))
+            if lines:
+                out.append('Your earlier cards, one line each:' + nl + nl.join(lines))
+            t, th, rep = hist[-1]
+            if th:
+                out.append(f'YOUR LAST THINKING (before the card written at {t:.0f}s; continue from it, do not start over):' + nl + th[:2500])
+        return nl.join(out)
+
+    def _diff_images(self, el):
+        """[(note, image)] added after the NOW screenshot: the change image (red = pixels that changed between ~2 s ago and now, the rest dimmed) and
+        the frame from just before the last big scene change (the scene that ended: game over, level change)."""
+        out = []
+        frames = list(self.frames)
+        if len(frames) >= 2:
+            now = frames[-1]
+            older = [f for f in frames[:-1] if f[0] <= el - 2.0 + 0.3]
+            old = older[-1] if older else frames[0]
+            try:
+                a = np.asarray(now[1].convert('RGB'), dtype=np.int16)
+                b = np.asarray(old[1].convert('RGB').resize(now[1].size), dtype=np.int16)
+                mask = np.abs(a - b).max(axis=2) > 40
+                img = (a * 0.35).astype(np.uint8)
+                img[mask] = (255, 40, 40)
+                out.append((f'EXTRA IMAGE after NOW, the CHANGE IMAGE: red = pixels that changed between the screenshot {el - old[0]:.1f} s ago and NOW, everything else dimmed; {100.0 * mask.mean():.1f}% of the picture changed. Use it to see what moved and what your inputs caused.', Image.fromarray(img)))
+            except Exception as e:
+                print('change image error:', repr(e)[:120])
+        if self.scene_before is not None and 0 < el - self.scene_t < 90:
+            out.append((f'EXTRA IMAGE after NOW, SCENE BEFORE (the last image if both are given): the screen as it was just before the last big change, {el - self.scene_before[0]:.0f} s ago (a scene that ended: game over, level change or menu). Compare it with NOW.', self.scene_before[1]))
+        return out
 
     def _plan_images(self, el):
         frames = list(self.frames)

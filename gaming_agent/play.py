@@ -15,6 +15,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("GGA_ROOT") or HERE / "data")   # Kaggle: the competition input folder
 sys.path.insert(0, str(DATA))
+sys.path.insert(0, str(HERE))
+from lv import envlog  # noqa: E402
+envlog.install()          # records every GGA_* setting the agent reads (written to config.json at the end)
 from gga.protocol import Action, Observation, tools as make_tools, validate, normalize_key  # noqa: E402
 import numpy as np  # noqa: E402
 from PIL import Image  # noqa: E402
@@ -227,6 +230,10 @@ def main():
     result = {"game": a.game, "agent": a.agent, "minutes": a.minutes, "raw_best": sc.best,
               "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
     (run / "result.json").write_text(json.dumps(result, indent=1))
+    (run / "config.json").write_text(json.dumps(envlog.snapshot(), indent=1))        # every GGA_* setting the agent read, defaults included
+    from lv.binds import BINDS
+    if BINDS.items:
+        (run / "binds.json").write_text(json.dumps(BINDS.as_dict(), indent=1))      # shortcuts the coach defined in-game
     tm = sys.modules.get("lv.backend")
     if tm is not None:
         (run / "timings.json").write_text(json.dumps({k: [round(x, 3) for x in v] for k, v in tm.TIMINGS.items()}))

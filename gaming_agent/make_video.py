@@ -65,7 +65,8 @@ def panel(width, height, title, body, f_title, f_body, colour=(220, 220, 220), t
     return img
 
 
-def video(run, out, speed=1.0):
+def video(run, out, speed=1.0, progress=None):
+    """progress(fraction 0-1, text) is called about every 20 frames."""
     z = zipfile.ZipFile(run / "frames.zip")
     names = set(z.namelist())
     f_title, f_body, f_status = font(15), font(13), font(16)
@@ -92,7 +93,10 @@ def video(run, out, speed=1.0):
                 cache.pop(next(iter(cache)))
         return cache[key]
 
-    for s in steps_of(run):
+    all_steps = steps_of(run)
+    for si, s in enumerate(all_steps):
+        if progress is not None and si % 20 == 0:
+            progress(si / max(1, len(all_steps)), f"{run.name}: frame {si}/{len(all_steps)}")
         m = s.get("meta") or {}
         if m.get("cmd"):
             cmd, mode = m["cmd"], m.get("mode", "")
@@ -148,7 +152,23 @@ def video(run, out, speed=1.0):
         n_out += 1
     proc.stdin.close()
     proc.wait()
+    if progress is not None:
+        progress(1.0, f"{run.name}: done")
     return n_out
+
+
+def bar(desc):
+    """A progress callback that draws a tqdm bar in the terminal."""
+    from tqdm import tqdm
+    t = tqdm(total=1000, desc=desc[:34], bar_format="{desc} {percentage:3.0f}%|{bar:30}| {postfix} [{elapsed}<{remaining}]")
+
+    def update(frac, text=""):
+        t.n = int(min(1.0, frac) * 1000)
+        t.set_postfix_str(text[-40:], refresh=False)
+        t.refresh()
+        if frac >= 1.0:
+            t.close()
+    return update
 
 
 def main():
@@ -157,7 +177,7 @@ def main():
     (root / "videos").mkdir(exist_ok=True)
     for run in sorted(p.parent for p in root.glob("runs/*/frames.zip")):
         out = root / "videos" / f"{run.name}.mp4"
-        n = video(run, out, speed)
+        n = video(run, out, speed, progress=bar(run.name))
         print(f"{out}  {n} frames, {n / (5 * speed):.0f} s", flush=True)
 
 

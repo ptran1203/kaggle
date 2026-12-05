@@ -7,7 +7,7 @@ Global defaults: Windows + PowerShell, `kaggle` CLI set up, 1 GPU (RTX 3060 12GB
 
 ### 1. Experiment tracking
 - Every experiment is logged to `<competition>/experiments/experiments.csv`, one row per run, ordered by `run_id` (ascending, never reorder or delete rows).
-- Columns, in this order: `run_id, date, env, method, cv_score, lb_score, note`
+- Columns, in this order: `run_id, date, env, method, cv_score, lb_score, note, config` (`config` = JSON of every GGA_* setting the agent read, defaults included; `fetch_run.py` fills it from the run's `config.json`, older rows are empty)
   - `env`: where the run happened, `local` (this PC) or `kaggle` (Kaggle RTX Pro 6000 notebook). Compare scores only within the same env: timing, model quantisation and the scorer differ.
   - `run_id`: zero-padded sequence (`001`, `002`, ...), also used to name the run's artifacts (`experiments/001_<slug>/` for configs, logs, outputs).
   - `method`: short description (model/approach + key params).

@@ -37,6 +37,50 @@ def wait_flash(url="http://127.0.0.1:8001", minutes=25):
     raise RuntimeError("flash-next server did not come up; see /kaggle/working/serve.log")
 
 
+def start_flash_planner(code: Path, memfrac=0.62):
+    """Qwen3.8-Flash-Next on SGLang as the COACH's server only (the actor stays on the llama-server). Starts it from flashnext_server.py in the
+    background (needs the Flash-Next weights / drafter / wheelhouse among the notebook inputs), waits until it answers and returns the URL
+    for GGA_PLANNER_URL. It is started FIRST and with a smaller GPU memory share (mem-fraction-static, default 0.94 = the whole card) so the
+    Inkling llama-server fits next to it. Does nothing if a server already answers on :8001."""
+    url = "http://127.0.0.1:8001"
+    try:
+        import urllib.request
+        with urllib.request.urlopen(url + "/health", timeout=3) as r:
+            if r.status == 200:
+                return url
+    except Exception:
+        pass
+    os.environ["GGA_FLASH_MEMFRAC"] = str(memfrac)
+    exec(compile((code / "flashnext_server.py").read_text(), "flashnext_server.py", "exec"), {"__name__": "flashnext_server"})
+    wait_flash(url)
+    return url
+
+
+PUBLIC_GAMES = 4          # the practice games; a longer list is the full competition set
+FULL_MINUTES = 10         # game time per game in the competition
+
+
+def submit_name(cfg):
+    """The config the competition rerun serves: cfg["submit"] if named, else the config of this saved run (the only one, or the first), so
+    what was run is what is submitted and no GGA_* setting is lost. Names that do not exist fall back the same way."""
+    names = list(cfg.get("configs") or {})
+    if cfg.get("submit") in names:
+        return cfg["submit"]
+    if cfg.get("submit"):
+        print("submit config", repr(cfg["submit"]), "is not among", names, flush=True)
+    if names and len(names) > 1:
+        print("several configs in this run and none named in submit=: the rerun serves", repr(names[0]), flush=True)
+    return names[0] if names else None
+
+
+def game_minutes(cfg, rerun):
+    """Minutes per game, never above the competition's 10. The rerun (env KAGGLE_IS_COMPETITION_RERUN) and any run over the full game list
+    use exactly 10 whatever minutes= says (the harness sets the game time in the rerun); minutes= only matters for our own short runs."""
+    if rerun or len(cfg.get("games") or []) > PUBLIC_GAMES:
+        return FULL_MINUTES
+    return min(cfg["minutes"], FULL_MINUTES)
+
+
 def main(code: Path, show=False, frames=False, **override):
     """override replaces exp_config.json keys, e.g. main(code, games=["off_line"], minutes=2, configs={"general": {}}).
     show=True adds the live picture, the reply table and the replay player to the notebook (heavy: lags the page);
@@ -44,24 +88,30 @@ def main(code: Path, show=False, frames=False, **override):
     turn it on for quick experiments you want to look at in viewer_app.py); steps.js and the logs are always saved."""
     cfg = {**json.loads((code / "exp_config.json").read_text()), **override}
     Path("/kaggle/working/agent.py").write_text("from __main__ import Agent" + chr(10), encoding="utf-8")   # present in every saved version
-    sub = dict(cfg["configs"].get(cfg.get("submit"), {}))   # submit="<config name>": the rerun plays THAT config (its env vars, agent, planner)
-    if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:
+    rerun = "KAGGLE_IS_COMPETITION_RERUN" in os.environ
+    cfg["minutes"] = game_minutes(cfg, rerun)
+    submit = submit_name(cfg)
+    sub = dict(cfg["configs"].get(submit, {}))              # the rerun plays THAT config (its env vars, agent, planner): submit="<name>", else this run's config
+    if rerun:
         agent = sub.pop("_agent", cfg.get("submit_agent", "agent_lv.py"))
         sub.pop("_model", None)
         planner = sub.pop("_planner", None)
+        if planner == "flashnext":                            # Flash-Next first (it claims its GPU share at start), then the actor's llama-server next to it
+            sub["GGA_PLANNER_URL"], sub["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
+            planner = None
         if sub.get("GGA_CONCURRENT") == "1":                  # 2 slots so the actor plays while a plan is written
             from lv import kserver
-            kserver.start_server(parallel=2)
+            kserver.start_server(ctx=int(sub.get("GGA_CTX") or (16384 if sub.get("GGA_COACH_THINK") else 8192)), parallel=3 if (sub.get("GGA_CTRL") == "1" or sub.get("GGA_PILOT") == "1") else 2)   # 3 with the rule controller: actor, coach and rule writer
         if planner:
             from lv import kserver
             sub["GGA_PLANNER_URL"] = kserver.start_planner(planner)
         os.environ.update({k: str(v) for k, v in sub.items()})
-        print("submission serves", agent, "with", sub, flush=True)
+        print("submission serves", agent, "config", repr(submit), "with", sub, "| game time", cfg["minutes"], "min per game (set by the harness)", flush=True)
         return serve(code, agent)
     version = (code / "VERSION").read_text().strip()
     print("code version:", version, "| config:", json.dumps(cfg), flush=True)
     if not cfg["games"]:                                      # quick save for a submission: play nothing, just write the placeholder
-        print("games=[]: no games played; this version only makes the submission (rerun config:", cfg.get("submit"), sub, ")", flush=True)
+        print("games=[]: no games played; this version only makes the submission (rerun config:", submit, sub, ")", flush=True)
         return serve(code, cfg.get("submit_agent", "agent_lv.py"))
     out_root = Path("/kaggle/working/runs"); out_root.mkdir(exist_ok=True)
     results = []
@@ -72,12 +122,15 @@ def main(code: Path, show=False, frames=False, **override):
         planner = extra.pop("_planner", None)              # optional second llama-server that only writes the coach's plans (thinking on)
         if str(code) not in sys.path:
             sys.path.insert(0, str(code))
+        if planner == "flashnext":                         # Flash-Next as the coach only: started first, smaller GPU share, actor stays on the llama-server below
+            extra["GGA_PLANNER_URL"], extra["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
+            planner = None
         if model == "flashnext":                           # Qwen3.8-Flash-Next on SGLang, started by the notebook's server cell (flashnext_server.py)
             extra["GGA_BACKEND"] = "flashnext"
             wait_flash()
         else:
             from lv import kserver
-            kserver.start_server(model=model, parallel=2 if extra.get("GGA_CONCURRENT") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it
+            kserver.start_server(ctx=int(extra.get("GGA_CTX") or (16384 if extra.get("GGA_COACH_THINK") else 8192)), model=model, parallel=(3 if (extra.get("GGA_CTRL") == "1" or extra.get("GGA_PILOT") == "1") else 2) if extra.get("GGA_CONCURRENT") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it
         if planner:
             from lv import kserver
             extra["GGA_PLANNER_URL"] = kserver.start_planner(planner)
