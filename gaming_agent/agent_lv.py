@@ -37,5 +37,5 @@ class Agent:
         action = self.general.step(obs, tools)
         g = self.general
         action.meta = {"mode": g.mode, "cmd": g.last_action, "notes": g.notes,
-                       "reply": MANAGER.last_reply, "frozen": g.frozen}
+                       "reply": MANAGER.last_reply, "frozen": g.frozen, "pace": g.nt.pace}
         return action

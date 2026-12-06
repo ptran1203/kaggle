@@ -171,7 +171,16 @@ def bar(desc):
     return update
 
 
+def one():
+    """`python make_video.py --one <run> <out.mp4>`: one video in its own process; prints 'PROGRESS <0-1> <text>' lines (make_videos runs several of these at once)."""
+    run, out = Path(sys.argv[2]), Path(sys.argv[3])
+    n = video(run, out, progress=lambda fr, tx: print(f"PROGRESS {fr:.4f} {tx}", flush=True))
+    print(f"FRAMES {n}", flush=True)
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "--one":
+        return one()
     root = Path(sys.argv[1])
     speed = float(sys.argv[sys.argv.index("--speed") + 1]) if "--speed" in sys.argv else 1.0
     (root / "videos").mkdir(exist_ok=True)

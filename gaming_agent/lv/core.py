@@ -4,6 +4,7 @@
 import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 from lv.binds import BINDS
+from lv import notes as _nt
 
 def describe_inputs(obs):
     remaining = float(getattr(obs, 'program_left_s', 0) or 0)
@@ -141,6 +142,8 @@ _SEE_HIGH = ('Reply with exactly two lines. SEE: at most 60 words in the form "<
              'where Y is the reward: the score or metric the coach named, or the lesson the coach wants tested. '
              'If the same input was tried two or more times and the screen barely changed, it did not work: choose a different input. ACT: ONE line of commands that does exactly what you said.')
 EFFORT = os.environ.get('GGA_ACTOR_EFFORT', 'med')    # actor effort: low | med | high | auto (turn-based games high, real-time med, low while replies are slow)
+EFFORT_BY_GAME = dict(p.split('=', 1) for p in os.environ.get('GGA_EFFORT_BY_GAME', '').replace(' ', '').split(',') if '=' in p)   # EXPERIMENT ONLY, never for a submission: 'off_line=low,cavebots=med' fixes the actor effort per game id (the mapping is in the config, not in the code)
+LAG_TEXT = os.environ.get('GGA_LAG_TEXT', '1') == '1'     # the actor prompt says how old the screenshot is when its inputs land (measured reply time) instead of calling it NOW
 COACH_STATE = os.environ.get('GGA_COACH_STATE', '0') == '1'   # the coach is given the whole game so far: all score readings, restarts, what every kind of input did, digests of all its earlier cards and its last thinking
 AHEAD = os.environ.get('GGA_AHEAD', '0') == '1'     # time-aware actor: ONE screenshot (NOW) + measured reply delay, it predicts where things will be when its inputs land
 SYSTEM_ACT_AHEAD = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.',
@@ -309,6 +312,19 @@ ACT: one line of commands to run now'''
 SYSTEM_COACH = SYSTEM_COACH.replace('say in LEARNED what caused it', 'say in WORKS or FAILS what caused it')
 if BINDS_ON:
     SYSTEM_COACH = SYSTEM_COACH.replace(chr(10) + 'OBJECTS: what each kind', chr(10) + BIND_LINE + 'OBJECTS: what each kind', 1)
+
+JOURNAL_MAX = 30 if _nt.ON else 14                       # lessons kept in the journal (GGA_NOTES keeps more: the coach checks them against the decision strips)
+NOTES_PARA = ('You also get NOTES kept by the harness from the first second of this game (after your own notes): the DECISION LOG (every decision of the player and what the screen did after it), '
+              'your STRATEGY VERSIONS with how the score moved while each was in force, your NEXT IDEAS and whether the player tried them, and DECISION STRIPS (the last images: left = the screen when the player decided, '
+              'right = a few seconds later). You do not need to copy any of it into your reply. Use it as a reviewer: check each lesson of your JOURNAL against the strips and the log, write a new lesson only when they show '
+              'something the JOURNAL does not already say, and when a strip contradicts a lesson write the corrected lesson as WORKS or FAILS. A strategy that did not raise the score must change; an idea the player already tried is not NEXT any more.' + chr(10) + chr(10))
+SYSTEM_CHECK = ('You check one command of a player in a browser game before it is played. Reply with exactly one line: OK when the command moves toward the goal of the strategy and is not an input that already changed nothing here; '
+                'otherwise FIX: followed by one better command line using the same command words (tap KEY, hold KEY ms, click x y, wait ms). Never explain.')
+SYSTEM_PROMPT_REVIEW = ('You are the coach of a player in a browser game. Read the prompt the player gets and the game model you built. Say what is wrong, missing or misleading for THIS game, as at most 3 lines, nothing else: '
+                        'ADD: one rule to add, written as an instruction to the player, true for this game (no positions of things that move) or REMOVE: the exact sentence of the user text that is wrong or misleading. If nothing needs a change write NONE.')
+if _nt.ON:
+    SYSTEM_COACH = SYSTEM_COACH.replace('PACE: real-time, turn-based or unknown, then the evidence', 'PACE: fast (the screen changes all the time and things move every second), medium, slow (the screen changes only now and then) or turn-based (still until a key is pressed): that word first, then the evidence', 1)
+    SYSTEM_COACH = SYSTEM_COACH.replace('Reply in exactly this format', NOTES_PARA + 'Reply in exactly this format', 1)
 
 COACH_ACT = os.environ.get('GGA_COACH_ACT', '0') == '1'   # default 0: the coach only writes journal / move / strategy; the actor always makes its own move (no stale ACT line from the plan)
 REVIEW = COACH and os.environ.get('GGA_REVIEW', '0') == '1'   # coach reviews ~30 s of play (contact sheet + timeline) and plans for the highest score
@@ -1178,6 +1194,9 @@ class Agent:
         self.journal = []                    # coach mode: [(t, 'cause -> result -> why')]
         self.strategy = ''
         self.next_try = ''
+        self.nt = _nt.Notes()                # decision log, strips, strategy versions, pace class (GGA_NOTES); the pace class is kept in every run
+        self.card_fp = None                  # what the coach's lessons / strategy / idea looked like when the current card was asked
+        self.extra_lines, self.last_actor_text, self.review_future = [], '', None     # GGA_PROMPT_REVIEW=apply: lines the coach added to the actor prompt
         self.move_fact = ''                  # coach mode: how far one input moves the player (MOVE line)
         self.plan_t = None
         self.log = deque(maxlen=40)         # {'t', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30
@@ -1284,6 +1303,7 @@ class Agent:
             self.table, self._tools_id = ToolTable(tools), id(tools)
 
         info = getattr(obs, 'info', None) or {}
+        self.game_id = info.get('game_id') or getattr(self, 'game_id', None)
         if self.brief is None:
             self.brief = read_brief(info)
         frame = Image.open(io.BytesIO(obs.image)).convert('RGB')
@@ -1314,6 +1334,7 @@ class Agent:
             if a and b:
                 n_motion = changed_px(self._mv(Image.open(io.BytesIO(a))), self._mv(Image.open(io.BytesIO(b))), amb)
         moved = first or max(n_step, n_motion) >= LOCAL_MIN
+        self.nt.tick_moved(moved)
         if self.log and self.log[-1]['change'] is None:
             self.log[-1]['change'] = delta
             if self.log[-1].get('cmd'):
@@ -1370,6 +1391,8 @@ class Agent:
         if COACH_DIFF and self.frames and delta > BIG_CHANGE and el - self.scene_t > 3.0:
             self.scene_before, self.scene_t = self.frames[-1], el
         self.frames.append((el, img))
+        if _nt.ON:
+            self.nt.tick(el, view)
         if REVIEW and el - self.hist_t >= 1.5:
             self.hist.append((el, view.resize((256, 160))))
             self.hist_t = el
@@ -1417,12 +1440,13 @@ class Agent:
                     self.dropped_plans += 1
                 else:
                     self.dropped_plans += 1
+                self._card_finished(el, reply)
 
         since = None if self.plan_t is None else el - self.plan_t
-        need_plan = self.pending is None and (since is None or since >= T('PLAN_EVERY_S')
+        need_plan = self.pending is None and (since is None or since >= (_nt.HEARTBEAT_S if self.nt.off else T('PLAN_EVERY_S'))
                      or (self.frozen >= 3 and since >= T('PLAN_MIN_GAP_S'))
                      or (delta > BIG_CHANGE and since >= T('PLAN_MIN_GAP_S'))
-                     or (self._looping() and since >= T('PLAN_MIN_GAP_S')))
+                     or (self._looping() and since >= T('PLAN_MIN_GAP_S') and not self.nt.off))
 
         if NOCPU and need_plan:                      # ask for the plan in the background and let the model act this step as well
             self.plan_t = el
@@ -1456,8 +1480,11 @@ class Agent:
             elif AHEAD:
                 text = MANAGER.generate(SYSTEM_ACT_AHEAD, *self._ahead_inputs(info, el, refused, skey, img), '', T('ACT_MAX_TOKENS'), 'see')
             else:
-                text = MANAGER.generate(self._actor_system(), [aimg], self._with_motion(self._act_prompt(info, el, refused, skey)), '',
+                self.last_actor_text = self._with_motion(self._act_prompt(info, el, refused, skey))
+                text = MANAGER.generate(self._actor_system(), [aimg], self.last_actor_text, '',
                                         T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
+            if _nt.SELFCHECK and self.nt.pace in ('slow', 'turn') and self.frozen < 3:
+                text = self._self_check(text, info, el, aimg, skey)
 
         if MARKS and self.marks:                     # LOCAL: mark N -> click at the box centre
             by_n = {n: (x, y) for n, x, y, _ in self.marks}
@@ -1493,6 +1520,9 @@ class Agent:
         if not (self.mode.startswith('ctrl') and cmd == self.ctrl_cmd):          # the controller acts every tick: the log only keeps changes of what it does
             self.log.append({'t': el, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': see.group(1)[:140] if see else '', 'mode': self.mode,
                              'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None})
+        if _nt.ON and self.mode.startswith('act') and ops:
+            m = re.search(r'so I should (.+)', see.group(1), re.I) if see else None
+            self.nt.decision(el, cmd, re.split(r'ACT\s*:', (m.group(1) if m else (see.group(1) if see else '')))[0].strip()[:90], view)
         if self.mode.startswith('ctrl'):
             self.ctrl_cmd = cmd
         return action
@@ -1694,6 +1724,13 @@ class Agent:
     def _with_motion(self, prompt):
         """GGA_MOTION: the picture is a blend, so say so, right before the line that asks for the reply (the NOW wording is changed to match)."""
         if not (MOTION and self.motion_on):
+            tail = 'The screenshot (the next message) is NOW. Your commands:'
+            if LAG_TEXT and tail in prompt and not self._turn_mode():
+                from lv.backend import TIMINGS
+                recent = TIMINGS['see'][-5:]
+                lag = (sum(recent) / len(recent) if recent else 1.0) + 0.2          # model call + wait for the next 200 ms tick
+                prompt = prompt.rsplit(tail, 1)[0] + (f'The screenshot (the next message) was taken when you were asked. Your reply takes about {lag:.1f} s to reach the game (measured), '
+                                                      'so the screenshot is already that old when your inputs land: things that move will be further along, aim where they will be. Your commands:')
             return prompt
         for tail in ('The screenshot (the next message) is NOW. Your commands:', 'Reply with SEE and ACT.'):
             if tail in prompt:
@@ -1776,6 +1813,9 @@ class Agent:
     def _actor_effort(self, turn):
         """low / med / high for the actor's SEE line. auto: turn-based = high (nothing moves while it thinks); real-time = med, low while its replies
         take over 2 s (the coach is running or the picture is heavy) until they are back under 1.5 s."""
+        fixed = EFFORT_BY_GAME.get(getattr(self, 'game_id', None) or '')
+        if fixed in ('low', 'med', 'high'):
+            return fixed
         if EFFORT in ('low', 'med', 'high'):
             return EFFORT
         from lv.backend import TIMINGS
@@ -1879,6 +1919,8 @@ class Agent:
             text.append(MEMORY)
         text.append(self._time(info, el))
         text.append('Recent inputs (oldest first):\n' + self._log_text(4))
+        if self.extra_lines:
+            text.append('More rules from your coach about how to play this game:' + chr(10) + chr(10).join('  - ' + l for l in self.extra_lines))
         w = self._warnings(refused, skey)
         if w:
             text.append('WARNING: ' + w)
@@ -1937,6 +1979,7 @@ class Agent:
 
     def _request_plan(self, info, el, refused):
         from lv.backend import PLANNER
+        self.card_fp = self._fingerprint()
         if REVIEW and len(self.hist) >= 3:
             imgs, text = self._review_inputs(info, el)
             return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_REVIEW, imgs, text, 'SCREEN:', T('PLAN_MAX_TOKENS'), 'plan')
@@ -1949,6 +1992,12 @@ class Agent:
             text.append(f'Your previous notes (written {el - self.notes_t:.0f} s ago):\n' + self.notes)
         if COACH and COACH_STATE and (self.card_hist or self.score_all or self.input_stats):
             text.append(self._state_text(el))
+        strips = []
+        if COACH and _nt.ON:                           # the harness's notes: decision log, strategy versions, ideas, and before -> after pictures of chosen decisions
+            text += self._notes_blocks(el)
+            strips = self.nt.pick_strips(self.score_all, el)
+            if strips:
+                text.append(self.nt.strips_text(strips, self.score_all))
         if COACH and COACH_HISTORY and self.coach_replies:
             text.append('YOUR LAST REPLIES (word for word, oldest first; build on them, correct what the screenshots contradict, do not just copy them):' + chr(10)
                         + chr(10).join(f'--- written at game time {t:.0f} s ---' + chr(10) + r[:1500] for t, r in self.coach_replies))
@@ -1979,8 +2028,92 @@ class Agent:
         applied = set()
         self.coach_applied = applied
         stream = (lambda t, el=el, applied=applied: self._coach_partial(t, el, applied)) if COACH else None      # coach lines are used as they are finished
-        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [im for _, im in extra], '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
+        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [im for _, im in extra] + [self.nt.strip_image(r, self.score_all) for r in strips], '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
                                   T('PLAN_MAX_TOKENS'), 'plan', on_partial=stream)
+
+    def _fingerprint(self):
+        """What counts as 'new' in a coach card: the lessons, the strategy and the next idea (not the game model, which the coach rewrites a little every time)."""
+        return (tuple(e for _, e in self.journal), self.strategy, self.next_try)
+
+    def _notes_blocks(self, el):
+        nt = self.nt
+        return [t for t in (nt.pace_text(), nt.log_text(self.score_all, el), nt.strategy_text(self.score_all, el), nt.ideas_text(), nt.stale_text()) if t]
+
+    def _card_finished(self, el, reply):
+        """A coach card is in: update the pace class; with GGA_NOTES count whether it added anything, switch the coach off when it is done (GGA_COACH_AUTOOFF) and on again when it learns something."""
+        if not (reply and reply.strip()):
+            return
+        nt = self.nt
+        if self.game_model.get('PACE'):
+            nt.set_pace(self.game_model['PACE'], el)
+        if not _nt.ON:
+            return
+        new = self._fingerprint() != self.card_fp
+        nt.card_done(new)
+        if nt.off and new:
+            nt.off = False
+            nt.off_log.append((round(el, 1), 'on', 'the card added something new'))
+            print(f'coach on again at {el:.0f}s (new lesson / strategy / idea)', flush=True)
+        elif not nt.off and nt.autooff_wanted(self.game_model, self.strategy):
+            nt.off = True
+            nt.off_log.append((round(el, 1), 'off', f'{nt.stale} cards in a row added nothing new, pace {nt.pace}'))
+            print(f'coach off at {el:.0f}s ({nt.stale} cards added nothing new, pace {nt.pace}); it wakes on a scene change or after {_nt.HEARTBEAT_S:.0f} s', flush=True)
+        self._maybe_review(el)
+
+    def _self_check(self, text, info, el, image, skey):
+        """GGA_SELFCHECK (slow and turn-based games only): one more look at the actor's command before it is played. Replaced only by a command that parses."""
+        line = _pick_line(text or '').strip()
+        if not line:
+            return text
+        tried = sorted(self.noop.get(skey, ()))[:6]
+        ask = [self._actor_brief(info)]
+        if self.strategy:
+            ask.append('STRATEGY from your coach: ' + self.strategy)
+        if self.next_try:
+            ask.append('Idea to try next: ' + self.next_try)
+        ask.append('Recent inputs (oldest first):' + chr(10) + self._log_text(6))
+        if tried:
+            ask.append('Inputs that changed nothing on this screen: ' + '; '.join(tried))
+        ask.append('The screenshot (next message) is NOW. The player is about to play: ' + line)
+        reply = MANAGER.generate(SYSTEM_CHECK, [image], chr(10).join(ask), 'CHECK:', 48, 'check') or ''
+        m = re.search(r'FIX\s*:\s*([^\n]+)', reply)
+        verdict = 'fix' if m else 'ok'
+        if m:
+            fix = m.group(1).strip().strip('`')
+            if sanitize(parse_program(fix)):
+                self.nt.checks.append((round(el, 1), line[:60], 'FIX ' + fix[:60]))
+                return re.sub(r'ACT\s*:[^\n]*', lambda _m: 'ACT: ' + fix, text, count=1) if re.search(r'ACT\s*:', text) else text.rstrip() + chr(10) + 'ACT: ' + fix
+            verdict = 'fix (unusable)'
+        self.nt.checks.append((round(el, 1), line[:60], verdict))
+        return text
+
+    def _maybe_review(self, el):
+        """GGA_PROMPT_REVIEW: once, after the first full card, the coach reads the actor's prompt and says what to add or what is wrong. `log` only saves it, `apply` adds the ADD lines to the actor prompt."""
+        nt = self.nt
+        if _nt.PROMPT_REVIEW == '0' or nt.review_done:
+            return
+        f = self.review_future
+        if f is None:
+            if self.game_model.get('GAME') and self.game_model.get('CONTROLS') and self.last_actor_text:
+                from lv.backend import PLANNER
+                text = ('GAME MODEL you built:' + chr(10) + chr(10).join(f'  {k}: {v}' for k, v in self.game_model.items()) + chr(10) + chr(10)
+                        + "THE PLAYER'S SYSTEM PROMPT:" + chr(10) + self._actor_system() + chr(10) + chr(10)
+                        + "THE PLAYER'S USER TEXT in one call (it changes every call):" + chr(10) + self.last_actor_text)
+                self.review_future = PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_PROMPT_REVIEW, [self.frames[-1][1]], text, '', 220, 'review')
+            return
+        if not f.done():
+            return
+        nt.review_done = True
+        try:
+            reply = f.result() or ''
+        except Exception as e:
+            print('prompt review error:', repr(e)[:160], flush=True)
+            return
+        for kind, line in re.findall(r'(?m)^\s*(ADD|REMOVE)\s*:\s*(.+)', reply)[:3]:
+            nt.prompt_fixes.append((round(el, 1), kind, line.strip()[:200]))
+            if kind == 'ADD' and _nt.PROMPT_REVIEW == 'apply':
+                self.extra_lines.append(line.strip()[:200])
+        print(f'prompt review at {el:.0f}s: {len(nt.prompt_fixes)} suggestions ({_nt.PROMPT_REVIEW})', flush=True)
 
     def _coach_partial(self, text, el, applied):
         """Called from the coach thread whenever a line of its reply is finished: apply the finished fields now (the last line may still be growing)."""
@@ -2012,24 +2145,28 @@ class Agent:
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)):
                     self.game_model[k] = v[:450 if k == 'OBJECTS' else 300]
+            if fields.get('PACE') and self.game_model.get('PACE'):
+                self.nt.set_pace(self.game_model['PACE'], el)
             for k in ('WORKS', 'FAILS'):                    # new confirmed facts go to the journal, repeats are dropped
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('none', '?', 'n/a', 'unchanged') and not _repeat_of(v, [e for _, e in self.journal[-6:]]):
                     self.journal.append((el, f'{k}: {v[:240]}'))
-                    del self.journal[:-14]
+                    del self.journal[:-JOURNAL_MAX]
             mv = fields.get('MOVE', '')
             if mv and mv.strip('. ') not in ('?', 'none', 'n/a') and re.search(r'\d', mv):
                 self.move_fact = mv[:160]
             eff, strat, nxt = fields.get('EFFECT', ''), fields.get('STRATEGY', ''), fields.get('NEXT', '')
             if eff and eff.lower().strip('. ') not in ('none', '?', 'n/a') and not _repeat_of(eff, [e for _, e in self.journal[-5:]]):
                 self.journal.append((el, eff[:260]))
-                del self.journal[:-14]
+                del self.journal[:-JOURNAL_MAX]
             if strat and strat.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a'):
                 self.strategy, self.notes_t = strat[:600], el
+                self.nt.note_strategy(el, self.strategy)
                 if PROMPT2 and nxt and nxt.lower().strip('. ') not in ('none', '?', 'n/a'):
                     self.strategy = (self.strategy + ' NEXT TRY: ' + nxt)[:700]
             if nxt and nxt.lower().strip('. ') not in ('none', '?', 'n/a'):
                 self.next_try = nxt[:240]
+                self.nt.note_idea(el, self.next_try)
             notes = []
         else:
             notes = [f'{k}: {fields[k][:220]}' for k in ('SCREEN', 'LEARNED', 'PLAN') if fields.get(k)]

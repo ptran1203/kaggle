@@ -234,6 +234,11 @@ def main():
     from lv.binds import BINDS
     if BINDS.items:
         (run / "binds.json").write_text(json.dumps(BINDS.as_dict(), indent=1))      # shortcuts the coach defined in-game
+    gen = getattr(agent, "general", None)                  # the general agent of the last game: pace class, decision log, strategy versions, coach on/off, self-checks
+    if gen is not None and getattr(gen, "nt", None) is not None and (gen.nt.all or gen.nt.pace_log):
+        gen.nt.dump(run / "coach_notes.json", {"game_model": gen.game_model, "journal": [e for _, e in gen.journal], "strategy": gen.strategy, "next_try": gen.next_try})
+        result["pace_class"] = gen.nt.pace
+        (run / "result.json").write_text(json.dumps(result, indent=1))
     tm = sys.modules.get("lv.backend")
     if tm is not None:
         (run / "timings.json").write_text(json.dumps({k: [round(x, 3) for x in v] for k, v in tm.TIMINGS.items()}))

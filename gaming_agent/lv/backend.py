@@ -192,7 +192,7 @@ def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", though
 ACT_THINK = os.environ.get("GGA_ACT_THINK", "")          # Inkling actor thinking: effort level such as 0.2 / 0.7 / 0.9 ("" = off, effort 0)
 ACT_THINK_TOKENS = int(os.environ.get("GGA_ACT_THINK_TOKENS", 300))
 COACH_THINK = os.environ.get("GGA_COACH_THINK", "")      # Inkling coach thinking: effort such as 0.7 ("" = off): it thinks freely first (capped), then writes the card
-COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 2048))
+COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 1024))
 
 
 class VisualBackend:

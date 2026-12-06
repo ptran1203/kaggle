@@ -167,20 +167,46 @@ def log_download(out):
     log_experiments(res, score_table(out), out)
 
 
-def make_videos(out, progress=None):
-    """One real-time mp4 per run that has frames.zip (skipped when it exists), into <out>/videos/.
-    progress(fraction 0-1, text) covers all the videos of the experiment."""
+def make_videos(out, progress=None, workers=4):
+    """One real-time mp4 per run that has frames.zip (skipped when it exists), into <out>/videos/, `workers` videos at a time
+    (each in its own process: make_video.py --one). progress(fraction 0-1, text) covers all the videos of the experiment."""
+    import subprocess, threading, time
     import make_video
     (out / "videos").mkdir(exist_ok=True)
     todo = [r for r in sorted(p.parent for p in out.glob("runs/*/frames.zip")) if not (out / "videos" / f"{r.name}.mp4").exists()]
-    for i, run in enumerate(todo):
-        mp4 = out / "videos" / f"{run.name}.mp4"
-        if not mp4.exists():
-            cb = (lambda fr, tx, i=i: progress((i + fr) / len(todo), f"video {i + 1}/{len(todo)} {tx}")) if progress else make_video.bar(run.name)
-            try:
-                print(f"video {mp4.name}: {make_video.video(run, mp4, progress=cb)} frames", flush=True)
-            except Exception as e:
-                print(f"  video failed for {run.name}: {e!r}")
+    if not todo:
+        return
+    if progress is None:
+        progress = make_video.bar("videos")
+    frac = [0.0] * len(todo)
+    failed = []
+    slots = threading.Semaphore(max(1, workers))
+
+    def work(i, run):
+        with slots:
+            mp4 = out / "videos" / f"{run.name}.mp4"
+            p = subprocess.Popen([sys.executable, str(HERE / "make_video.py"), "--one", str(run), str(mp4)],
+                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
+            tail = []
+            for line in p.stdout:
+                if line.startswith("PROGRESS "):
+                    frac[i] = float(line.split()[1])
+                else:
+                    tail.append(line.rstrip())
+            if p.wait() != 0:
+                failed.append(f"{run.name}: {' '.join(tail[-3:])}")
+            frac[i] = 1.0
+
+    threads = [threading.Thread(target=work, args=(i, r), daemon=True) for i, r in enumerate(todo)]
+    for t in threads:
+        t.start()
+    while any(t.is_alive() for t in threads):
+        done = sum(f >= 1.0 for f in frac)
+        progress(sum(frac) / len(todo), f"videos {done}/{len(todo)} done")
+        time.sleep(0.3)
+    progress(1.0, f"videos {len(todo)}/{len(todo)} done")
+    for f in failed:
+        print(f"  video failed for {f}")
 
 
 def main():
