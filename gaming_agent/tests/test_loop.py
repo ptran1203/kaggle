@@ -584,6 +584,30 @@ def test_options_see_form_grammar_prompt_and_reply_parse():
     assert _pick_line(reply) == 'tap ArrowLeft' and parse_program(reply)
 
 
+def test_coach_examples_are_validated_replace_old_ones_and_reach_the_actor_block():
+    """GGA_EXAMPLES: EXAMPLES lines of the coach card are kept only when the input is real command language; the actor block lists them."""
+    from lv import coach as C
+    old = C.EXAMPLES
+    try:
+        C.EXAMPLES = True
+        agent = core.Agent()
+        card = CARD_FAST + chr(10) + 'EXAMPLES: a red block comes from the top => hold ArrowLeft 300 || the start button is on screen => click 500 388 || stuff => dance 4 || no arrow here'
+        agent._read_plan(card, 5.0)
+        ex = agent.game_model.get('EXAMPLES', '')
+        assert ex == 'a red block comes from the top => hold ArrowLeft 300 || the start button is on screen => click 500 388', ex
+        agent._read_plan('GAME: dodge the blocks' + chr(10) + 'EXAMPLES: unchanged', 6.0)
+        assert agent.game_model['EXAMPLES'] == ex                       # unchanged / invalid keeps the old ones
+        agent._read_plan('GAME: dodge the blocks' + chr(10) + 'EXAMPLES: ok => tap Space; tap Enter', 7.0)
+        assert agent.game_model['EXAMPLES'] == 'ok => tap Space; tap Enter'
+        block = agent._coach_for_actor()
+        assert 'EXAMPLES (' in block and '- ok => tap Space; tap Enter' in block
+        C.EXAMPLES = False
+        assert 'EXAMPLES' not in agent._coach_for_actor()               # flag off: never shown
+        assert C._examples('a => click 1 1 || b => click 2 2 || c => click 3 3 || d => click 4 4').count('||') == 2       # at most 3
+    finally:
+        C.EXAMPLES = old
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

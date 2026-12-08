@@ -17,6 +17,11 @@ from lv.common import COACH, T, _result, _screen_key
 COACH_HISTORY = os.environ.get('GGA_COACH_HISTORY', '0') == '1'   # the coach sees its own last two replies word for word
 COACH_STATE = os.environ.get('GGA_COACH_STATE', '0') == '1'   # the coach is given the whole game so far: all score readings, restarts, what every kind of input did, digests of all its earlier cards and its last thinking
 PLAN_WORKER = ThreadPoolExecutor(max_workers=1)
+EXAMPLES = os.environ.get('GGA_EXAMPLES', '0') == '1'          # the coach also writes a few worked examples (situation => command) that the actor sees as few-shot
+EXAMPLES_MAX = 3
+EXAMPLES_LINE = ('EXAMPLES: up to 3 worked examples of a good reply for situations that will come back in this game, separated by " || ", each as "<what the screen shows, by its look> => <the input>". '
+                 'The input is written in the player\'s command language and nothing else: click X Y | rclick X Y | hover X Y [MS] | drag X Y X Y | tap KEY | hold KEY MS | wait MS, several joined by ";" (at most 3). '
+                 'Use numbers for X Y only for things that stay where they are (a button, a HUD readout); for things that move, give the key and how long to hold. Take the situations from what you saw work in the log, never from an input that changed nothing (write unchanged when still right, or none)\n')
 
 TACTICS = '''- Clicker / idle / tycoon / management: click the main money source fast (clicks), buy upgrades and producers whenever affordable, keep buying.
 - Platformer / runner: move toward the goal (usually right), jump over gaps, hazards and enemies, collect items.
@@ -72,7 +77,7 @@ What to write:
 Genre hints (use only what fits):
 {TACTICS}
 
-Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS, EFFECTS, MOTION, START, STRATEGY and AVOID, so write those as short direct instructions to the player; the other lines are your own notes.
+Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS, EFFECTS, MOTION, START, STRATEGY, AVOID{', and EXAMPLES' if EXAMPLES else ''}, so write those as short direct instructions to the player; the other lines are your own notes.
 GAME: what this game is, what you control, what the score counts and what ends or hurts a run (write unchanged when still right)
 CONTROLS: the inputs this game uses and what each does (keys, mouse buttons, menu buttons); leave out inputs that do nothing in play (write unchanged when still right)
 OBJECTS: what each kind of object LOOKS like (colour, shape, size): first the PLAYER (the thing that moves when an input is pressed), then up to 4 kinds of target, pickup, enemy, hazard, wall or exit; looks only, no positions, nothing about what they do (that is EFFECTS and MOTION) (write unchanged when still right)
@@ -86,7 +91,7 @@ NEXT: one input or idea you have not tried yet that the journal does not already
 STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
 START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
 AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
-SCORE: the score, money or level shown now, for yourself only, or ?'''
+{EXAMPLES_LINE if EXAMPLES else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
 
 JOURNAL_MAX = 30 if _nt.ON else 14                       # lessons kept in the journal (GGA_NOTES keeps more: the coach checks them against the decision strips)
 SYSTEM_PROMPT_REVIEW = ('You are the coach of a player in a browser game. Read the prompt the player gets and the game model you built. Say what is wrong, missing or misleading for THIS game, as at most 3 lines, nothing else: '
@@ -149,6 +154,25 @@ def _repeat_of(text, older):
     words = lambda t: set(re.findall(r'[a-z0-9]+', t.lower()))
     a = words(text)
     return any(a and len(a & words(o)) / len(a | words(o)) >= 0.5 for o in older)
+
+
+def _examples(text):
+    """The coach's EXAMPLES line -> the examples that are kept, joined by ' || '. An example is kept only when its input parses as the player's command language
+    (every ';' part is a real command), so a made-up command never reaches the actor. At most EXAMPLES_MAX, each cut to a sensible length."""
+    from lv.core import parse_program
+    if not text or text.lower().strip('. ') in ('unchanged', 'none', '?', 'n/a'):
+        return ''
+    kept = []
+    for part in text.split('||'):
+        if '=>' not in part:
+            continue
+        what, cmd = (x.strip(' .') for x in part.split('=>', 1))
+        cmd = re.sub(r'^ACT\s*:\s*', '', cmd)
+        parts = [c for c in cmd.split(';') if c.strip()]
+        if not what or not parts or len(parts) > 3 or len(what) > 140 or any(len(parse_program(c)) != 1 for c in parts):
+            continue
+        kept.append(f"{what} => {'; '.join(c.strip() for c in parts)}")
+    return ' || '.join(kept[:EXAMPLES_MAX])
 
 
 class CoachMixin:
@@ -300,7 +324,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|WIN|TEST)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|WIN|TEST)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -315,6 +339,9 @@ class CoachMixin:
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
                     self.game_model[k] = v[:450 if k == 'OBJECTS' else 300]
+            ex = _examples(fields.get('EXAMPLES', '')) if EXAMPLES else ''
+            if ex:
+                self.game_model['EXAMPLES'] = ex                    # replaces the old ones; an empty or invalid reply keeps them
             if fields.get('PACE') and self.game_model.get('PACE'):
                 self.nt.set_pace(self.game_model['PACE'], el)
             for k in ('WORKS', 'FAILS'):                    # new confirmed facts go to the journal, repeats are dropped
@@ -356,6 +383,8 @@ class CoachMixin:
         rows = [('OBJECTIVE', gm.get('GAME')), ('HOW TO PLAY', ' '.join(x for x in ((gm.get('CONTROLS') or '').rstrip('. ') + '.' if gm.get('CONTROLS') else '', move) if x)), ('START / RESTART', gm.get('START')), ('LOOK AT', gm.get('OBJECTS')),
                 ('WHAT THINGS DO', gm.get('EFFECTS')), ('HOW THINGS MOVE', gm.get('MOTION')), ('STRATEGY', self.strategy), ('AVOID', gm.get('AVOID'))]
         rows = [f'{k}: {v}' for k, v in rows if v]
+        if EXAMPLES and gm.get('EXAMPLES'):
+            rows.append('EXAMPLES (a situation of this game, then an input that fits it; use the numbers only for things that stay where they are):' + chr(10) + chr(10).join(f'- {e}' for e in gm['EXAMPLES'].split(' || ')))
         if not rows:
             return ''
         return 'FROM YOUR COACH (what matters in play; where it disagrees with the NOW screenshot, trust the screenshot):' + chr(10) + chr(10).join(rows)
@@ -365,7 +394,7 @@ class CoachMixin:
         description lines (objective, look at) does not start a new version, or every card would. The text at the change is kept for the run notes and the review."""
         if not text:
             return None
-        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID'))]
+        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID', 'EXAMPLES'))]
         key = chr(10).join(rules)
         if not self.brief_versions or self.brief_versions[-1].get('key') != key:
             self.brief_versions.append({'v': len(self.brief_versions) + 1, 't': round(el, 1), 'key': key, 'text': text})
