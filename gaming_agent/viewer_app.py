@@ -11,6 +11,8 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
+from draw_actions import ActionOverlay
+
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 TAGS = ["SEE", "SCREEN", "SCORE", "LEARNED", "PLAN", "ACT"]
@@ -54,6 +56,7 @@ def build_table(path: str):
             score_read=tag(reply, "SCORE"), learned=tag(reply, "LEARNED") or tag(notes, "LEARNED"),
             notes_t=first_seen.get(notes) if notes else None,
             score=s.get("score"), frozen=meta.get("frozen", 0), error=s.get("error", ""),
+            tool=s.get("tool"), params=s.get("params"),
         ))
     return pd.DataFrame(rows)
 
@@ -63,11 +66,16 @@ def frames_zip(path: str):
     return zipfile.ZipFile(path)
 
 
-def thumb(zf, n, width=200):
+def thumb(zf, n, width=200, step=None):
+    """step: the decision's tool and params; its input (click, hover, keys) is drawn on the thumbnail (draw_actions.py)."""
     try:
         im = Image.open(io.BytesIO(zf.read(f"{n:05d}.jpg"))).convert("RGB")
     except KeyError:
         return None
+    if step and isinstance(step.get("tool"), str) and isinstance(step.get("params"), dict):
+        ov = ActionOverlay()
+        ov.feed({"t": 0.0, **step})
+        ov.draw(im, 0.1)
     im.thumbnail((width, width))
     buf = io.BytesIO(); im.save(buf, "JPEG", quality=60)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
@@ -151,7 +159,7 @@ with st.expander("decision table (one row per decision)", expanded=False):
     chunk = view.iloc[(page - 1) * per: page * per].copy()
     cols = ["t", "mode", "arm", "action", "see", "plan", "read", "score_read", "learned", "notes_t", "score", "error"]
     if zf:
-        chunk.insert(0, "frame", [thumb(zf, int(n)) for n in chunk["n"]])
+        chunk.insert(0, "frame", [thumb(zf, int(n), step={"tool": tl, "params": pr}) for n, tl, pr in zip(chunk["n"], chunk["tool"], chunk["params"])])
         cols = ["frame"] + cols
     cfg = {"frame": st.column_config.ImageColumn("frame", width="medium"),
            "t": st.column_config.NumberColumn("t (s)", format="%.1f", width="small"),

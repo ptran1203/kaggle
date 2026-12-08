@@ -99,9 +99,9 @@ def main(code: Path, show=False, frames=False, **override):
         if planner == "flashnext":                            # Flash-Next first (it claims its GPU share at start), then the actor's llama-server next to it
             sub["GGA_PLANNER_URL"], sub["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
             planner = None
-        if sub.get("GGA_CONCURRENT") == "1":                  # 2 slots so the actor plays while a plan is written
+        if sub.get("GGA_CONCURRENT", "1") == "1":                  # 2 slots so the actor plays while a plan is written
             from lv import kserver
-            kserver.start_server(ctx=int(sub.get("GGA_CTX") or (16384 if sub.get("GGA_COACH_THINK") else 8192)), parallel=3 if (sub.get("GGA_CTRL") == "1" or sub.get("GGA_PILOT") == "1") else 2)   # 3 with the rule controller: actor, coach and rule writer
+            kserver.start_server(ctx=int(sub.get("GGA_CTX") or (16384 if sub.get("GGA_COACH_THINK", "0.7") else 8192)), parallel=2)   # actor and coach
         if planner:
             from lv import kserver
             sub["GGA_PLANNER_URL"] = kserver.start_planner(planner)
@@ -130,13 +130,13 @@ def main(code: Path, show=False, frames=False, **override):
             wait_flash()
         else:
             from lv import kserver
-            kserver.start_server(ctx=int(extra.get("GGA_CTX") or (16384 if extra.get("GGA_COACH_THINK") else 8192)), model=model, parallel=(3 if (extra.get("GGA_CTRL") == "1" or extra.get("GGA_PILOT") == "1") else 2) if extra.get("GGA_CONCURRENT") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it
+            kserver.start_server(ctx=int(extra.get("GGA_CTX") or (16384 if extra.get("GGA_COACH_THINK", "0.7") else 8192)), model=model, parallel=2 if extra.get("GGA_CONCURRENT", "1") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it
         if planner:
             from lv import kserver
             extra["GGA_PLANNER_URL"] = kserver.start_planner(planner)
         for game in cfg["games"]:
             out = out_root / f"{name}__{game}"
-            env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **extra)
+            env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **{k: str(v) for k, v in extra.items()})
             t0 = time.time()
             proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / agent),
                                      "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)]

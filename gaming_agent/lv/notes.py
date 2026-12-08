@@ -1,6 +1,6 @@
 """Coach notes kept by the harness, not by the coach (GGA_NOTES=1).
 
-From the first second of a game the harness records every decision of the actor (the command, its own `so I should ...` phrase), takes a small
+From the first second of a game the harness records every decision of the actor (the command only; the reasons come from the coach), takes a small
 picture when it is made and another AFTER_S seconds later, and measures what changed. Each coach card then gets:
   * the decision log in text (the last DETAIL decisions one by one, older ones summarised) with the score readings next to them,
   * DECISION STRIPS: a few before -> after pictures chosen by what happened (the score fell / rose, the first use of an input, the biggest
@@ -83,16 +83,20 @@ class Notes:
         if low.startswith('turn'):
             cls, why = 'turn', 'coach'
         else:
-            m = re.search(r'\b(fast|medium|slow)\b', low)
+            m = re.search(r"\b(?<!not )(?<!isn't )(?<!never )(?<!no )(fast|medium|slow)\b", low)     # "not slow" is not slow
             cls, why = (m.group(1), 'coach') if m else ('', '')
             if not cls and (low.startswith('real') or low):
                 if share is None:
+                    print(f'pace @{t:.0f}s: coach said "{low[:90]}", no speed word and too few ticks measured yet -> stays {self.pace}', flush=True)
                     return
                 cls, why = ('fast' if share >= 0.8 else 'medium' if share >= 0.4 else 'slow'), f'measured {share:.0%} of ticks changed'
             if share is not None and cls == 'slow' and share >= 0.9:
                 cls, why = 'fast', f'coach said slow, but {share:.0%} of ticks changed'
             elif share is not None and cls == 'fast' and share <= 0.25:
                 cls, why = 'slow', f'coach said fast, but only {share:.0%} of ticks changed'
+        meas = f'{share:.0%} of last {len(self.moved)} ticks changed' if share is not None else 'not enough ticks measured yet'
+        print(f'pace @{t:.0f}s: coach said "{low[:90]}" | {meas} -> {cls or "?"} ({why or "no class"})'
+              + (f' [CHANGED from {self.pace}]' if cls and cls != self.pace else ' [same]'), flush=True)
         if cls and cls != self.pace:
             self.pace = cls
             self.pace_log.append((round(t, 1), cls, why))
@@ -108,9 +112,9 @@ class Notes:
         img.save(b, 'JPEG', quality=70)
         return b.getvalue()
 
-    def decision(self, t, cmd, why, view):
+    def decision(self, t, cmd, view):
         th = self._thumb(view)
-        rec = {'id': len(self.all) + 1, 't': round(t, 2), 'cmd': (cmd or '')[:90], 'why': (why or '')[:90], 'kind': _kind(cmd), 'change': None,
+        rec = {'id': len(self.all) + 1, 't': round(t, 2), 'cmd': (cmd or '')[:90], 'kind': _kind(cmd), 'change': None,
                'before': self._jpg(th), 'after': None, 'g0': np.asarray(th.convert('L').resize((56, 35)), dtype=np.int16), 'pins': set()}
         self.all.append(rec)
         self.pending.append(rec)
@@ -170,12 +174,13 @@ class Notes:
     def complete(self, game_model, strategy):
         return bool(game_model.get('GAME') and game_model.get('CONTROLS') and game_model.get('PACE') and strategy)
 
-    def autooff_wanted(self, game_model, strategy):
+    def autooff_wanted(self, game_model, strategy, lessons):
+        """The coach may stop only when it has learned something (at least one lesson in its journal): an empty coach that stops never gets better."""
         if AUTOOFF == '0' or self.pace in ('slow', 'turn', 'unknown'):
             return False
         if AUTOOFF == 'fast' and self.pace != 'fast':
             return False
-        return self.stale >= AUTOOFF_STALE and self.complete(game_model, strategy)
+        return lessons >= 1 and self.stale >= AUTOOFF_STALE and self.complete(game_model, strategy)
 
     # -- text for the coach -------------------------------------------------------------------------------
     @staticmethod
@@ -209,7 +214,7 @@ class Notes:
     def _line(self, rec, pts):
         d = self._delta(pts, rec)
         ch = '?' if rec['change'] is None else f"{100 * rec['change']:.0f}% of the screen changed"
-        return (f"  #{rec['id']} t={rec['t']:.0f}s: {rec['cmd']}" + (f" (you said: {rec['why']})" if rec['why'] else '') + f' -> {ch}'
+        return (f"  #{rec['id']} t={rec['t']:.0f}s: {rec['cmd']}" + f' -> {ch}'
                 + (f' | score {d[0]:g} -> {d[1]:g}' if d and d[0] != d[1] else ''))
 
     def log_text(self, score_all, el):
@@ -315,7 +320,7 @@ class Notes:
         rows = []
         for i, r in enumerate(recs):
             d = self._delta(pts, r)
-            rows.append(f"  strip {i + 1} = decision #{r['id']} at t={r['t']:.0f}s: {r['cmd']}" + (f" (you said: {r['why']})" if r['why'] else '')
+            rows.append(f"  strip {i + 1} = decision #{r['id']} at t={r['t']:.0f}s: {r['cmd']}" + ''
                         + f" -> {100 * (r['change'] or 0):.0f}% of the screen changed" + (f' | score {d[0]:g} -> {d[1]:g}' if d and d[0] != d[1] else ''))
         return ('DECISION STRIPS (the last images, after the NOW screenshot; each is two pictures side by side: LEFT = the screen when the player decided, RIGHT = the screen '
                 f'{AFTER_S:g} s later). Use them to check your lessons: did the input cause what your JOURNAL says? Chosen by what happened: score falls and rises, the first use of an input, '

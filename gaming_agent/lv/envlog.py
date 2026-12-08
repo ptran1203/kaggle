@@ -4,7 +4,7 @@ install() must run before the agent modules are imported."""
 import os
 
 SEEN = {}
-_SKIP = ('GGA_PLANNER_URL', 'GGA_LOGDIR', 'GGA_ROOT', 'GGA_GDINO_PATH')
+_SKIP = ('GGA_PLANNER_URL', 'GGA_LOGDIR', 'GGA_ROOT')
 
 
 def install():

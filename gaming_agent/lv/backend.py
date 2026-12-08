@@ -9,7 +9,6 @@ Override files with GGA_GGUF / GGA_MMPROJ, the binary with GGA_LLAMA_SERVER.
 """
 import atexit, base64, io, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
-from lv.binds import BINDS
 
 HERE = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("GGA_LLAMA_PORT", "8891"))
@@ -20,9 +19,8 @@ MMPROJ = Path(os.environ.get("GGA_MMPROJ", HERE / "data" / "models" / "mmproj-In
 NP = int(os.environ.get("GGA_NP", "1"))
 CTX = int(os.environ.get("GGA_CTX", "8192")) * NP   # context per slot x slots
 
-_MARKS = os.environ.get('GGA_MARKS', '0') == '1'   # LOCAL: allow the `mark N` command
 ACTION_GRAMMAR = r'''root ::= "continue" | command ("; " command){0,3}
-command ::= ("click" | "rclick" | "dblclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key (" " count)? | "hold " keys duration? | "hold " mousechord point duration? | "wait" duration | "type " printable
+command ::= ("click" | "rclick" | "dblclick") point | "clicks" point " " count | "hover" point duration? | "drag" point point | "tap " key (" " count)? | "hold " keys duration? | "hold " mousechord point duration? | "wait" duration | "type " printable
 point ::= " " coord " " coord
 coord ::= [0-9]{1,3}
 duration ::= " " [0-9]{1,4}
@@ -34,30 +32,59 @@ button ::= key | "Mouse" | "RightMouse"
 key ::= "ArrowLeft" | "ArrowRight" | "ArrowUp" | "ArrowDown" | "Space" | "Enter" | "Escape" | "Shift" | "Tab" | "Backspace" | "Control" | "Alt" | "Digit" [0-9] | [a-zA-Z]
 printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
 '''
-if os.environ.get('GGA_ONE', '0') == '1':      # one command per reply (the frame lab showed chained commands wiggle and do worse than idle)
-    ACTION_GRAMMAR = ACTION_GRAMMAR.replace('command ("; " command){0,3}', 'command')
-if _MARKS:
-    ACTION_GRAMMAR =ACTION_GRAMMAR.replace('| "type " printable', '| "type " printable | "mark " [1-9]')
 
 
 # "see" mode: the actor first states in one short line what it sees, then gives the commands (same command grammar)
 SEE_TAIL = (
     'root ::= seen "\\n" "ACT: " program\n'
     "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}\n")
-SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + SEE_TAIL
+# GGA_SEE_FORM=options: the medium SEE line is "<state> | OPTIONS: <2-3 candidates with cost and gain> | PICK: <one>, because <reason>" (low and high keep the plain SEE line)
+SEE_FORM = os.environ.get("GGA_SEE_FORM", "")
+OPTIONS_TAIL = (
+    'root ::= seen "\\n" "ACT: " program\n'
+    'seen ::= state " | OPTIONS: " opts " | PICK: " pick\n'
+    "state ::= [a-zA-Z0-9 ,.:'()/%+-]{1,100}\n"
+    "opts ::= [a-zA-Z0-9 ,.:;'()/%+-]{1,220}\n"
+    "pick ::= [a-zA-Z0-9 ,.:'()/%+-]{1,160}\n")
+SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (OPTIONS_TAIL if SEE_FORM == "options" else SEE_TAIL)
 # actor effort levels: (characters allowed in the SEE line, extra tokens for it); med is the long-standing default
-SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", "90"))), "high": (420, 170)}
+SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", "150" if SEE_FORM == "options" else "90"))), "high": (600, 240)}
 _SEE_EXTRA = [SEE_LEVELS["med"][1]]
 
 
 def see_tail(chars):
+    if SEE_FORM == "options" and chars == SEE_LEVELS["med"][0]:
+        return OPTIONS_TAIL
     return SEE_TAIL.replace("{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}", "{1,%d}" % chars)
 
 
+# GGA_WHY=1: no SEE line; every command is preceded by its reason and " => " ("the object from the top will hit me, so I step left => hold KEY 300"): the reason is written first, so it can steer the command
+WHY = os.environ.get("GGA_WHY", "0") == "1"
+WHY_CHARS = int(os.environ.get("GGA_WHY_CHARS", "140"))
+
+
+def _why(grammar):
+    """The program (root or program rule) is made of steps: a short reason, then " => ", then the command. The reason cannot hold ';' or '>' so the steps stay separable."""
+    nl = chr(10)
+    g = [l.replace("command", "step") if l.startswith(("root ::=", "program ::=")) else l for l in grammar.split(nl)]
+    g = [l.replace(' ("; " step){0,3}', '') for l in g]            # ONE step per reply: a second one made the model write a command as its "reason" and run on to the token cap (local off_line run)
+    g.append('step ::= reason " => " command')
+    g.append("reason ::= [a-zA-Z0-9 ,.:'()/%+-]{1," + str(WHY_CHARS) + "}")
+    return nl.join(g) + nl
+
+
 def _build(keys, mouse, turn=False, see_chars=None):
+    act, see = _build_plain(keys, mouse, turn, see_chars)
+    if WHY:
+        act = _why(act)
+        see = act.replace("root ::=", "program ::=", 1) + 'root ::= program\n'      # no SEE line: the prompt already ends with "ACT: "
+    return act, see
+
+
+def _build_plain(keys, mouse, turn=False, see_chars=None):
     """Grammar limited to the keys (and the mouse, if used) this game uses; turn-based games: no hold / wait / continue, one command per reply.
     The full grammar when nothing is restricted."""
-    if not keys and mouse and not turn and not BINDS.items and see_chars in (None, SEE_LEVELS["med"][0]):
+    if not keys and mouse and not turn and see_chars in (None, SEE_LEVELS["med"][0]):
         return ACTION_GRAMMAR, SEE_GRAMMAR
     alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys) if keys else None
     nl = chr(10)
@@ -67,7 +94,7 @@ def _build(keys, mouse, turn=False, see_chars=None):
             g[i] = "key ::= " + alt
         if l.startswith("command ::="):
             if turn and mouse:
-                g[i] = 'command ::= ("click" | "rclick") point | "clicks" point " " count | "move" point duration? | "drag" point point | "tap " key | "type " printable'
+                g[i] = 'command ::= ("click" | "rclick") point | "clicks" point " " count | "hover" point duration? | "drag" point point | "tap " key | "type " printable'
             elif turn:
                 g[i] = 'command ::= "tap " key'
             elif not mouse:
@@ -76,28 +103,19 @@ def _build(keys, mouse, turn=False, see_chars=None):
             g[i] = "button ::= key"
         if l.startswith("root ::=") and turn:
             g[i] = "root ::= command"
-    rule = BINDS.grammar()
-    if rule:                                    # bindings the coach wrote: one more command, same grammar
-        only = BINDS.only(turn)
-        for i, l in enumerate(g):
-            if l.startswith("command ::="):
-                g[i] = ('command ::= bind' + (' | ("click" | "rclick") point' if mouse else '') + ' | "wait" duration') if only else l + " | bind"
-            if only and l.startswith("root ::="):
-                g[i] = 'root ::= "continue" | command ("; " command){0,1}'
-        g.insert(1, rule)
     act = nl.join(g)
     see = act.replace("root ::=", "program ::=", 1) + see_tail(see_chars or SEE_LEVELS["med"][0])
     return act, see
 
 
-_GRAMMARS = (ACTION_GRAMMAR, SEE_GRAMMAR)
+_GRAMMARS = _build(None, True)
 _RESTRICT = [None]
 
 
 def restrict(keys=None, mouse=True, turn=False, effort="med"):
     """Limit the actor's commands to these keys for the current game (None = everything); mouse False = no mouse commands; turn = taps only."""
     global _GRAMMARS
-    args = (tuple(keys) if keys else None, bool(mouse), bool(turn), BINDS.sig(), effort)
+    args = (tuple(keys) if keys else None, bool(mouse), bool(turn), effort)
     if _RESTRICT[0] != args:
         _RESTRICT[0] = args
         _SEE_EXTRA[0] = SEE_LEVELS[effort][1]
@@ -168,8 +186,18 @@ def log_call(t0, mode, system, images, text, reply, who="actor"):
             CALL_IMGS[f"{len(CALLS):05d}_{k}.jpg"] = buf.getvalue()
             files.append(f"{len(CALLS):05d}_{k}.jpg")
     CALLS.append(dict(t0=t0, t1=time.time(), mode=mode, who=who, system=sid, images=len(images), files=files, text=text, reply=reply))
-PROMPT = os.environ.get("GGA_PROMPT", "inkling")   # "inkling" (native format) or "chatml" (Qwen3.5, thinking off)
+PROMPT = os.environ.get("GGA_PROMPT", "inkling")   # "inkling" (native format), "chatml" (Qwen3.5, thinking off) or "qwen4" (Qwen4: effort line in the system turn, <think></think>)
+NO_THINK_PASS = ("chatml", "qwen4")                # formats whose coach and actor have no separate thinking message
 STOPS = ["<|end_message|>", "<|im_end|>"]
+
+
+def detect_prompt_format(props):
+    """Prompt format of the model the server runs, read from its chat template: ChatML (<|im_start|>, Qwen family) or Inkling's native tokens.
+    An explicit GGA_PROMPT wins; so a Qwen model can no longer get Inkling tokens by a forgotten setting."""
+    tpl = props.get("chat_template") or ""
+    if "<|im_start|>" in tpl and "Reasoning effort is set to" in tpl:       # Qwen4's template (llama.cpp models/templates/Qwen4-35B-A3B.jinja)
+        return "qwen4"
+    return "chatml" if "<|im_start|>" in tpl and "<|message_system|>" not in tpl else "inkling"
 
 
 def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", thought=None):
@@ -177,6 +205,9 @@ def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", though
     if PROMPT == "chatml":      # the empty think block turns thinking off; the image marker stands where the image goes
         return ("<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + text + marker * frames
                 + "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n" + lead)
+    if PROMPT == "qwen4":       # exactly what Qwen4-35B-A3B.jinja renders with reasoning effort off: a first system turn with the effort, our system prompt as a second one, then <think></think> and the answer
+        return ("<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>system\n" + system + "<|im_end|>\n<|im_start|>user\n" + text + marker * frames
+                + "<|im_end|>\n<|im_start|>assistant\n<think></think>" + lead)
     end = "<|end_message|>"
     system_text = "<|message_system|><|content_text|>"
     head = (system_text + system + end + system_text + "Thinking effort level: " + effort + end
@@ -191,14 +222,14 @@ def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", though
 
 ACT_THINK = os.environ.get("GGA_ACT_THINK", "")          # Inkling actor thinking: effort level such as 0.2 / 0.7 / 0.9 ("" = off, effort 0)
 ACT_THINK_TOKENS = int(os.environ.get("GGA_ACT_THINK_TOKENS", 300))
-COACH_THINK = os.environ.get("GGA_COACH_THINK", "")      # Inkling coach thinking: effort such as 0.7 ("" = off): it thinks freely first (capped), then writes the card
-COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 1024))
+COACH_THINK = os.environ.get("GGA_COACH_THINK", "5")   # Inkling coach thinking: effort such as 0.7, on by default ("" = off): it thinks freely first (capped), then writes the card
+COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 768))
 
 
 class VisualBackend:
-    concurrent = os.environ.get("GGA_CONCURRENT", "0") == "1"   # server has 2 slots: the actor keeps playing while a plan is written (no explorer fill-in)
-    timing = dict(PLAN_EVERY_S=float(os.environ.get("GGA_PLAN_EVERY", 30.0 if os.environ.get("GGA_COACH") == "1" else 20.0)), PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)),
-                  PLAN_MAX_TOKENS=int(os.environ.get("GGA_PLAN_TOKENS", 1024 if os.environ.get("GGA_COACH") == "1" else 260)))  # LOCAL: env override
+    concurrent = os.environ.get("GGA_CONCURRENT", "1") == "1"   # server has 2 slots: the actor keeps playing while a plan is written (no explorer fill-in)
+    timing = dict(PLAN_EVERY_S=float(os.environ.get("GGA_PLAN_EVERY", 30.0 if os.environ.get("GGA_COACH", "1") == "1" else 20.0)), PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)),
+                  PLAN_MAX_TOKENS=int(os.environ.get("GGA_PLAN_TOKENS", 1024 if os.environ.get("GGA_COACH", "1") == "1" else 260)))  # LOCAL: env override
     last_reply = ""
 
     def __init__(self):
@@ -222,8 +253,12 @@ class VisualBackend:
                 if time.monotonic() > until:
                     raise TimeoutError("llama-server not ready")
                 time.sleep(0.5)
-        self.marker = server_json("/props")["media_marker"]
-        print("llama-server ready", ADDRESS, flush=True)
+        props = server_json("/props")
+        self.marker = props["media_marker"]
+        global PROMPT
+        if "GGA_PROMPT" not in os.environ:
+            PROMPT = detect_prompt_format(props)
+        print("llama-server ready", ADDRESS, "| prompt format:", PROMPT, flush=True)
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -250,7 +285,7 @@ class VisualBackend:
             image.save(buf, format="JPEG", quality=90)
             frames.append(base64.b64encode(buf.getvalue()).decode("ascii"))
         effort, thought = "0", None
-        if ACT_THINK and PROMPT != "chatml" and mode in ("line", "see"):      # two calls: think freely (capped), then answer with the grammar
+        if ACT_THINK and PROMPT not in NO_THINK_PASS and mode in ("line", "see"):      # two calls: think freely (capped), then answer with the grammar
             effort = ACT_THINK
             think = server_json("/completion", dict(
                 prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),
@@ -266,17 +301,18 @@ class VisualBackend:
             self.last_reply = result["content"].strip()
             return self.last_reply
         if mode == "see":
-            prefix = action_prefix(system, text, self.marker, len(frames), lead="SEE: ", effort=effort, thought=thought)
+            lead = "ACT: " if WHY else "SEE: "                 # GGA_WHY: the reasons stand after the commands, no SEE line
+            prefix = action_prefix(system, text, self.marker, len(frames), lead=lead, effort=effort, thought=thought)
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),
                 grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=int(max_new) + _SEE_EXTRA[0],
                 cache_prompt=True, stop=STOPS))
-            self.last_reply = "SEE: " + result["content"].strip()
+            self.last_reply = lead + result["content"].strip()
             return self.last_reply
         # LOCAL: plans use the same native /completion route as actions (the chat route returned only
         # <|content_thinking|> tokens on stock llama.cpp), prefilled with "SCREEN: ", no grammar.
         effort, thought = "0", None
-        if COACH_THINK and PROMPT != "chatml":           # the coach thinks first (its own thinking message, capped), then writes the card after it
+        if COACH_THINK and PROMPT not in NO_THINK_PASS:           # the coach thinks first (its own thinking message, capped), then writes the card after it
             effort, thought = COACH_THINK, ""
             think = server_json("/completion", dict(
                 prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),
@@ -301,11 +337,11 @@ class FlashNextBackend:
     """Qwen3.8-Flash-Next behind SGLang's OpenAI-compatible API (GGA_BACKEND=flashnext). Same generate() call as VisualBackend.
 
     Request shape adapted from the public QwenFN agent (nihilisticneuralnet, as used in kozykappa's "GGA LB[0.360]"): chat messages with
-    data-URL images, greedy, thinking off for the actor; the planner ("plan") thinks (GGA_THINK=1, default) because it runs in the
+    data-URL images, greedy, thinking off for the actor; the planner ("plan") thinks because it runs in the
     background. No grammar: the reply is parsed by parse_program, which tolerates free text.
     """
-    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH") == "1" else 15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)), PLAN_MAX_TOKENS=1024 if os.environ.get("GGA_COACH") == "1" else 260)
-    THINK = os.environ.get("GGA_THINK", "1") == "1"
+    timing = dict(PLAN_EVERY_S=30.0 if os.environ.get("GGA_COACH", "1") == "1" else 15.0, PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)), PLAN_MAX_TOKENS=1024 if os.environ.get("GGA_COACH", "1") == "1" else 260)
+    THINK = True
     concurrent = True                                  # SGLang batches the planner and the actor calls
     THINK_TOKENS = 1500
     last_reply = ""
@@ -383,7 +419,7 @@ class PlannerBackend(FlashNextBackend):
     """A second llama-server (GGA_PLANNER_URL, e.g. Qwen3.8-27B on :8892) that only writes the coach's plans, with thinking on.
     The actor stays on MANAGER; both servers run at once, so the actor keeps playing while the planner thinks."""
     THINK = True
-    THINK_TOKENS = int(os.environ.get("GGA_PLANNER_THINK", 1536))
+    THINK_TOKENS = 1536
 
     def __init__(self):
         self.url = os.environ["GGA_PLANNER_URL"].rstrip("/")

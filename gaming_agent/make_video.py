@@ -4,7 +4,7 @@
     python make_video.py runs/kaggle_6 --speed 2  -> twice as fast
 
 1920x1080 layout:
-  left   the frame, the tick's time / best score / action played (with its mode), the ACTOR REPLY of the latest model call (THINK, SEE, ACT)
+  left   the frame with the played input drawn on it (draw_actions.py: click / hover / key caps), the tick's time / best score / action played (with its mode), the ACTOR REPLY of the latest model call (THINK, SEE, ACT)
   right  top: the COACH / PLAN reply (latest finished plan, how old it is, whether a newer one is in flight)
          bottom: the full user text of the actor call (game brief, journal, strategy, inputs, measured facts ...)
 The prompts come from calls.json (every model call, written by play.py); runs made before that fall back to the replies saved in steps.js.
@@ -14,6 +14,8 @@ import bisect, io, json, subprocess, sys, textwrap, zipfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
+
+from draw_actions import ActionOverlay
 
 W, H = 1920, 1080
 LEFT_W, GAP = 760, 20
@@ -94,7 +96,9 @@ def video(run, out, speed=1.0, progress=None):
         return cache[key]
 
     all_steps = steps_of(run)
+    overlay = ActionOverlay()                    # draws the played input (click, hover, keys) on the frame
     for si, s in enumerate(all_steps):
+        overlay.feed(s)
         if progress is not None and si % 20 == 0:
             progress(si / max(1, len(all_steps)), f"{run.name}: frame {si}/{len(all_steps)}")
         m = s.get("meta") or {}
@@ -138,6 +142,7 @@ def video(run, out, speed=1.0, progress=None):
             p_body = "" if calls else notes
 
         frame = Image.open(io.BytesIO(z.read(name))).convert("RGB").resize((LEFT_W, FRAME_H))
+        overlay.draw(frame, t)
         canvas = Image.new("RGB", (W, H), (14, 14, 18))
         canvas.paste(frame, (10, 10))
         d = ImageDraw.Draw(canvas)

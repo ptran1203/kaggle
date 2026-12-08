@@ -1,0 +1,492 @@
+"""The coach: the slow background model that watches the game and writes a card (GAME / CONTROLS / OBJECTS / PACE / WORKS / FAILS / MOVE /
+NEXT / STRATEGY / START / AVOID / SCORE, plus EFFECTS and MOTION: what each kind of object does to the player and how it moves).
+
+Owns its prompts (`SYSTEM_COACH` and the rarely used ones), what it is shown (`_request_plan`), how its reply is read (`_read_plan`) and the
+block the actor gets from it (`_coach_for_actor`). `CoachMixin` is mixed into `Agent` (lv/core.py)."""
+import os
+import re
+from concurrent.futures import ThreadPoolExecutor
+
+from PIL import Image
+
+from lv import notes as _nt
+from lv.actor import COMMANDS, GRID_HELP, GRID_IGNORE, GRID_OVERLAY
+from lv.backend import MANAGER
+from lv.common import COACH, T, _result, _screen_key
+
+COACH_HISTORY = os.environ.get('GGA_COACH_HISTORY', '0') == '1'   # the coach sees its own last two replies word for word
+COACH_STATE = os.environ.get('GGA_COACH_STATE', '0') == '1'   # the coach is given the whole game so far: all score readings, restarts, what every kind of input did, digests of all its earlier cards and its last thinking
+PLAN_WORKER = ThreadPoolExecutor(max_workers=1)
+
+TACTICS = '''- Clicker / idle / tycoon / management: click the main money source fast (clicks), buy upgrades and producers whenever affordable, keep buying.
+- Platformer / runner: move toward the goal (usually right), jump over gaps, hazards and enemies, collect items.
+- Shooter / arena / space: keep moving, aim at enemies and fire continuously, dodge bullets.
+- Puzzle / board / match / line-drawing: understand the rule, make deliberate moves that make progress, never repeat moves that did nothing.
+- Racing / driving: hold accelerate, steer to stay on the track.
+- Roguelike / adventure / exploration: explore, fight, pick up items, take exits or stairs to progress, avoid dying.
+- Sports / physics / rhythm / typing: time inputs to what the screen shows.'''
+
+SYSTEM_PLAN = f'''You are an expert video-game player and coach for a real-time browser game you have never seen. You get screenshots from the last seconds (oldest first), the brief, your previous notes, and a log of recent inputs with how much the screen changed after each. Work out how this game is played and how to score more, then give the next inputs. The score is whatever the brief says it is (points, money, levels, distance, survival time, ...): do what raises it and never what the brief says lowers it; doing nothing usually scores 0.
+
+{COMMANDS}
+
+Tactics by kind of game:
+{TACTICS}
+- Title / menu / game-over screens: click Play/Start/Retry or press the key shown (Enter, Space). The game starts at once and does not wait: ACT must press the start key ONCE and already include the first gameplay inputs. PLAN must say what to do AFTER the start, never just "press Space".
+
+Reflect like a coach reviewing a replay: if the score stopped rising, a life was lost or the game ended, say in LEARNED what caused it and how to avoid it; keep what worked, drop what did not.{GRID_IGNORE}
+
+Reply in exactly this format, one short line each:
+SCREEN: what is on screen now
+SCORE: the score, money or level shown, or ?
+LEARNED: what the inputs did and did not do so far
+PLAN: the best concrete tactic for the next 30 seconds (where to click, which keys, what to avoid)
+ACT: one line of commands to run now'''
+
+NOTES_PARA = ('You also get NOTES kept by the harness from the first second of this game (after your own notes): the DECISION LOG (every decision of the player and what the screen did after it), '
+              'your STRATEGY VERSIONS with how the score moved while each was in force, your NEXT IDEAS and whether the player tried them, and DECISION STRIPS (the last images: left = the screen when the player decided, '
+              'right = a few seconds later). You do not need to copy any of it into your reply. Use it as a reviewer: check each lesson of your JOURNAL against the strips and the log, write a new lesson only when they show '
+              'something the JOURNAL does not already say, and when a strip contradicts a lesson write the corrected lesson as WORKS or FAILS. A strategy that did not raise the score must change; an idea the player already tried is not NEXT any more.' + chr(10) + chr(10))
+COORDS = 'Coordinates are on a 0-999 grid over the game picture: x 0=left..999=right, y 0=top..999=bottom.' + (GRID_HELP if GRID_OVERLAY else '')
+SYSTEM_COACH = f'''You are the coach of a player in a real-time browser game that neither of you has seen. You do not play. The player is a smaller, faster model that sees one screenshot at a time and types inputs. You work in the background and write the notes that make it play better. Your card reaches the player 10-30 s after the latest screenshot you see, so write rules that stay true, not what is on the screen now.
+
+You get: the brief, your GAME MODEL and JOURNAL from earlier cards (correct them when the evidence says they are wrong, leave them alone when it does not), a log of the player's inputs with how much the screen changed after each, the score readings, what the player can do (THE PLAYER CAN ONLY), how the player used your last briefs (HOW YOUR BRIEF WAS USED) and which inputs it used most (MOST USED INPUTS), and screenshots oldest first. The last screenshot is the latest, and it is already old when the player reads your card.
+
+{NOTES_PARA if _nt.ON else ''}How to learn:
+- Compare the screenshots with the log and say what each input CAUSED (judge it with numbers before and after, then write the lesson without the numbers).
+- Work out the stakes: for every kind of object or input that changes something the game counts (score, lives, health, time, money, energy, moves left, resources, progress), compare the numbers and bars before and after and write how much it costs or gives (dies at once, loses 1 of N lives, gains 100 health, +50 score, costs 20 energy, uses up a move, blocks the way, does nothing). Say which ones you saw happen and which you only guess. In a game of rules (cards, boards, puzzles, building), also work out what is allowed and what each move changes, and use the usual rules of that kind of game when you recognise it.
+- Work out the motion: for every kind of object that moves by itself, read from the screenshots where it comes from (which edge or place it appears at), which way it travels, how fast it is (how far it moves between two screenshots and how many seconds apart they are) and whether it aims at the player or follows a pattern. If nothing moves until the player acts, say so.
+- Read every number and every message on the screen (score, resources, health, timer, errors, hints, tooltips). A message that appears after an input says why it worked or failed: put its meaning into FAILS or WORKS, and never keep a step that a message says is not allowed.
+- Check the STRATEGY against how the brief defines the score: never plan what would make it smaller. The brief lists screens the game MAY show; treat a screen as shown only when a screenshot shows it.
+- Check your own rules against HOW YOUR BRIEF WAS USED and MOST USED INPUTS: a rule the player does not follow (the inputs it uses most do not match the rule), or whose inputs changed nothing, is not working. Rewrite it as something the player can do with its commands, or drop it.
+- If WORKS has been empty for two cards, the STRATEGY must name one experiment that changes the KIND of target (not only its position) and what to look at to judge it.
+- Judge the PACE from the log, not from guesses: a game that changes by itself while nobody presses anything is real-time; a game whose screen stays completely still until a key is pressed, then changes once and stops, is turn-based.
+
+What to write:
+- Only what stays true: the rules, how kinds of objects look and behave, what to avoid, lessons (the input and why), and future rules (when X is on the screen, do Y).
+- Never the state of the moment: no positions of anything that moves, no current values or counts, no words like now, currently, so far or "nothing built yet". A place may be named only if it stays fixed (a HUD readout, a button, a wall); say which screen it belongs to.
+- Every instruction must be actionable: say what to look for (by its look) and what to do about it, using only what THE PLAYER CAN ONLY do. Directions are top, bottom, left, right (and top-left ... ), never north, south, east or west, even when the brief says so: say what you see on the screen.
+- Name every thing by how it looks (colour, shape, size) so the player can find it: "click the green gem", "stay clear of the red blocks", never "target 3".
+- {COORDS}
+
+Genre hints (use only what fits):
+{TACTICS}
+
+Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS, EFFECTS, MOTION, START, STRATEGY and AVOID, so write those as short direct instructions to the player; the other lines are your own notes.
+GAME: what this game is, what you control, what the score counts and what ends or hurts a run (write unchanged when still right)
+CONTROLS: the inputs this game uses and what each does (keys, mouse buttons, menu buttons); leave out inputs that do nothing in play (write unchanged when still right)
+OBJECTS: what each kind of object LOOKS like (colour, shape, size): first the PLAYER (the thing that moves when an input is pressed), then up to 4 kinds of target, pickup, enemy, hazard, wall or exit; looks only, no positions, nothing about what they do (that is EFFECTS and MOTION) (write unchanged when still right)
+EFFECTS: what each of those objects, and the main actions, do to what the game counts, with the amount, each named by its look or its name on screen: costs or gives lives, health, score, money, energy, moves or time (dies at once, loses 1 of N lives, +50 score, costs 20 energy, uses up a move), blocks the way, allows a move, does nothing; mark guesses with "probably"; 240 characters at most (write unchanged when still right)
+MOTION: what moves by itself and how: where it comes from (which side or edge), which way it travels, how fast (slow, medium, fast) and whether it aims at the player or follows a pattern; objects that stay put are fixed; if nothing moves until the player acts write: nothing moves until the player acts; 240 characters at most (write unchanged when still right)
+PACE: fast (the screen changes all the time), medium, slow (it changes only now and then) or turn-based (still until a key is pressed): that word first, then the evidence
+WORKS: one NEW confirmed lesson: input -> what it does -> why it helps, as a rule that stays true and is not a repeat of the journal, or none
+FAILS: one NEW lesson about what did not work or hurt: the input, what it caused and any message the game showed, as a rule to avoid, or none
+MOVE: how far and which way one input moved the player, measured from the screenshots and the log (example: hold KEY 200 -> about 1 player width in the direction of that key), or ?
+NEXT: one input or idea you have not tried yet that the journal does not already cover, as a rule (keys, kinds of target), or none
+STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
+START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
+AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
+SCORE: the score, money or level shown now, for yourself only, or ?'''
+
+JOURNAL_MAX = 30 if _nt.ON else 14                       # lessons kept in the journal (GGA_NOTES keeps more: the coach checks them against the decision strips)
+SYSTEM_PROMPT_REVIEW = ('You are the coach of a player in a browser game. Read the prompt the player gets and the game model you built. Say what is wrong, missing or misleading for THIS game, as at most 3 lines, nothing else: '
+                        'ADD: one rule to add, written as an instruction to the player, true for this game (no positions of things that move) or REMOVE: the exact sentence of the user text that is wrong or misleading. If nothing needs a change write NONE.')
+REVIEW = COACH and os.environ.get('GGA_REVIEW', '0') == '1'   # coach reviews ~30 s of play (contact sheet + timeline) and plans for the highest score
+SYSTEM_REVIEW = f'''You are a top player coaching a real-time browser game you have never seen. Your job: work out how to get the HIGHEST POSSIBLE SCORE in this game, from what really happened so far, and turn it into a plan the fast player (a weaker model that acts every second) can follow.
+
+You get:
+- the brief and the controls;
+- a CONTACT SHEET: one image with small frames of the last ~30 s in time order (left to right, top to bottom, each labelled with how many seconds ago);
+- the NOW screenshot (full size);
+- the TIMELINE: one row per input of the player: time, what it pressed, how much of the screen changed;
+- your JOURNAL of confirmed facts, your last TEST, your last strategy, and the score readings.
+
+{COMMANDS}
+
+Review it like a replay: what does the score count, what made it rise, what made it stop rising, what lost health or a life or ended the run, which inputs worked and which did nothing. Read the numbers on screen (score, money, health, resources, timer, wave). Do not trust the player's SEE notes blindly: check them against the frames. Never call an input useless from one weak signal: design a TEST instead.
+
+Reply in exactly this format, one line each:
+SCREEN: what is on screen now (with the numbers you can read)
+SCORE: the score, money or level shown, or ?
+WIN: how this game gives points and what ends or hurts a run (the rules as far as you know them; say which are confirmed)
+EFFECT: the most important fact the last 30 s show: cause -> measurable result -> why it matters (a new fact, not a repeat of the journal), or none
+MOVE: how far and which way one input moves the player (example: hold KEY 200 -> about 1 player width in the direction of that key), or ?
+TEST: did your last test hold (confirmed / refuted / unclear)? Then one new test: "do X, expect Y" for the most important unknown, or none
+STRATEGY: a plan for the next minute that is NEW: built only on what the replay showed (what raised the score, what failed, what is untried), as a short ordered list with concrete keys and places. Never repeat the game description, the controls or your earlier strategy; if you learned nothing new write: unchanged
+ACT: one line of commands to run now'''
+
+if COACH:
+    SYSTEM_REVIEW = SYSTEM_REVIEW.replace(chr(10) + 'ACT: one line of commands to run now', '')
+
+
+def contact_sheet(hist, el, n=20, cols=5, w=256, h=160):
+    """The last n history frames tiled in one image, each labelled with its age: a whole stretch of play for the cost of one screenshot."""
+    from PIL import ImageDraw
+    shots = list(hist)[-n:]
+    rows = max(1, (len(shots) + cols - 1) // cols)
+    sheet = Image.new('RGB', (cols * w, rows * h), (255, 255, 255))
+    d = ImageDraw.Draw(sheet)
+    for i, (t, im) in enumerate(shots):
+        x, y = (i % cols) * w, (i // cols) * h
+        sheet.paste(im, (x, y))
+        d.rectangle([x, y, x + 74, y + 18], fill=(0, 0, 0))
+        d.text((x + 4, y + 3), f'-{el - t:.0f}s', fill=(255, 255, 0))
+        d.rectangle([x, y, x + w - 1, y + h - 1], outline=(255, 0, 255))
+    return sheet
+
+
+_NOTHING = re.compile(r"(none|unchanged|n/a|unknown)\b(?!\s+of\b)")
+
+
+def _nothing(v):
+    """True when a coach line says there is nothing to record: 'none', 'none yet', 'none new', 'unchanged', '?', 'n/a', 'unknown ...' (not 'none of the keys move the player')."""
+    low = (v or '').lower().strip('. !*`')
+    return not low or low == '?' or bool(_NOTHING.match(low))
+
+
+def _repeat_of(text, older):
+    """True when text says nearly what one of the older journal entries already says (word overlap)."""
+    words = lambda t: set(re.findall(r'[a-z0-9]+', t.lower()))
+    a = words(text)
+    return any(a and len(a & words(o)) / len(a | words(o)) >= 0.5 for o in older)
+
+
+class CoachMixin:
+    """Methods of Agent that build what the coach sees and read what it writes."""
+
+    def _review_inputs(self, info, el):
+        """(images, text) for the review coach: contact sheet of the last ~30 s + NOW, and the timeline of the actor's inputs and notes."""
+        rows = []
+        for e in list(self.log)[-30:]:
+            rows.append(f"  -{el - e['t']:4.1f}s [{e.get('mode', '')}] pressed: {e['cmd'][:70]} | result: {_result(e)}")
+        text = [self._brief(info), self._time(info, el)]
+        if self.win:
+            text.append('Rules as you knew them: ' + self.win)
+        if self.journal:
+            text.append('JOURNAL (confirmed facts, oldest first):' + chr(10) + chr(10).join(f'  t={t:.0f}s: {e}' for t, e in self.journal[-12:]))
+        if self.test:
+            text.append('Your last TEST: ' + self.test)
+        if self.strategy:
+            text.append(f'Your last STRATEGY ({el - self.notes_t:.0f} s ago): ' + self.strategy)
+        if self.scores:
+            text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
+        text.append('TIMELINE of the player (oldest first):' + chr(10) + (chr(10).join(rows) or '  (none yet)'))
+        text.append(f'Images: the CONTACT SHEET of the last {min(20, len(self.hist))} frames (1.5 s apart, labelled with their age), then the NOW screenshot.')
+        now = self.frames[-1][1]
+        return [contact_sheet(self.hist, el), now], chr(10).join(text)
+
+    def _request_plan(self, info, el, refused):
+        from lv.backend import PLANNER
+        self.card_fp = self._fingerprint()
+        if REVIEW and len(self.hist) >= 3:
+            imgs, text = self._review_inputs(info, el)
+            return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_REVIEW, imgs, text, 'SCREEN:', T('PLAN_MAX_TOKENS'), 'plan')
+        imgs = self._plan_images(el)
+        text = [self._brief(info)]
+        if COACH:
+            if self.strategy or self.journal or self.game_model:
+                text.append(self._coach_text(el, 12))
+        elif self.notes:
+            text.append(f'Your previous notes (written {el - self.notes_t:.0f} s ago):\n' + self.notes)
+        if COACH:
+            text.append(self._player_can_text())
+            for use in (self._brief_use_text(), self._input_use_text()):
+                if use:
+                    text.append(use)
+        if COACH and COACH_STATE and (self.card_hist or self.score_all or self.input_stats):
+            text.append(self._state_text(el))
+        strips = []
+        if COACH and _nt.ON:                           # the harness's notes: decision log, strategy versions, ideas, and before -> after pictures of chosen decisions
+            text += self._notes_blocks(el)
+            strips = self.nt.pick_strips(self.score_all, el)
+            if strips:
+                text.append(self.nt.strips_text(strips, self.score_all))
+        if COACH and COACH_HISTORY and self.coach_replies:
+            text.append('YOUR LAST REPLIES (word for word, oldest first; build on them, correct what the screenshots contradict, do not just copy them):' + chr(10)
+                        + chr(10).join(f'--- written at game time {t:.0f} s ---' + chr(10) + r[:1500] for t, r in self.coach_replies))
+        if self._memory():
+            text.append(self._memory())
+        if self.scores:
+            text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
+        text.append(self._time(info, el))
+        text.append('Recent inputs (oldest first):\n' + self._log_text(8))
+        w = self._warnings(refused, _screen_key(self.prev_small))
+        if w:
+            text.append('WARNING: ' + w)
+        ages = ', '.join(f'{el - t:.0f} s ago' for t, _ in imgs[:-1])
+        text.append(f'Screenshots: {ages + ", " if ages else ""}and the LATEST (last), taken at game time {el:.0f} s. ' + self._coach_lag_text(el))
+        from lv.backend import PLANNER
+        applied = set()
+        self.coach_applied = applied
+        game_nt = self.nt                                # a new game makes a new Notes: lines of a call that was asked in an earlier game are dropped
+        stream = (lambda t, el=el, applied=applied: self._coach_partial(t, el, applied) if self.nt is game_nt else None) if COACH else None      # coach lines are used as they are finished
+        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [self.nt.strip_image(r, self.score_all) for r in strips], '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
+                                  T('PLAN_MAX_TOKENS'), 'plan', on_partial=stream)
+
+    def _coach_lag_text(self, el):
+        """Tell the coach its card lands late: the game keeps running while it writes, and the player reads it only then."""
+        lat = self.coach_lat if self.coach_lat is not None else 20.0
+        how = 'measured on your last card' if self.coach_lat is not None else 'typical'
+        return (f'Writing your card takes about {lat:.0f} s ({how}), so the player reads it at about game time {el + lat:.0f} s, when the game is {lat:.0f} s past this screenshot: '
+                'what moves has moved on, a death or a level change may have happened, and the player may be on another screen. Write for that later moment: rules and looks, not this picture.')
+
+    def _fingerprint(self):
+        """What counts as 'new' in a coach card: the lessons, the strategy and the next idea (not the game model, which the coach rewrites a little every time)."""
+        return (tuple(e for _, e in self.journal), self.strategy, self.next_try)
+
+    def _notes_blocks(self, el):
+        nt = self.nt
+        return [t for t in (nt.pace_text(), nt.log_text(self.score_all, el), nt.strategy_text(self.score_all, el), nt.ideas_text(), nt.stale_text()) if t]
+
+    def _card_finished(self, el, reply):
+        """A coach card is in: update the pace class; with GGA_NOTES count whether it added anything, switch the coach off when it is done (GGA_COACH_AUTOOFF) and on again when it learns something."""
+        if not (reply and reply.strip()):
+            return
+        nt = self.nt
+        if self.game_model.get('PACE'):
+            nt.set_pace(self.game_model['PACE'], el)
+        if not _nt.ON:
+            return
+        new = self._fingerprint() != self.card_fp
+        nt.card_done(new)
+        if nt.off and new:
+            nt.off = False
+            nt.off_log.append((round(el, 1), 'on', 'the card added something new'))
+            print(f'coach on again at {el:.0f}s (new lesson / strategy / idea)', flush=True)
+        elif not nt.off and nt.autooff_wanted(self.game_model, self.strategy, len(self.journal)):
+            nt.off = True
+            nt.off_log.append((round(el, 1), 'off', f'{nt.stale} cards in a row added nothing new, pace {nt.pace}'))
+            print(f'coach off at {el:.0f}s ({nt.stale} cards added nothing new, pace {nt.pace}); it wakes on a scene change or after {_nt.HEARTBEAT_S:.0f} s', flush=True)
+        self._maybe_review(el)
+
+    def _maybe_review(self, el):
+        """GGA_PROMPT_REVIEW: once, after the first full card, the coach reads the actor's prompt and says what to add or what is wrong. `log` only saves it, `apply` adds the ADD lines to the actor prompt."""
+        nt = self.nt
+        if _nt.PROMPT_REVIEW == '0' or nt.review_done:
+            return
+        f = self.review_future
+        if f is None:
+            if self.game_model.get('GAME') and self.game_model.get('CONTROLS') and self.last_actor_text:
+                from lv.backend import PLANNER
+                text = ('GAME MODEL you built:' + chr(10) + chr(10).join(f'  {k}: {v}' for k, v in self.game_model.items()) + chr(10) + chr(10)
+                        + "THE PLAYER'S SYSTEM PROMPT:" + chr(10) + self._actor_system() + chr(10) + chr(10)
+                        + "THE PLAYER'S USER TEXT in one call (it changes every call):" + chr(10) + self.last_actor_text)
+                self.review_future = PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_PROMPT_REVIEW, [self.frames[-1][1]], text, '', 220, 'review')
+            return
+        if not f.done():
+            return
+        nt.review_done = True
+        try:
+            reply = f.result() or ''
+        except Exception as e:
+            print('prompt review error:', repr(e)[:160], flush=True)
+            return
+        for kind, line in re.findall(r'(?m)^\s*(ADD|REMOVE)\s*:\s*(.+)', reply)[:3]:
+            nt.prompt_fixes.append((round(el, 1), kind, line.strip()[:200]))
+            if kind == 'ADD' and _nt.PROMPT_REVIEW == 'apply':
+                self.extra_lines.append(line.strip()[:200])
+        print(f'prompt review at {el:.0f}s: {len(nt.prompt_fixes)} suggestions ({_nt.PROMPT_REVIEW})', flush=True)
+
+    def _coach_partial(self, text, el, applied):
+        """Called from the coach thread whenever a line of its reply is finished: apply the finished fields now (the last line may still be growing)."""
+        done = text.rsplit(chr(10), 1)[0]
+        if done.strip():
+            self._read_plan(done, el, applied)
+
+    def _read_plan(self, out, el, applied=None):
+        fields = {}
+        for line in out.splitlines():
+            m = re.match(r'\s*(SCREEN|SCORE|LEARNED|PLAN|ACT)\s*:\s*(.*)', line)
+            if m:
+                fields[m.group(1)] = m.group(2).strip()
+        if COACH:
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|WIN|TEST)\s*:\s*(.*)', out):
+                fields[m.group(1)] = m.group(2).strip()
+            if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
+                for k in list(fields):
+                    if k in applied:
+                        del fields[k]
+                applied.update(fields)
+            if fields.get('WIN'):
+                self.win = fields['WIN'][:400]
+            if fields.get('TEST'):
+                self.test = fields['TEST'][:300]
+            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'EFFECTS', 'MOTION', 'PACE', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
+                v = fields.get(k, '')
+                if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
+                    self.game_model[k] = v[:450 if k == 'OBJECTS' else 300]
+            if fields.get('PACE') and self.game_model.get('PACE'):
+                self.nt.set_pace(self.game_model['PACE'], el)
+            for k in ('WORKS', 'FAILS'):                    # new confirmed facts go to the journal, repeats are dropped
+                v = fields.get(k, '')
+                if v and not _nothing(v) and not _repeat_of(v, [e for _, e in self.journal[-6:]]):
+                    self.journal.append((el, f'{k}: {v[:240]}'))
+                    del self.journal[:-JOURNAL_MAX]
+            mv = fields.get('MOVE', '')
+            if mv and mv.strip('. ') not in ('?', 'none', 'n/a') and re.search(r'\d', mv):
+                self.move_fact = mv[:160]
+            eff, strat, nxt = fields.get('EFFECT', ''), fields.get('STRATEGY', ''), fields.get('NEXT', '')
+            if eff and not _nothing(eff) and not _repeat_of(eff, [e for _, e in self.journal[-5:]]):
+                self.journal.append((el, eff[:260]))
+                del self.journal[:-JOURNAL_MAX]
+            if strat and not _nothing(strat):
+                self.strategy, self.notes_t = strat[:600], el
+                self.nt.note_strategy(el, self.strategy)
+            if nxt and not _nothing(nxt):
+                self.next_try = nxt[:240]
+                self.nt.note_idea(el, self.next_try)
+            notes = []
+        else:
+            notes = [f'{k}: {fields[k][:220]}' for k in ('SCREEN', 'LEARNED', 'PLAN') if fields.get(k)]
+        if notes:
+            self.notes = '\n'.join(notes)
+            self.notes_t = el
+        sc = fields.get('SCORE', '').strip()
+        if sc and sc != '?':
+            self.scores.append((el, sc[:24]))
+            self.score_all.append((el, sc[:24]))
+        if COACH:
+            return None                              # the plan never plays a move: it only feeds the journal and strategy
+        return 'ACT: ' + fields.get('ACT', '')
+
+    def _coach_for_actor(self):
+        """The only coach text the actor reads: objective, how to play, how to start or restart, what to look at, the strategy and what to avoid. The coach's own notes (journal, next idea, metrics, score readings) stay with the coach."""
+        gm = self.game_model
+        move = ('Movement: ' + self.move_fact) if self.move_fact else ''
+        rows = [('OBJECTIVE', gm.get('GAME')), ('HOW TO PLAY', ' '.join(x for x in ((gm.get('CONTROLS') or '').rstrip('. ') + '.' if gm.get('CONTROLS') else '', move) if x)), ('START / RESTART', gm.get('START')), ('LOOK AT', gm.get('OBJECTS')),
+                ('WHAT THINGS DO', gm.get('EFFECTS')), ('HOW THINGS MOVE', gm.get('MOTION')), ('STRATEGY', self.strategy), ('AVOID', gm.get('AVOID'))]
+        rows = [f'{k}: {v}' for k, v in rows if v]
+        if not rows:
+            return ''
+        return 'FROM YOUR COACH (what matters in play; where it disagrees with the NOW screenshot, trust the screenshot):' + chr(10) + chr(10).join(rows)
+
+    def _brief_version(self, text, el):
+        """Number of the coach block the actor reads now: a new number whenever its RULE lines change (how to play, start, strategy, avoid). Rewording the
+        description lines (objective, look at) does not start a new version, or every card would. The text at the change is kept for the run notes and the review."""
+        if not text:
+            return None
+        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID'))]
+        key = chr(10).join(rules)
+        if not self.brief_versions or self.brief_versions[-1].get('key') != key:
+            self.brief_versions.append({'v': len(self.brief_versions) + 1, 't': round(el, 1), 'key': key, 'text': text})
+        return self.brief_versions[-1]['v']
+
+    def trace_json(self):
+        """The actor's decisions for the run notes: the brief version in force, what it saw, what it did and what followed."""
+        return [{'t': round(e['t'], 1), 'brief': e['brief'], 'see': e.get('see', ''), 'cmd': e['cmd'], 'change': e.get('change'), 'result': e.get('result')} for e in self.trace]
+
+    def _player_can_text(self):
+        """What the actor can really do, so the coach only writes instructions it can carry out (a tap-only player cannot 'wait')."""
+        card = self.card or {}
+        mouse = True if not card else bool(card.get('mouse'))
+        keys = card.get('keys')
+        can = []
+        if mouse:
+            can.append('click, right-click, drag, and hover the pointer over a point on the screen (x,y from the grid)')
+        if self._turn_mode():
+            can.append('tap one key per reply' + (f" (keys: {' '.join(keys)})" if keys else '') + '; it cannot hold a key or wait')
+        else:
+            can.append('tap and hold keys' + (f" (keys: {' '.join(keys)})" if keys else '') + ', for up to 3 s, and wait up to 3 s')
+        return 'THE PLAYER CAN ONLY: ' + '; '.join(can) + '. Write instructions it can carry out with these, in words about what it sees (no command syntax).'
+
+    def _input_use_text(self):
+        """The kinds of input the player used most in its last decisions, so the coach can see whether the player does what the rules say (for example holds
+        that are far longer than the rule allows). A kind = the verb, the key and, for holds, a length class; mouse coordinates are left out."""
+        done = [e for e in self.trace if e.get('change') is not None][-60:]
+        if len(done) < 10:
+            return ''
+        def kind(part):
+            w = part.split()
+            if not w or w[0] in ('wait', 'continue'):
+                return None
+            if w[0] == 'hold' and len(w) >= 3 and w[-1].isdigit():
+                ms = int(w[-1])
+                return f"hold {w[1]} " + ('up to 0.3 s' if ms <= 300 else 'up to 1 s' if ms <= 1000 else 'up to 2 s' if ms < 2000 else '2 s or more')
+            return ' '.join(w[:2]) if w[0] in ('tap', 'hold') else w[0]
+        count, still = {}, {}
+        for e in done:
+            kinds = {k for k in (kind(p.strip()) for p in re.sub(r'^\[[^\]]*\]\s*', '', e['cmd']).split(';')) if k}
+            for k in kinds:
+                count[k] = count.get(k, 0) + 1
+                still[k] = still.get(k, 0) + (1 if e.get('result') == 'no visible change' else 0)
+        top = sorted(count, key=lambda k: -count[k])[:6]
+        rows = [f"  {k}: in {100 * count[k] // len(done)}% of decisions, {100 * still[k] // count[k]}% of those changed nothing" for k in top]
+        return (f"MOST USED INPUTS (over the player's last {len(done)} decisions; compare with what your rules ask for):" + chr(10) + chr(10).join(rows))
+
+    def _brief_use_text(self):
+        """How the player used the coach's last two briefs: per version, how many decisions, how many changed nothing, how many repeated the previous input,
+        and a few real examples (what it saw, what it did, what followed). The coach checks its rules against this."""
+        done = [e for e in self.trace if e.get('brief') and e.get('change') is not None]
+        if len(done) < 6:
+            return ''
+        out = ['HOW YOUR BRIEF WAS USED (the player reads your brief; per version of it, what the player did and what followed; check each of your rules against this):']
+        versions = sorted({e['brief'] for e in done})[-2:]
+        for v in versions:
+            es = [e for e in done if e['brief'] == v]
+            if len(es) < 3:
+                continue
+            nochange = sum(1 for e in es if e.get('result') == 'no visible change')
+            repeats = sum(1 for a, b in zip(es, es[1:]) if a['cmd'] == b['cmd'])
+            out.append(f"  brief v{v} (in force from {es[0]['t']:.0f}s): {len(es)} decisions, {100 * nochange // len(es)}% changed nothing, {100 * repeats // len(es)}% repeated the previous input")
+        es = [e for e in done if e['brief'] == versions[-1]]
+        samples = [e for e in es if e.get('result') == 'no visible change'][-2:] + sorted(es, key=lambda e: -(e.get('change') or 0))[:1]
+        for e in sorted({id(e): e for e in samples}.values(), key=lambda e: e['t']):
+            out.append(f"    t={e['t']:.0f}s did: {e['cmd'][:60]} | result: {(e.get('result') or '?')[:70]}")
+        return chr(10).join(out)
+
+    def _coach_text(self, el, n):
+        rows = ['JOURNAL: lessons learned so far about what your inputs cause (oldest first):'] + [f'  - {e}' for t, e in self.journal[-n:]] if self.journal else []
+        if self.win:
+            rows.insert(0, 'RULES (from your coach): ' + self.win)
+        if self.game_model:
+            rows.insert(0, 'GAME MODEL (from your coach):' + chr(10) + chr(10).join(f'  {k}: {v}' for k, v in self.game_model.items()))
+        if self.strategy:
+            rows.append(f'YOUR STRATEGY (rules from your coach, written at game time {self.notes_t:.0f} s; follow them, but what is on the NOW screenshot, its positions and numbers, beats anything written here):' + chr(10) + self.strategy)
+        return chr(10).join(rows)
+
+    def _state_text(self, el):
+        """The whole game so far, kept by the code (no time window): every score reading, restarts, what each kind of input did, digests of all earlier cards, the last thinking."""
+        nl = chr(10)
+        out = ['WHOLE GAME SO FAR (kept by the code from the start of this game, nothing is cut by age; use it to see what changed over the game and what you already tried):']
+        if self.score_all:
+            pts = self.score_all if len(self.score_all) <= 30 else self.score_all[:5] + self.score_all[-25:]
+            out.append('Score readings: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in pts))
+            nums = []
+            for t, s in self.score_all:
+                d = re.sub('[^0-9.]', '', s)
+                nums.append((t, float(d)) if d.replace('.', '', 1).isdigit() else None)
+            falls = [f'{b[0]:.0f}s ({a[1]:g} -> {b[1]:g})' for a, b in zip(nums, nums[1:]) if a and b and a[1] >= 10 and b[1] < 0.5 * a[1]]
+            if falls:
+                out.append('The score fell (a restart or a lost life) at: ' + ', '.join(falls[-8:]))
+        if self.input_stats:
+            rows = sorted(self.input_stats.items(), key=lambda kv: -kv[1][0])[:10]
+            out.append('What each kind of input did over the whole game (N = a number; times used, share of them after which the picture changed):' + nl
+                       + nl.join(f'  {k}: {n} times, {100 * m // max(1, n)}% changed' for k, (n, m) in rows))
+        hist = self.card_hist if len(self.card_hist) <= 12 else self.card_hist[:2] + self.card_hist[-10:]
+        if hist:
+            lines = []
+            for t, th, rep in hist[:-1]:
+                bits = []
+                for key in ('STRATEGY', 'WORKS', 'FAILS'):
+                    m = re.search(r'(?m)^' + key + r': *(.*)', rep)
+                    if m and m.group(1).strip().lower().strip('. ') not in ('none', 'none yet', 'unchanged', '?'):
+                        bits.append(f'{key}: {m.group(1).strip()[:150]}')
+                if th:
+                    bits.append('thinking: ' + th.replace(nl, ' ')[:160])
+                lines.append(f'  t={t:.0f}s ' + ' | '.join(bits or ['(nothing new)']))
+            if lines:
+                out.append('Your earlier cards, one line each:' + nl + nl.join(lines))
+            t, th, rep = hist[-1]
+            if th:
+                out.append(f'YOUR LAST THINKING (before the card written at {t:.0f}s; continue from it, do not start over):' + nl + th[:2500])
+        return nl.join(out)
+
+    def _plan_images(self, el):
+        frames = list(self.frames)
+        now = frames[-1]
+        chosen = []
+        for age in (8.0, 3.0):
+            older = [f for f in frames[:-1] if f[0] <= el - age + 0.6]
+            if older and all(older[-1][0] != c[0] for c in chosen):
+                chosen.append(older[-1])
+        return chosen + [now]

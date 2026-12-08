@@ -1,0 +1,599 @@
+"""Offline test of the real agent loop (lv/core.py Agent._step) with a fake model and fake frames. No GPU, no game, no llama-server.
+Run from gaming_agent/:  python tests/test_loop.py   (or python -m pytest tests -q)"""
+import io, os, sys, threading, time, types
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _env  # noqa: F401  (flags first, then lv)
+import numpy as np
+from PIL import Image
+
+from lv import core, notes as N
+from lv.backend import MANAGER
+
+W, H, DT = 640, 400, 0.2
+CARD_FAST = ('GAME: dodge the blocks\nCONTROLS: arrows move\nOBJECTS: player is a white square; blocks are red\nEFFECTS: red blocks take one of 3 lives, yellow stars give +10 score\nMOTION: red blocks fall from the top at medium speed\nPACE: fast, things move every tick\nMETRICS: score top left\nWORKS: left dodges\nFAILS: none\n'
+             'MOVE: one tap moves 40 px\nNEXT: try holding left\nSTRATEGY: stay left of the blocks\nSTART: press Space to start or restart\nAVOID: do not touch the red blocks\nSCREEN: blocks falling\nSCORE: 12')
+CARD_SAME = ('GAME: dodge the blocks\nCONTROLS: arrows move\nPACE: fast, things move every tick\nMETRICS: unchanged\nWORKS: none\nFAILS: none\n'
+             'NEXT: try holding left\nSTRATEGY: unchanged\nSCREEN: blocks falling\nSCORE: 12')
+CARD_SLOW = CARD_FAST.replace('PACE: fast, things move every tick', 'PACE: turn-based, nothing moves until I press')
+
+
+class FakeModel:
+    """Stands in for MANAGER: answers by mode, records every call, can hold the coach back."""
+
+    def __init__(self, cards):
+        self.cards, self.calls, self.lock = list(cards), [], threading.Lock()
+        self.gate = None                                    # an Event: plan calls wait for it
+        self.review = 'ADD: aim at where a block will be\nREMOVE: the long grid text'
+        self.check = 'OK'
+
+    def add(self, mode, text=''):
+        with self.lock:
+            self.calls.append((mode, text))
+
+    def n(self, mode):
+        return sum(1 for m, _ in self.calls if m == mode)
+
+    def generate(self, system, images, text, prefill, max_new, mode, budget=None, on_partial=None):
+        self.add(mode, text)
+        if mode == 'plan':
+            if self.gate is not None:
+                self.gate.wait(10)
+            card = self.cards.pop(0) if len(self.cards) > 1 else self.cards[0]
+            if on_partial:                                  # streamed: every finished line is offered, as the real server does
+                lines = card.split('\n')
+                for i in range(1, len(lines)):
+                    on_partial('\n'.join(lines[:i + 1]))
+            return card
+        if mode == 'review':
+            return self.review
+        if mode == 'check':
+            return self.check
+        return 'SEE: the block moved left, so I should dodge right\nACT: tap ArrowRight'
+
+
+def frame(i, moving=True, scene=0):
+    """A JPEG: a block that moves a lot each tick (moving) or stays put; scene changes the whole background."""
+    a = np.full((H, W, 3), 30 + 90 * scene, np.uint8)
+    x = (i * 37) % (W - 80) if moving else 100
+    a[150:230, x:x + 80] = 255
+    buf = io.BytesIO()
+    Image.fromarray(a).save(buf, 'JPEG', quality=85)
+    return buf.getvalue()
+
+
+def make_agent(cards, plan_every=10.0):
+    model = FakeModel(cards)
+    saved = {k: getattr(MANAGER, k, None) for k in ('generate', 'ready', 'timing', 'concurrent')}
+    MANAGER.generate, MANAGER.ready, MANAGER.concurrent = model.generate, (lambda: True), True
+    MANAGER.timing = dict(PLAN_EVERY_S=plan_every, PLAN_MIN_GAP_S=2.0, ACT_MAX_TOKENS=56, PLAN_MAX_TOKENS=300)
+    agent = core.Agent()
+    agent._saved = saved
+    return agent, model
+
+
+def done(agent):
+    for k, v in agent._saved.items():
+        if v is None:
+            MANAGER.__dict__.pop(k, None)
+        else:
+            setattr(MANAGER, k, v)
+
+
+def run(agent, seconds, t0=0.0, moving=True, scene=lambda t: 0, on_step=None, settle=True):
+    """Drive _step directly (so exceptions surface) for `seconds` game seconds. Returns the list of actions."""
+    out, t, i = [], t0, 0
+    while t < t0 + seconds:
+        jpg = frame(i, moving=moving(t) if callable(moving) else moving, scene=scene(t))
+        info = {'description': 'Dodge the falling blocks.', 'controls': 'Arrow keys move.', 'width': W, 'height': H, 'game_id': 'fake', 'title': 'fake', 'genre': 'x'}
+        obs = types.SimpleNamespace(image=jpg, elapsed_s=t, info=info, frames=[(t, jpg)], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
+        out.append(agent._step(obs, []))
+        if settle and agent.pending is not None:
+            agent.pending[0].result(15)                  # let the coach thread finish so the run is deterministic
+        if on_step:
+            on_step(t, agent)
+        t, i = round(t + DT, 3), i + 1
+    return out
+
+
+def test_fast_game_coach_pipeline():
+    agent, model = make_agent([CARD_FAST])
+    try:
+        acts = run(agent, 25)
+        assert all(a is not None and a.tool != 'skip' for a in acts[3:]), [a.tool for a in acts]
+        assert agent.game_model.get('GAME') == 'dodge the blocks'
+        assert agent.nt.pace == 'fast', agent.nt.pace_log
+        assert agent.strategy.startswith('stay left')
+        assert model.n('plan') >= 2 and model.n('see') > 20
+        assert any(m for m, _ in model.calls if m == 'see')
+        assert not agent.nt.checks, 'self-check must not run in a fast game'
+    finally:
+        done(agent)
+
+
+def test_actor_gets_only_what_matters_from_the_coach():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    model.gate = threading.Event()
+    try:
+        run(agent, 2, settle=False)                                # the coach is still writing its first card
+        early = [t for m, t in model.calls if m == 'see']
+        assert early and not any('FROM YOUR COACH' in p for p in early), 'nothing from the coach before its first card'
+        model.gate.set()
+        agent.pending[0].result(15)
+        run(agent, 12, t0=2.0)
+        last = [t for m, t in model.calls if m == 'see'][-1]
+        heads = ('OBJECTIVE: dodge the blocks', 'HOW TO PLAY: arrows move. Movement: one tap moves 40 px', 'START / RESTART: press Space to start or restart', 'LOOK AT: player is a white square; blocks are red',
+                 'WHAT THINGS DO: red blocks take one of 3 lives, yellow stars give +10 score', 'HOW THINGS MOVE: red blocks fall from the top at medium speed',
+                 'STRATEGY: stay left of the blocks', 'AVOID: do not touch the red blocks')
+        for head in heads:
+            assert head in last, (head, last)
+        assert [last.index(h) for h in heads] == sorted(last.index(h) for h in heads), 'order: objective, how to play, look at, strategy, avoid'
+        for banned in ('JOURNAL', 'WORKS', 'FAILS', 'METRICS', 'Score readings', 'idea to try next', 'GAME MODEL'):
+            assert banned not in last, (banned, last)
+    finally:
+        model.gate.set()
+        done(agent)
+
+
+def test_none_lines_are_not_lessons_and_an_empty_coach_never_stops():
+    empty = CARD_FAST.replace('WORKS: left dodges', 'WORKS: none yet').replace('FAILS: none', 'FAILS: none new').replace('NEXT: try holding left', 'NEXT: none').replace('START: press Space to start or restart', 'START: unknown until I see it')
+    agent, model = make_agent([empty], plan_every=4.0)
+    try:
+        run(agent, 40)
+        assert agent.journal == [], agent.journal
+        assert agent.next_try == '' and 'START' not in agent.game_model, (agent.next_try, agent.game_model)
+        assert agent.nt.stale >= 3 and not agent.nt.off, 'no lesson learned: the coach must stay on'
+    finally:
+        done(agent)
+    kept = CARD_FAST.replace('WORKS: left dodges', 'WORKS: none of the keys move the player while the menu is open')
+    agent, model = make_agent([kept], plan_every=1000)
+    try:
+        run(agent, 6)
+        assert [e for _, e in agent.journal if 'none of the keys' in e], agent.journal      # a real lesson that starts with the word none
+    finally:
+        done(agent)
+
+
+def test_parse_keeps_mouse_holds_and_repeated_taps_and_drops_bad_keys():
+    """kaggle_33: 'hold Mouse 900 300 1200' was dropped by the old sanitize; a repeated Space (fire) must stay repeated."""
+    from lv import core
+    ops = core.parse_program('ACT: hold Mouse 900 300 1200; wait 200; hold w 300; wait 3000')
+    assert [o['op'] for o in ops] == ['hold', 'wait', 'hold'], ops
+    assert ops[0]['buttons'] == ['left'] and ops[0]['xy'] == (900, 300) and ops[0]['ms'] == 1200
+    assert core.parse_program('ACT: tap Space 3')[0]['n'] == 3
+    assert [o['n'] for o in core.parse_program('ACT: tap Space; tap Space')] == [1, 1]
+    assert [o['op'] for o in core.parse_program('ACT: wait 200; hold w 300; wait 3000')] == ['wait', 'hold'], 'trailing wait trimmed, leading kept'
+    assert [o['op'] for o in core.parse_program('ACT: wait 500')] == ['wait'], 'a wait-only line stays'
+    assert core.parse_program('ACT: hold — 300') == [] and core.parse_program('ACT: tap —') == [], 'invalid key alone is dropped'
+
+
+def test_coach_is_told_its_card_lands_late():
+    """The coach's last screenshot is not NOW: its card takes ~30 s (kaggle_33) and the player reads it later."""
+    agent, model = make_agent([CARD_FAST], plan_every=4.0)
+    try:
+        run(agent, 14)
+        plans = [t for m, t in model.calls if m == 'plan']
+        assert len(plans) >= 2, len(plans)
+        assert 'and NOW (last)' not in plans[0] and 'the LATEST (last)' in plans[0] and 'about 20 s (typical)' in plans[0], plans[0][-500:]
+        assert agent.coach_lat is not None and 'measured on your last card' in plans[-1], plans[-1][-500:]
+    finally:
+        done(agent)
+
+
+def test_slow_and_turn_games_keep_the_medium_see_form_high_is_never_automatic():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        for pace, want in (('fast', False), ('slow', False), ('turn', False)):
+            agent.nt.pace = pace
+            agent.game_model['PACE'] = 'turn-based' if pace == 'turn' else pace
+            agent.effort = 'med'
+            sys_prompt = agent._actor_system()
+            assert ('Plan: the rule of your coach' in sys_prompt) == want, (pace, sys_prompt[-700:])
+            assert ('Route: the moves to the target' in sys_prompt) == want, pace
+    finally:
+        done(agent)
+
+
+def test_coach_prompt_format_lines_are_all_read_by_the_parser():
+    """A line the coach is asked to write but the parser ignores would be lost without any error."""
+    import re
+    from lv import core
+    fmt = core.SYSTEM_COACH[core.SYSTEM_COACH.index('Reply in exactly this format'):]
+    asked = re.findall(r'(?m)^([A-Z]+):', fmt)
+    parsed = set('EFFECT EFFECTS MOTION GAME CONTROLS OBJECTS PACE METRICS WORKS FAILS MOVE NEXT STRATEGY START AVOID WIN TEST SCORE'.split())
+    assert asked and set(asked) <= parsed, set(asked) - parsed
+    assert asked[0] == 'GAME', 'the reply is prefilled with GAME:'
+    assert asked.index('STRATEGY') < asked.index('START'), 'START after STRATEGY (STRATEGY must not carry it)'
+    for banned in ('hold KEYS', 'ACT:', 'SCREEN:'):
+        assert banned not in core.SYSTEM_COACH, banned
+
+
+def test_prompts_name_directions_by_the_screen():
+    from lv import actor, coach
+    for name, text in (('coach', coach.SYSTEM_COACH), ('see med', actor._SEE_MED), ('see high', actor._SEE_HIGH)):
+        assert 'never north, south, east or west' in text, name
+        assert 'top' in text and 'bottom' in text, name
+    assert 'never a list of what is on screen' in actor._SEE_MED and 'because <what it changes>' in actor._SEE_MED and 'ONE thing' in actor._SEE_MED, 'the SEE form names one target and one threat, then the move and why'
+    assert 'name only those things' not in actor._SEE_MED + actor._SEE_HIGH, 'telling the actor to name the things the coach lists makes it list them all (kaggle_42)'
+    assert '(x,y)' not in actor._SEE_MED + actor._SEE_HIGH + actor._SEE_LOW, 'a placeholder pattern gets copied word for word'
+    assert 'Route:' in actor._SEE_HIGH
+
+
+def test_coach_is_told_what_the_player_can_do():
+    agent, model = make_agent([CARD_FAST])
+    try:
+        agent.card = {'lines': '', 'keys': ['ArrowLeft', 'ArrowRight'], 'mouse': False}
+        agent.game_model['PACE'] = 'fast'
+        txt = agent._player_can_text()
+        assert 'click' not in txt and 'tap and hold keys' in txt and 'ArrowLeft' in txt, txt
+        agent.game_model['PACE'] = 'turn-based'
+        txt = agent._player_can_text()
+        assert 'one key per reply' in txt and 'cannot hold a key or wait' in txt, txt
+        agent.card = {'lines': '', 'keys': None, 'mouse': True}
+        assert 'click, right-click, drag' in agent._player_can_text()
+    finally:
+        done(agent)
+
+
+def test_brief_is_versioned_traced_and_reviewed_by_the_coach():
+    changed = CARD_FAST.replace('STRATEGY: stay left of the blocks', 'STRATEGY: stay right of the blocks')
+    agent, model = make_agent([CARD_FAST, CARD_FAST, changed], plan_every=4.0)
+    try:
+        run(agent, 40)
+        vers = agent.brief_versions
+        assert len(vers) >= 2 and [v['v'] for v in vers] == list(range(1, len(vers) + 1)), vers
+        assert any("stay left" in v["text"] for v in vers) and "stay right" in vers[-1]["text"], vers      # the first versions can be partial (streamed lines)
+        assert agent.trace and all(e['brief'] for e in agent.trace), 'every traced decision names the brief version it ran under'
+        assert any(e.get('change') is not None for e in agent.trace), 'change is filled in when the next screenshot arrives'
+        rows = agent.trace_json()
+        assert rows and set(rows[0]) == {'t', 'brief', 'see', 'cmd', 'change', 'result'}
+        plans = [t for m, t in model.calls if m == 'plan']
+        assert 'THE PLAYER CAN ONLY' in plans[0]
+        assert any('HOW YOUR BRIEF WAS USED' in p for p in plans[1:]), 'the coach reviews how the brief was used'
+        use = [p for p in plans if 'HOW YOUR BRIEF WAS USED' in p][-1]
+        assert 'decisions,' in use and 'saw:' not in use and 'did:' in use
+    finally:
+        done(agent)
+
+
+def test_brief_version_follows_rule_lines_and_inputs_are_summarised():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        base = chr(10).join(['FROM YOUR COACH:', 'OBJECTIVE: dodge', 'HOW TO PLAY: arrows', 'LOOK AT: red blocks', 'WHAT THINGS DO: red costs a life', 'HOW THINGS MOVE: red falls from the top', 'STRATEGY: stay left', 'AVOID: red'])
+        v1 = agent._brief_version(base, 1.0)
+        assert agent._brief_version(base.replace('red blocks', 'red and orange blocks').replace('dodge', 'dodge it all'), 2.0) == v1, 'rewording OBJECTIVE / LOOK AT is not a new brief'
+        assert agent._brief_version(base.replace('costs a life', 'costs half the health').replace('from the top', 'from the right'), 2.5) == v1, 'rewording what things do or how they move is not a new brief'
+        assert agent._brief_version(base.replace('stay left', 'stay right'), 3.0) == v1 + 1
+        agent.trace = [{'t': i, 'brief': 1, 'see': '', 'cmd': 'hold ArrowRight 3000' if i % 2 else 'hold ArrowLeft 200; tap Space; click 100 200',
+                        'change': 0.01, 'result': 'no visible change' if i % 4 == 0 else '3% of the screen changed'} for i in range(20)]
+        out = agent._input_use_text()
+        assert 'MOST USED INPUTS' in out and 'hold ArrowRight 2 s or more: in 50%' in out and 'hold ArrowLeft up to 0.3 s: in 50%' in out, out
+        assert '100 200' not in out, 'mouse coordinates are not part of the kind'
+        agent.trace = agent.trace[:5]
+        assert agent._input_use_text() == ''
+    finally:
+        done(agent)
+
+
+def test_effect_of_a_reply_is_credited_one_screenshot_later():
+    """The screenshot after a reply is the moment the reply lands (its inputs not applied yet), so a change between screenshots k+1 and k+2 belongs to reply k."""
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        run(agent, 2.4, moving=False, scene=lambda t: 1 if t >= 1.59 else 0)       # still screen; the whole picture changes once, at screenshot 8 (t = 1.6)
+        by_step = {e['step']: e for e in agent.log}
+        # the change between screenshots 7 and 8 belongs to the reply made at screenshot 6 (log step 7), not to the reply made at screenshot 7 (log step 8)
+        assert by_step[7]['result'] != 'no visible change', by_step[7]
+        assert by_step[8]['result'] == 'no visible change' and by_step[9]['result'] == 'no visible change', 'nothing else changed on screen'
+        assert agent.log[-1]['change'] is None and by_step[11]['change'] is None, 'the two newest replies have no result yet'
+        assert 'Your last inputs (newest first' in agent._act_prompt({'game_id': 'fake'}, 3.0, None, None)
+        assert agent._log_text(4).split(chr(10))[-1].endswith('its effect shows from the next screenshot'), 'the coach list is oldest first'
+    finally:
+        done(agent)
+
+
+def test_actor_history_is_short_newest_first_merges_repeats_and_has_no_see_text():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        def ent(cmd, change, result):
+            return {'t': 1.0, 'step': 1, 'cmd': cmd, 'change': change, 'result': result, 'key': None, 'see': 'blocks left, so I should dodge right', 'mode': 'act'}
+        agent.log.extend([ent('tap Space', 0.1, '16% of the screen changed, mostly around (466,468)'), ent('tap ArrowRight', 0.0, 'no visible change'),
+                          ent('tap ArrowRight', 0.0, 'no visible change'), ent('tap ArrowRight', 0.05, '3% of the screen changed, mostly around (100,200)'),
+                          ent('hold ArrowUp 200', None, None)])
+        rows = agent._history_text(3).split(chr(10))
+        assert len(rows) == 3, rows
+        assert rows[0].strip().startswith('hold ArrowUp 200 -> just started playing'), rows
+        assert 'tap ArrowRight x3 -> no visible change 2 of 3 times' in rows[1], rows
+        assert rows[2].strip().startswith('tap Space -> 16%'), rows
+        assert len(agent._history_text(2).split(chr(10))) == 2
+        text = chr(10).join(rows)
+        assert 'blocks' not in text and 'SEE' not in text and 'ACT' not in text and 'saw' not in text, 'no SEE text and no reply-format words: the actor copies them'
+    finally:
+        done(agent)
+
+
+def test_a_spot_clicked_again_and_again_with_only_a_small_change_is_flagged():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        def ent(x, y, change, kind='click'):
+            return {'t': 1.0, 'step': 1, 'cmd': f'{kind} {x} {y}', 'change': change, 'result': 'x', 'key': None, 'mode': 'act',
+                    'ops': [{'op': kind, 'xy': (x, y), **({'n': 5} if kind == 'clicks' else {})}]}
+        agent.log.extend([ent(520 + 10 * (i % 3), 540, 0.03) for i in range(6)])
+        zone = agent._click_zone()
+        assert zone and zone[2] == 6 and abs(zone[0] - 530) <= 15, zone
+        assert 'clicked within 60 units' in agent._warnings('', 'k')
+        agent.log.clear()
+        agent.log.extend([ent(520, 540, 0.03)] * 3 + [ent(520, 540, 0.4)] * 3)
+        assert agent._click_zone() is None, 'clicks that changed the screen a lot are not flagged'
+        agent.log.clear()
+        agent.log.extend([ent(520, 540, 0.03)] * 3 + [ent(100 + 150 * i, 300, 0.03) for i in range(3)])
+        assert agent._click_zone() is None, 'different spots are not flagged'
+        agent.log.clear()
+        agent.log.extend([ent(520, 540, 0.03, 'clicks')] * 8)
+        assert agent._click_zone() is None, 'rapid clicks (a clicker game) are not flagged'
+    finally:
+        done(agent)
+
+
+def test_the_last_act_line_is_the_command_when_the_see_line_has_one_too():
+    from lv.core import parse_program
+    text = 'SEE: PLAY button top-middle. ACT: click 500 388.' + chr(10) + 'ACT: click 500 388; wait 400; click 500 388'
+    assert [o['op'] for o in parse_program(text)] == ['click', 'wait', 'click'], parse_program(text)
+    assert [o['op'] for o in parse_program('SEE: x' + chr(10) + 'ACT: tap Space')] == ['tap']
+    assert [o['op'] for o in parse_program('SEE: x. ACT: tap Space')] == ['tap'], 'a one-line reply still works'
+
+
+def test_hack_prompts_are_off_by_default_and_replace_the_coach_block_when_on():
+    from lv import hack_prompts
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        run(agent, 4)
+        assert not any('HAND-WRITTEN NOTES' in t for m, t in model.calls if m == 'see'), 'off by default'
+        assert hack_prompts.hack_block({'game_id': 'off_line'}) == ''
+        hack_prompts.HACK = True
+        try:
+            assert 'tap Space' in hack_prompts.hack_block({'game_id': 'off_line'})
+            assert hack_prompts.hack_block({'title': 'Cavebots'}) == hack_prompts.PROMPTS['cavebots'], 'falls back to the title'
+            assert hack_prompts.hack_block({'game_id': 'unknown_game'}) == ''
+            for k, v in hack_prompts.PROMPTS.items():
+                assert v.isascii() and len(v.split()) < 450, k
+            agent.game_id = 'off_line'
+            agent.info = {'game_id': 'off_line'}
+            txt = agent._act_prompt({'game_id': 'off_line', 'title': 'Off Line'}, 5.0, None, None)
+            assert 'HAND-WRITTEN NOTES' in txt and 'FROM YOUR COACH' not in txt
+        finally:
+            hack_prompts.HACK = False
+    finally:
+        done(agent)
+
+
+def test_streamed_card_is_applied_once():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        run(agent, 8)
+        assert len([e for _, e in agent.journal if e.startswith('WORKS')]) == 1, agent.journal
+        assert len(agent.nt.strategies) == 1 and len(agent.nt.ideas) == 1
+        assert agent.score_all and len({s for s in agent.score_all}) == len(agent.score_all)
+        assert len(agent.score_all) == 1, agent.score_all          # one card, one score reading, not one per streamed line
+    finally:
+        done(agent)
+
+
+def test_actor_is_not_blocked_by_the_coach():
+    agent, model = make_agent([CARD_FAST])
+    model.gate = threading.Event()
+    try:
+        before = model.n('see')
+        run(agent, 6, settle=False)                                # the coach call is held back the whole time
+        assert agent.pending is not None and not agent.pending[0].done()
+        assert model.n('see') - before >= 20, 'the actor must keep playing while the coach thinks'
+    finally:
+        model.gate.set()
+        done(agent)
+
+
+def test_coach_switches_off_after_stale_cards_and_wakes():
+    agent, model = make_agent([CARD_FAST, CARD_SAME], plan_every=4.0)
+    try:
+        seen = {}
+        def watch(t, a):
+            if a.nt.off and 'off_at' not in seen:
+                seen['off_at'], seen['plans'] = t, model.n('plan')
+            if 'off_at' in seen and abs(t - (seen['off_at'] + 20)) < 0.01:
+                seen['plans_later'] = model.n('plan')
+        run(agent, 36, on_step=watch)
+        assert agent.nt.off and agent.nt.off_log[0][1] == 'off', (agent.nt.stale, agent.nt.off_log)
+        assert seen['plans_later'] == seen['plans'], 'a coach that is off must not ask again before the heartbeat (30 s)'
+        plans = model.n('plan')
+        run(agent, 8, t0=36, scene=lambda t: 1)                    # a scene change wakes the card request without waiting for the heartbeat
+        assert model.n('plan') > plans
+    finally:
+        done(agent)
+
+
+def test_heartbeat_card_with_news_turns_coach_on():
+    agent, model = make_agent([CARD_FAST, CARD_SAME], plan_every=4.0)
+    try:
+        run(agent, 40)
+        assert agent.nt.off
+        model.cards = [CARD_SAME.replace('WORKS: none', 'WORKS: right also dodges').replace('STRATEGY: unchanged', 'STRATEGY: hug the right wall')]
+        run(agent, 40, t0=40)
+        assert 'on' in [k for _, k, _ in agent.nt.off_log], agent.nt.off_log      # it came back on for the card with news (and may go off again after 3 repeats)
+    finally:
+        done(agent)
+
+
+def test_prompt_review_runs_once_and_only_add_is_applied():
+    agent, model = make_agent([CARD_FAST], plan_every=4.0)
+    try:
+        run(agent, 40)
+        assert model.n('review') == 1, model.n('review')
+        assert agent.extra_lines == ['aim at where a block will be'], agent.extra_lines
+        kinds = [k for _, k, _ in agent.nt.prompt_fixes]
+        assert kinds == ['ADD', 'REMOVE']
+        assert 'aim at where a block will be' in agent._actor_system() or any('aim at where a block will be' in t for m, t in model.calls if m == 'see'), \
+            'the ADD line never reached the actor prompt'
+    finally:
+        done(agent)
+
+
+def test_selfcheck_only_in_slow_or_turn_games():
+    agent, model = make_agent([CARD_SLOW])
+    try:
+        run(agent, 30, moving=False)
+        assert agent.nt.pace == 'turn', agent.nt.pace_log
+        assert model.n('check') > 0 and agent.nt.checks, 'turn-based game: the self-check should run'
+    finally:
+        done(agent)
+
+
+def test_unusable_fix_keeps_the_actors_command():
+    agent, model = make_agent([CARD_SLOW])
+    model.check = 'FIX: dance wildly'
+    try:
+        acts = run(agent, 20, moving=False)
+        assert any('unusable' in v for _, _, v in agent.nt.checks), agent.nt.checks
+        assert all(a is not None for a in acts)
+    finally:
+        done(agent)
+
+
+def test_new_game_resets_everything():
+    agent, model = make_agent([CARD_FAST], plan_every=4.0)
+    try:
+        run(agent, 20)
+        assert agent.game_model and agent.nt.all
+        model.gate = threading.Event()                             # hold the new game's first card back so the reset can be seen
+        run(agent, 0.2, t0=0.0, settle=False)                      # elapsed jumps back: the next game, first step
+        assert agent.steps == 1 and agent.nt.pace == 'unknown' and agent.nt.off is False and agent.nt.review_done is False
+        assert agent.extra_lines == [] and agent.score_all == [] and agent.journal == [] and agent.game_model == {}
+    finally:
+        model.gate.set()
+        done(agent)
+
+
+def test_old_games_coach_call_cannot_write_into_the_next_game():
+    """A coach call still running when the game restarts streams its lines late: they belong to the old game and must be dropped."""
+    old_card = CARD_FAST.replace('WORKS: left dodges', 'WORKS: OLDGAME lesson').replace('STRATEGY: stay left of the blocks', 'STRATEGY: OLDGAME plan')
+    new_card = CARD_FAST.replace('WORKS: left dodges', 'WORKS: newgame lesson').replace('STRATEGY: stay left of the blocks', 'STRATEGY: newgame plan')
+    agent, model = make_agent([old_card, new_card], plan_every=1000)
+    model.gate = threading.Event()
+    try:
+        run(agent, 1.0, settle=False)                              # game 1: its coach call is in flight
+        old = agent.pending[0]
+        run(agent, 0.2, t0=0.0, settle=False)                      # game 2 starts (elapsed went back)
+        model.gate.set()                                           # the old call finishes first (one worker), then game 2's own
+        old.result(15)
+        agent.pending[0].result(15)
+        time.sleep(0.2)
+        seen = ' | '.join([e for _, e in agent.journal] + [s['text'] for s in agent.nt.strategies] + [agent.strategy])
+        assert 'OLDGAME' not in seen, 'an old-game coach card leaked into the new game: ' + seen
+    finally:
+        model.gate.set()
+        done(agent)
+
+
+def test_prompt_format_follows_the_model_chat_template():
+    from lv.backend import detect_prompt_format as f
+    assert f({'chat_template': '{% for m in messages %}<|im_start|>{{m.role}}\n{% endfor %}<think>'}) == 'chatml'
+    assert f({'chat_template': '<|message_system|><|content_text|>'}) == 'inkling'
+    assert f({'chat_template': '<|im_start|> and <|message_system|>'}) == 'inkling'
+    assert f({}) == 'inkling'
+
+
+def test_qwen4_prompt_matches_what_its_own_chat_template_renders():
+    """tests/qwen4_chat_template.jinja is the template inside the Qwen4-35B-A3B GGUF (same as llama.cpp models/templates). Our raw prompt must equal its rendering with thinking off."""
+    try:
+        import jinja2, json
+        from jinja2 import nodes
+        from jinja2.ext import Extension
+    except ImportError:
+        return
+    from lv import backend as B
+
+    class Gen(Extension):                      # HF's {% generation %} block: a plain pass-through here
+        tags = {'generation'}
+
+        def parse(self, parser):
+            next(parser.stream)
+            return nodes.CallBlock(self.call_method('_p'), [], [], parser.parse_statements(['name:endgeneration'], drop_needle=True)).set_lineno(1)
+
+        def _p(self, caller):
+            return caller()
+    env = jinja2.Environment(extensions=['jinja2.ext.do', Gen], keep_trailing_newline=True)
+    env.globals['raise_exception'] = lambda m: (_ for _ in ()).throw(Exception(m))
+    env.filters['tojson'] = json.dumps
+    tpl = env.from_string(open(os.path.join(os.path.dirname(__file__), 'qwen4_chat_template.jinja'), encoding='utf-8').read())
+    want = tpl.render(messages=[{'role': 'system', 'content': 'SYS'}, {'role': 'user', 'content': [{'type': 'text', 'text': 'TXT'}, {'type': 'image_url', 'image_url': {'url': 'x'}}]}],
+                      add_generation_prompt=True, enable_thinking=False)
+    saved = B.PROMPT
+    try:
+        B.PROMPT = 'qwen4'
+        got = B.action_prefix('SYS', 'TXT', '<__media__>', 1, lead='')
+    finally:
+        B.PROMPT = saved
+    assert got.replace('<__media__>', '<|vision_start|><|image_pad|><|vision_end|>') == want, (got, want)
+    assert B.detect_prompt_format({'chat_template': tpl.environment.loader and '' or open(os.path.join(os.path.dirname(__file__), 'qwen4_chat_template.jinja'), encoding='utf-8').read()}) == 'qwen4'
+    assert B.detect_prompt_format({'chat_template': '<|im_start|>{{m}}<think>'}) == 'chatml'
+
+
+def test_hover_is_the_command_for_moving_the_pointer_and_move_still_parses():
+    from lv import backend as B
+    ops = core.parse_program('ACT: hover 500 540 400; click 520 540')
+    assert ops[0] == {'op': 'move', 'xy': (500, 540), 'ms': 400} and ops[1]['op'] == 'click', ops
+    assert core.fmt_program(ops) == 'hover 500 540 400; click 520 540'
+    assert core.parse_program('ACT: move 500 540 400')[0]['op'] == 'move', 'the old word still parses'
+    assert '"hover" point' in B.ACTION_GRAMMAR and '"move"' not in B.ACTION_GRAMMAR
+    from lv import actor
+    assert 'hover X Y [MS]' in actor.COMMANDS and 'move X Y' not in actor.COMMANDS
+
+
+def test_a_command_may_carry_its_reason_and_the_reason_is_not_played():
+    why = 'ACT: the enemy at the top is the target, so I shoot it => hold Mouse 300 300; it comes close, so I fall back => tap a'
+    assert core.parse_program(why) == core.parse_program('ACT: hold Mouse 300 300 -> to shoot the enemy at the top; tap a -> to fall back and avoid it'), 'the older command -> reason form still parses'
+    plain = 'ACT: hold Mouse 300 300; tap a'
+    assert core.parse_program(why) == core.parse_program(plain) and len(core.parse_program(why)) == 2, core.parse_program(why)
+    assert core.fmt_program(core.parse_program(why)) == core.fmt_program(core.parse_program(plain))
+    assert core.parse_program('ACT: continue') == [{'op': 'continue'}]
+
+
+def test_why_grammar_puts_a_reason_after_every_command_and_has_no_see_line():
+    from lv import backend as B
+    act, see = B._build_plain(None, True)
+    g = B._why(act)
+    assert 'root ::= "continue" | step' in g and '"; "' not in g.split('command ::=')[0] and 'step ("; " step)' not in g and 'step ::= reason " => " command' in g and 'reason ::= ' in g
+    assert B._why(B._build_plain(['a'], False, True)[0]).startswith('root ::= step')
+    assert '>' not in g.split('reason ::= ')[1].split(chr(10))[0].split(']')[0], 'the reason must not be able to write the arrow'
+
+
+def test_options_see_form_grammar_prompt_and_reply_parse():
+    """GGA_SEE_FORM=options: SEE | OPTIONS | PICK on line 1 for the medium effort only; the ACT line still parses."""
+    from lv import backend as B, actor as A
+    from lv.core import parse_program, _pick_line
+    old = B.SEE_FORM
+    try:
+        B.SEE_FORM = 'options'
+        med = B.see_tail(B.SEE_LEVELS['med'][0])
+        assert 'OPTIONS: ' in med and 'PICK: ' in med and 'root ::= seen "\\n" "ACT: " program' in med
+        assert 'OPTIONS' not in B.see_tail(B.SEE_LEVELS['low'][0]) and 'OPTIONS' not in B.see_tail(B.SEE_LEVELS['high'][0])
+        B.SEE_FORM = ''
+        assert 'OPTIONS' not in B.see_tail(B.SEE_LEVELS['med'][0])
+    finally:
+        B.SEE_FORM = old
+    assert 'OPTIONS:' in A._SEE_OPTIONS and 'PICK:' in A._SEE_OPTIONS and 'ACT:' in A._SEE_OPTIONS
+    reply = 'SEE: battery 14, floor 1 | OPTIONS: go left to the flower, cost 2 moves gain energy; go up to the stairs, cost 5 moves gain floor | PICK: left, because the battery is low\nACT: tap ArrowLeft'
+    assert _pick_line(reply) == 'tap ArrowLeft' and parse_program(reply)
+
+
+if __name__ == '__main__':
+    bad = 0
+    for name, fn in list(globals().items()):
+        if name.startswith('test_') and callable(fn):
+            try:
+                fn()
+                print('ok  ', name)
+            except Exception as e:
+                import traceback
+                bad += 1
+                print('FAIL', name, type(e).__name__, e)
+                traceback.print_exc(limit=3)
+    sys.exit(1 if bad else 0)

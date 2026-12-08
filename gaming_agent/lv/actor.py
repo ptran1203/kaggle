@@ -1,0 +1,351 @@
+"""The actor: the fast model that looks at one screenshot and writes `SEE: ... ACT: command`.
+
+Owns its prompts (the command language, the SEE forms per effort level, the system text cut down per game), the per-call user text
+(`_act_prompt`) and the optional self-check. What it reads from the coach is built by `CoachMixin._coach_for_actor` (lv/coach.py).
+`ActorMixin` is mixed into `Agent` (lv/core.py); it only uses state the Agent sets up."""
+import os
+import re
+
+from lv.backend import MANAGER, SEE_FORM, WHY, restrict
+from lv.common import COACH, _result
+from lv.hack_prompts import hack_block          # HACK experiment only, see lv/hack_prompts.py
+
+GRID_MODE = os.environ.get('GGA_GRID', '3')       # '1' faint magenta lines every 100 units; '2' finer grid (minor lines every 50, labels on all four edges, line colour contrasts with the picture); '0' none
+GRID_OVERLAY = GRID_MODE != '0'      # faint 0-999 axis grid drawn on the screenshot (axis-grid grounding scaffold); GGA_GRID=0 turns grid and its prompt lines off
+GRID_BULLET = '- The magenta grid lines are a coordinate aid, not part of the game.' if GRID_OVERLAY else ''
+GRID_IGNORE = ' Ignore the magenta grid lines, they are not part of the game.' if GRID_OVERLAY else ''
+if GRID_MODE in ('2', '3'):
+    GRID_BULLET, GRID_IGNORE = GRID_BULLET.replace('magenta grid', 'grid'), GRID_IGNORE.replace('magenta grid', 'grid')
+
+COMMANDS = '''Commands (coordinates are on a 0-999 grid over the screenshot: x 0=left..999=right, y 0=top..999=bottom; the faint magenta lines and labels mark every 100 units; MS = milliseconds):
+  click X Y               left click
+  rclick X Y              right click
+  clicks X Y N            N fast left clicks on one spot (N up to 40, about 16 per second)
+  hover X Y [MS]          put the pointer there without clicking (hover, or aim), then wait MS
+  drag X1 Y1 X2 Y2        press at X1 Y1, drag to X2 Y2, release
+  tap KEY [N]             press KEY once (or N times)
+  hold KEYS [MS]          hold keys together for MS, join keys with + (example: hold KEY1+KEY2 400)
+  hold KEYS+Mouse X Y [MS]  also hold the left mouse button with the pointer at X Y (aim and fire)
+  continue                keep the current input program running (use alone)
+  wait MS                 press nothing for MS (replaces the running input; nothing stays pressed afterwards)
+  type TEXT               type letters
+In the commands KEY, KEY1, KEY2 stand for real key names: a single character (w a s d r 1 2 ...) or ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Escape Shift Tab Backspace. Use only keys the controls or the brief name.
+One command is usually enough. Chain commands with ";" only for a fixed sequence that really runs in order (a menu, a combo), e.g.
+  clicks 480 520 15; click 850 200
+  hold w+Mouse 610 340 600; hold d+Mouse 650 330
+Opposite keys (left and right, up and down) cancel each other: do not alternate them in one line, and never repeat a command to fill the line.
+A hold without MS at the end lasts until your next reply. The game keeps running until your reply arrives. A new input replaces the running program; continue preserves it.'''
+
+GRID_HELP = '''
+Reading the grid: the magenta grid is drawn on the screenshot so you can aim and click exactly; it is not part of the game. Numbers on the top edge are x values and numbers on the left edge are y values, one line every 100 units. To get a point: find the two lines on each side of the target, estimate how far it sits between them (a quarter, half, three quarters) and interpolate. Example: a target halfway between the x lines 300 and 400 and a quarter of the way down from the y line 500 to 600 is x=350 y=525. Check x and y separately before you click, hover or drag, and aim at the CENTRE of the target. A moving target will have moved by the time your input lands.'''
+if not GRID_OVERLAY:
+    COMMANDS = COMMANDS.replace('; the faint magenta lines and labels mark every 100 units', '')
+if GRID_MODE == '3':
+    COMMANDS = COMMANDS.replace('over the screenshot: x 0=left..999=right, y 0=top..999=bottom; the faint magenta lines and labels mark every 100 units',
+                                'over the game picture, which sits inside a black margin that only holds the numbers: x 0=left edge of the picture..999=right edge, y 0=top edge..999=bottom edge; thin grid lines mark every 100 units')
+    GRID_HELP = GRID_HELP.replace('Numbers on the top edge are x values and numbers on the left edge are y values, one line every 100 units', 'Numbers in the black margin on the top and bottom are x values and numbers in the margin on the left and right are y values, a numbered line every 100 units')
+    GRID_HELP = GRID_HELP.replace('the magenta grid is drawn on the screenshot', 'the grid is drawn on the game picture')
+GRID_FINE = GRID_MODE == '3' and os.environ.get('GGA_GRID_STEP', '100') == '50'      # GGA_GRID_STEP=50 (with GGA_GRID=3): a fainter line every 50 units between the numbered ones
+GRID_STYLE = os.environ.get('GGA_GRID_STYLE', 'line') if GRID_MODE == '3' else 'line'    # line | dash (dashed lines) | cross (a small + at every crossing, no lines): less of the picture covered
+if GRID_FINE:
+    COMMANDS = COMMANDS.replace('thin grid lines mark every 100 units', 'thin grid lines mark every 50 units and the numbered ones every 100')
+    GRID_HELP = GRID_HELP.replace('a numbered line every 100 units', 'a numbered line every 100 units and a fainter line halfway between (every 50)')
+if GRID_STYLE == 'dash':
+    COMMANDS = COMMANDS.replace('thin grid lines mark', 'thin dashed grid lines mark')
+if GRID_STYLE == 'cross':          # no lines, only + marks: the prompt must not talk about lines
+    _step = 50 if GRID_FINE else 100
+    _marks = f'small + marks every {_step} units across and down show positions, and the numbers in the margin name every 100'
+    COMMANDS = COMMANDS.replace('thin grid lines mark every 50 units and the numbered ones every 100', _marks).replace('thin grid lines mark every 100 units', _marks)
+    GRID_BULLET, GRID_IGNORE = GRID_BULLET.replace('grid lines', '+ marks'), GRID_IGNORE.replace('grid lines', '+ marks')
+    GRID_HELP = (f'\nReading the grid: small + marks are drawn on the game picture so you can aim and click exactly; they are not part of the game. They sit every {_step} units across and down; '
+                 'the numbers in the black margin (top and bottom for x, left and right for y) name every 100 units. To get a point: find the + marks around the target, estimate how far it sits between them '
+                 '(a quarter, half, three quarters) and interpolate. Example: a target halfway between the + columns of x=300 and x=400 and a quarter of the way down from the + row of y=500 to y=600 is x=350 y=525. '
+                 'Check x and y separately before you click, hover or drag, and aim at the CENTRE of the target. A moving target will have moved by the time your input lands.')
+if GRID_MODE == '2':
+    COMMANDS = COMMANDS.replace('the faint magenta lines and labels mark every 100 units', 'thin grid lines mark every 50 units and the numbered ones every 100')
+    GRID_HELP = (GRID_HELP.replace('the magenta grid is drawn', 'the grid is drawn')
+                 .replace('one line every 100 units', 'a numbered line every 100 units and a fainter line halfway between (every 50); the numbers repeat on all four edges'))
+if GRID_OVERLAY and os.environ.get('GGA_GRID_HELP', '1') == '1':      # 0 = the older prompt without the how-to-read-the-grid paragraph (A/B)
+    COMMANDS += GRID_HELP
+
+SYSTEM_ACT = f'''You are an expert video-game player controlling a real-time browser game from screenshots. The game may keep running while you think. Work out from the brief and from what your inputs did whether this game needs a continuous input (hold a key), one input per decision (a step, a click) or an input only when something changes, and give only what it needs. The score is whatever the brief says it is (points, money, levels, distance, survival time, ...): do what raises it and never what the brief says lowers it; doing nothing usually scores 0.
+
+{COMMANDS}
+
+How to play well:
+- Follow the brief, the controls, and the NOTES from your coach.
+- If a title, menu, pause, level-complete or game-over screen shows, get back into play: click its button (Play, Start, Retry, Continue, OK, Next) or press the key it names (often Enter or Space).
+- Start screens: press the start key ONCE. If the next screenshot still shows the same start or game-over screen, the game may need a moment: look again before pressing it a second time. A line made of waits does nothing.
+- Click exactly on the centre of the buttons and targets you see.
+- If recent inputs caused no visible change, do something different.
+{GRID_BULLET}
+Reply with ONE line of commands and nothing else.'''
+
+SEE = os.environ.get('GGA_SEE', '1') == '1'          # the actor first writes one line on what it sees (GGA_SEE=0: commands only); agent_code arms flip it per attempt
+_SEE_PLAIN = ('Reply with exactly two lines. SEE: at most 20 words, in this order: the ONE thing you go for and where it is (top, bottom, left, right, top-left ...; for what you will aim at, also its position as two numbers from the grid); '
+            'the ONE thing in your way or that hurts you, and where; then "so <your move>, because <what it changes>". Name only these two things, never a list of what is on screen. '
+            'Use top, bottom, left and right, never north, south, east or west. If an earlier input in your recent inputs changed nothing, or the same input was tried two or more times with little change, say so and choose a different kind of input. '
+            'ACT: ONE line of commands that does exactly what you said.')       # the plain SEE instruction (the medium effort level)
+_SEE_OPTIONS = ('Reply with exactly two lines. Line 1 has three parts: "SEE: <state, few words> | OPTIONS: <2 or 3 candidate targets or actions, each one thing with its cost and its gain, separated by ;> | PICK: <one of them>, because <the reason, tied to the score rule or to a risk>". '
+                'For what you will aim at, give its position as two numbers from the grid. Use top, bottom, left and right, never north, south, east or west. '
+                'If an earlier input changed nothing, or the same input was tried two or more times with little change, one option must be a different kind of input. '
+                'Line 2: "ACT: <ONE line of commands that moves toward the pick>".')        # GGA_SEE_FORM=options
+_SEE_MED = _SEE_OPTIONS if SEE_FORM == 'options' else _SEE_PLAIN                        # the SEE instruction in use (the medium effort level)
+_WHY_TEXT = ('Reply with ONE line in the form "ACT: <reason> => <command>". The reason comes first, at most 20 words, no numbering: the thing you go for or avoid, '
+             'where it is (top, bottom, left, right; for what you click or aim at, also its position as two numbers read from the grid), and what the command will change. Then " => " and ONE command that does what the reason says. '
+             'Add a second reason and command only for a fixed sequence that runs in order. Use top, bottom, left and right, never north, south, east or west. '
+             'If an earlier input changed nothing, pick a different kind of input. Example of the form: ACT: the object coming from the top will hit me, so I step away to the left => hold KEY1 300')
+SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.', _WHY_TEXT if WHY else _SEE_MED)   # GGA_WHY=1: reasons after the commands instead of a SEE line
+_SEE_LOW = 'Reply with exactly two lines. SEE: at most 15 words: the main thing and where it is (top, bottom, left, right), then what to do. ACT: ONE line of commands that does exactly that.'
+_SEE_HIGH = ('Reply with exactly two lines. SEE: at most 45 words in the form "<Plan: the rule of your coach that applies now, in a few words>. '
+             '<What matters: the target and the one thing that blocks or hurts, each with where it is (top, bottom, left, right ...), the target also as two numbers from the grid, and what your earlier inputs did>. '
+             '<Route: the moves to the target one by one, for example left, left, up>. So I should <the first move> to <get Y>" '
+             'where Y is the score or metric the coach named, or the lesson the coach wants tested. Never list everything on screen: name the target and the one thing that blocks or hurts, nothing else. Use top, bottom, left and right, never north, south, east or west. '
+             'If the same input was tried two or more times and the screen barely changed, it did not work: choose a different input. ACT: ONE line of commands that does exactly what you said.')
+EFFORT = os.environ.get('GGA_ACTOR_EFFORT', 'med')    # actor effort: low | med | high | auto (turn-based and slow games high, real-time med, low while replies are slow)
+EFFORT_BY_GAME = dict(p.split('=', 1) for p in os.environ.get('GGA_EFFORT_BY_GAME', '').replace(' ', '').split(',') if '=' in p)   # EXPERIMENT ONLY, never for a submission: 'off_line=low,cavebots=med' fixes the actor effort per game id (the mapping is in the config, not in the code)
+LAG_TEXT = os.environ.get('GGA_LAG_TEXT', '1') == '1'     # the actor prompt says how old the screenshot is when its inputs land (measured reply time) instead of calling it NOW
+CMDSET = os.environ.get('GGA_CMDSET', '1') == '1'            # the actor's system prompt and grammar list only the commands this game can use
+COACH_BRIEF = os.environ.get('GGA_COACH_BRIEF', '1') == '1'  # once the coach has written GAME + CONTROLS the actor gets those (+ the brief's scoring sentences) instead of the raw brief
+_SYSTEMS = {}
+
+
+def actor_system(mouse, turn, keys, effort='med'):
+    """SYSTEM_ACT_SEE cut down to this game: no mouse commands and no click-aiming text for keyboard-only games, taps only when turn-based."""
+    key = (bool(mouse), bool(turn), tuple(keys or ()), effort)
+    if key in _SYSTEMS:
+        return _SYSTEMS[key]
+    head = COMMANDS.split(chr(10))[0] if mouse else 'Commands (MS = milliseconds):'
+    rows = []
+    if mouse:
+        rows += ['  click X Y               left click', '  rclick X Y              right click',
+                 '  clicks X Y N            N fast left clicks on one spot (N up to 40, about 16 per second)',
+                 '  hover X Y [MS]          put the pointer there without clicking (hover, or aim), then wait MS',
+                 '  drag X1 Y1 X2 Y2        press at X1 Y1, drag to X2 Y2, release']
+    rows.append('  tap KEY' + ('' if turn else ' [N]') + '             press KEY once' + ('' if turn else ' (or N times)'))
+    if not turn:
+        rows.append('  hold KEYS [MS]          hold keys together for MS, join keys with + (example: hold KEY1+KEY2 400)')
+        if mouse:
+            rows.append('  hold KEYS+Mouse X Y [MS]  also hold the left mouse button with the pointer at X Y (aim and fire)')
+        rows += ['  continue                keep the current input program running (use alone)',
+                 '  wait MS                 press nothing for MS (replaces the running input; nothing stays pressed afterwards)']
+    if mouse:
+        rows.append('  type TEXT               type letters')
+    out = [head] + rows
+    if keys:
+        out.append('Keys this game uses: ' + ' '.join(keys) + '. KEY stands for one of them' + ('; use only these.' if not turn else '.'))
+    else:
+        out.append('In the commands KEY, KEY1, KEY2 stand for real key names: a single character (w a s d r 1 2 ...) or ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Escape Shift Tab Backspace. Use only keys the controls or the brief name.')
+    if turn:
+        out.append('Give ONE command per reply: the game does not move until you press a key, and each tap is one step.')
+    else:
+        ex = 'clicks 480 520 15; click 850 200' if mouse else 'tap Enter; hold KEY 300'
+        out.append('One command is usually enough. Chain commands with ";" only for a fixed sequence that really runs in order (a menu, a combo), e.g.' + chr(10) + '  ' + ex)
+        out.append('Opposite keys (left and right, up and down) cancel each other: do not alternate them in one line, and never repeat a command to fill the line.')
+        out.append('A hold without MS at the end lasts until your next reply. The game keeps running until your reply arrives. A new input replaces the running program; continue preserves it.')
+    if GRID_OVERLAY:
+        if mouse:
+            out.append(GRID_HELP.lstrip(chr(10)))
+        else:
+            out.append('The thin grid lines and the numbers in the black margin mark positions on a 0-999 grid over the game picture (x 0=left edge..999=right edge, y 0=top edge..999=bottom edge). The grid is not part of the game: use it to say where things are.')
+    text = SYSTEM_ACT_SEE.replace(COMMANDS, chr(10).join(out))
+    if effort != 'med' and not WHY:
+        text = text.replace(_SEE_MED, _SEE_LOW if effort == 'low' else _SEE_HIGH)
+    if not mouse:
+        text = text.replace('- Click exactly on the centre of the buttons and targets you see.' + chr(10), '')
+        text = text.replace('click its button (Play, Start, Retry, Continue, OK, Next) or press the key it names', 'press the key it names')
+    if turn:
+        text = text.replace(' A line made of waits does nothing.', '')
+    _SYSTEMS[key] = text
+    return text
+
+
+SYSTEM_CHECK = ('You check one command of a player in a browser game before it is played. Reply with exactly one line: OK when the command moves toward the goal of the strategy and is not an input that already changed nothing here; '
+                'otherwise FIX: followed by one better command line using the same command words (tap KEY, hold KEY ms, click x y, wait ms). Never explain.')
+
+
+class ActorMixin:
+    """Methods of Agent that build the actor's prompts."""
+
+    def _lag_prompt(self, prompt):
+        """The screenshot is already old when the inputs land: say so, with the measured reply time, right before the line that asks for the reply."""
+        tail = 'The screenshot (the next message) is NOW. Your commands:'
+        if LAG_TEXT and tail in prompt and not self._turn_mode():
+            from lv.backend import TIMINGS
+            recent = TIMINGS['see'][-5:]
+            lag = (sum(recent) / len(recent) if recent else 1.0) + 0.2          # model call + wait for the next 200 ms tick
+            prompt = prompt.rsplit(tail, 1)[0] + (f'The screenshot (the next message) was taken when you were asked. Your reply takes about {lag:.1f} s to reach the game (measured), '
+                                                  'so the screenshot is already that old when your inputs land: things that move will be further along, aim where they will be. Your commands:')
+        return prompt
+
+    def _actor_brief(self, info):
+        """The actor's game description: the raw brief until the coach has written GAME and CONTROLS, then the title, the brief's scoring sentences and the coach's model (in _coach_text)."""
+        gm = self.game_model
+        if not (COACH and COACH_BRIEF and gm.get('GAME') and gm.get('CONTROLS')):
+            return self._brief(info)
+        score = [x for x in re.split(r'(?<=[.!?])\s+', str(info.get('description', ''))) if re.search(r'\bscor|\bpoints?\b', x, re.I)]
+        if not score:
+            return self._brief(info)
+        parts = [f"Title: {info['title']}"] if info.get('title') else []
+        parts.append('Scoring (from the brief): ' + ' '.join(score))
+        return '\n'.join(parts)
+
+    def _actor_system(self):
+        """The actor's system prompt and grammar for this game right now: mouse commands only when the card says the mouse is used (or the screen is stuck), taps only when turn-based."""
+        if not (CMDSET and SEE):
+            return SYSTEM_ACT_SEE if SEE else SYSTEM_ACT
+        card = self.card or {}
+        mouse = True if not card else bool(card.get('mouse')) or self.frozen >= 3
+        turn = self._turn_mode()
+        keys = card.get('keys')
+        eff = self._actor_effort(turn)
+        restrict(keys, mouse, turn, eff)
+        return actor_system(mouse, turn, keys, eff)
+
+    def _actor_effort(self, turn):
+        """low / med / high for the actor's SEE line. The automatic choice never goes above med (a long 'high' SEE in slow and turn-based games made it overthink: kaggle_43 cavebots);
+        'high' only when GGA_ACTOR_EFFORT=high or GGA_EFFORT_BY_GAME says so. auto: med, low while its replies take over 2 s until they are back under 1.5 s."""
+        fixed = EFFORT_BY_GAME.get(getattr(self, 'game_id', None) or '')
+        if fixed in ('low', 'med', 'high'):
+            return fixed
+        if EFFORT in ('low', 'high'):
+            return EFFORT
+        prev = getattr(self, 'effort', 'med')
+        if turn or self.nt.pace == 'slow':             # nothing (or little) moves while it thinks, but a long SEE overthinks: stay at med
+            eff = 'med'
+        else:
+            from lv.backend import TIMINGS
+            lat = TIMINGS['see'][-4:]
+            avg = sum(lat) / len(lat) if lat else 0.0
+            slow_replies = EFFORT == 'auto' and (avg > 2.0 or (prev == 'low' and avg > 1.5))      # 'auto' only: a short SEE while replies take over 2 s
+            eff = 'low' if slow_replies else 'med'
+        if eff != prev:
+            print(f'actor effort {prev} -> {eff} (pace {self.nt.pace}, turn-based {turn})', flush=True)
+        self.effort = eff
+        return eff
+
+    def _own_log(self):
+        """Inputs the model chose (grid units). The CPU scout fill-ins and scripted OCR actions have no mode: they say nothing about what the model's own commands did."""
+        return [e for e in self.log if 'mode' in e]
+
+    def _log_text(self, n):
+        """The last n own inputs, oldest first, with what followed on screen (the coach reads this). The newest one has only just started playing (the screenshot it was
+        answered with is the moment it landed), so it says so instead of 'no visible change'."""
+        rows = []
+        for e in self._own_log()[-n:]:
+            res = _result(e) if e['change'] is not None else 'just started playing, its effect shows from the next screenshot'
+            rows.append(f"  t={e['t']:.0f}s: {e['cmd'][:90]} -> {res}")
+        return '\n'.join(rows) if rows else '  (none yet)'
+
+    def _history_text(self, n=3):
+        """What the actor reads about its own last inputs: newest first, at most n lines, no SEE text (the actor copies it: kaggle_42), and a run of the same command
+        merged into one line. The newest line is still pending: its effect is not on the screenshot yet."""
+        rows = []                                                      # [command, times, times nothing changed, newest result, pending]
+        for e in reversed(self._own_log()):
+            pending = e['change'] is None
+            cmd, res = e['cmd'][:70], ('' if pending else _result(e))
+            if rows and not pending and not rows[-1][4] and rows[-1][0] == cmd:
+                rows[-1][1] += 1
+                rows[-1][2] += res == 'no visible change'
+            elif len(rows) == n:
+                break
+            else:
+                rows.append([cmd, 1, int(res == 'no visible change'), res, pending])
+        out = []
+        for cmd, k, none, res, pending in rows:
+            if pending:
+                out.append(f"  {cmd} -> just started playing, its effect shows from the next screenshot")
+            elif k == 1:
+                out.append(f"  {cmd} -> {res}")
+            else:
+                out.append(f"  {cmd} x{k} -> " + (f"no visible change {none} of {k} times" if none else f"the screen changed every time, the last time: {res}"))
+        return '\n'.join(out) if out else '  (none yet)'
+
+    def _click_zone(self, last=24, radius=60, need=6, small=0.06):
+        """A spot (x, y, clicks) of the 0-999 grid that the model clicked `need`+ times in its last `last` inputs while the screen changed under `small` each time (only a tooltip
+        or an error message). From behaviour only: the grid positions of its own click commands and the measured change."""
+        pts = [xy for e in self._own_log()[-last:] if e.get('change') is not None and e['change'] < small
+               for op in (e.get('ops') or []) if op.get('op') == 'click' for xy in [op['xy']]]       # single clicks only: rapid `clicks X Y N` is how a clicker game is played
+        best = max(((sum(abs(x - p[0]) <= radius and abs(y - p[1]) <= radius for p in pts), x, y) for x, y in pts), default=(0, 0, 0))
+        return (best[1], best[2], best[0]) if best[0] >= need else None
+
+    def _warnings(self, refused, skey):
+        w = []
+        if refused:
+            w.append(f'The game refused your previous input: {refused}')
+        if self.frozen >= 3:
+            w.append(f'The screen has not changed for {self.frozen} replies: your inputs are not working. '
+                     'Try something different (click a visible button, Enter, Space, other keys).')
+        if self._looping():
+            w.append('You repeated the same input 4 times with almost no effect. Change it.')
+        nothing = []                                  # inputs since the last visible change that changed nothing (only those with a result: the newest has none yet)
+        settled = [e for e in self._own_log() if e.get('result') is not None]
+        for e in reversed(settled):
+            if e['result'] != 'no visible change':
+                break
+            if e['cmd'] not in nothing and not e['mode'].endswith('empty'):
+                nothing.append(e['cmd'])
+        if nothing and settled[-1].get('result') == 'no visible change':
+            w.append('Since the last visible change these inputs changed nothing: ' + ' | '.join(c[:50] for c in nothing[:4])
+                     + '. Do not repeat them; try another input.')
+        zone = self._click_zone()
+        if zone:
+            w.append(f'You clicked within 60 units of ({zone[0]},{zone[1]}) {zone[2]} times and each time the screen changed only a little (a tooltip or message, not an effect). '
+                     'Unless a number or object on screen changed, nothing works there: read the message near the pointer, then choose a spot at least 150 units away or another kind of input.')
+        dead = sorted(self.noop.get(skey, ()))[:5]
+        if dead:
+            w.append('On this screen these inputs did nothing: ' + ' | '.join(d[:60] for d in dead))
+        return '\n'.join(w)
+
+    def _act_prompt(self, info, el, refused, skey):
+        text = [self._actor_brief(info)]                     # least changing first: the server reuses the cached start of the prompt, only the tail and the image are new each call
+        hack = hack_block(info)                              # HACK experiment only (lv/hack_prompts.py): hand-written text per game replaces the coach's block
+        if hack:                                             # HACK
+            text.append(hack)                                # HACK
+            self.brief_v = self._brief_version(hack, el)     # HACK
+        elif COACH:
+            ct = self._coach_for_actor()
+            self.brief_v = self._brief_version(ct, el)
+            if ct:
+                text.append(ct)
+        elif self.notes:
+            text.append(f'NOTES from your coach, written {el - self.notes_t:.0f} s ago from an older screenshot (the game moves on: if they disagree with the NOW screenshot, trust the screenshot):\n' + self.notes)
+        if self._memory():
+            text.append(self._memory())
+        text.append(self._time(info, el))
+        text.append('Your last inputs (newest first; the newest has only just started playing, so its effect is not on the screenshot yet):\n' + self._history_text(3))
+        if self.extra_lines:
+            text.append('More rules from your coach about how to play this game:' + chr(10) + chr(10).join('  - ' + l for l in self.extra_lines))
+        w = self._warnings(refused, skey)
+        if w:
+            text.append('WARNING: ' + w)
+        text.append('The screenshot (the next message) is NOW. Your commands:')
+        return '\n'.join(text)
+
+    def _self_check(self, text, info, el, image, skey):
+        from lv.core import _pick_line, parse_program     # core imports this module, so the command parser is imported when the check runs
+        """GGA_SELFCHECK (slow and turn-based games only): one more look at the actor's command before it is played. Replaced only by a command that parses."""
+        line = _pick_line(text or '').strip()
+        if not line:
+            return text
+        tried = sorted(self.noop.get(skey, ()))[:6]
+        ask = [self._actor_brief(info)]
+        if self.strategy:
+            ask.append('STRATEGY from your coach: ' + self.strategy)
+        if self.next_try:
+            ask.append('Idea to try next: ' + self.next_try)
+        ask.append('Recent inputs (oldest first):' + chr(10) + self._log_text(6))
+        if tried:
+            ask.append('Inputs that changed nothing on this screen: ' + '; '.join(tried))
+        ask.append('The screenshot (next message) is NOW. The player is about to play: ' + line)
+        reply = MANAGER.generate(SYSTEM_CHECK, [image], chr(10).join(ask), 'CHECK:', 48, 'check') or ''
+        m = re.search(r'FIX\s*:\s*([^\n]+)', reply)
+        verdict = 'fix' if m else 'ok'
+        if m:
+            fix = m.group(1).strip().strip('`')
+            if parse_program(fix):
+                self.nt.checks.append((round(el, 1), line[:60], 'FIX ' + fix[:60]))
+                return re.sub(r'ACT\s*:[^\n]*', lambda _m: 'ACT: ' + fix, text, count=1) if re.search(r'ACT\s*:', text) else text.rstrip() + chr(10) + 'ACT: ' + fix
+            verdict = 'fix (unusable)'
+        self.nt.checks.append((round(el, 1), line[:60], verdict))
+        return text

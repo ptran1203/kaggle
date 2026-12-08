@@ -209,6 +209,30 @@ def make_videos(out, progress=None, workers=4):
         print(f"  video failed for {f}")
 
 
+def prompt_lengths(out):
+    """Printed last: how long the prompts were, per run folder. Actor = every 'see'/'line' call (system prompt + text), coach = 'plan' calls; images are not
+    counted. Tokens are about chars / 4 (the server's own token counts are not logged), so compare runs with each other, not with a limit."""
+    rows = []
+    for f in sorted(out.rglob("calls.json")):
+        try:
+            data = json.loads(f.read_text(errors="replace"))
+        except ValueError:
+            continue
+        systems, calls = data.get("systems", {}), data.get("calls", [])
+        size = {}
+        for who, modes in (("actor", ("see", "line")), ("coach", ("plan",))):
+            n = [len(systems.get(c.get("system"), "")) + len(c.get("text") or "") for c in calls if c.get("mode") in modes]
+            size[who] = (len(n), sum(n) // len(n), max(n)) if n else (0, 0, 0)
+        rows.append((f.parent.name, size))
+    if not rows:
+        return
+    print("\nprompt length (chars of system + text, ~tokens = chars / 4)")
+    print(f"{'run':52s}{'actor calls':>12s}{'mean':>8s}{'max':>8s}{'~tok':>7s}{'coach calls':>13s}{'mean':>8s}{'max':>8s}{'~tok':>7s}")
+    for name, s in rows:
+        a, c = s["actor"], s["coach"]
+        print(f"{name[:51]:52s}{a[0]:>12d}{a[1]:>8d}{a[2]:>8d}{a[1] // 4:>7d}{c[0]:>13d}{c[1]:>8d}{c[2]:>8d}{c[1] // 4:>7d}")
+
+
 def main():
     runs = HERE / "runs"
     args = [a for a in sys.argv[1:] if not a.startswith("--") and not a.lower().endswith(".zip")]
@@ -255,6 +279,8 @@ def main():
         pl = d / "play.log"
         if pl.exists() and "Traceback" in pl.read_text(errors="replace"):
             print("    play.log has a Traceback:", pl)
+
+    prompt_lengths(out)
 
 
 if __name__ == "__main__":

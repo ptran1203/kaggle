@@ -231,12 +231,10 @@ def main():
               "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
     (run / "result.json").write_text(json.dumps(result, indent=1))
     (run / "config.json").write_text(json.dumps(envlog.snapshot(), indent=1))        # every GGA_* setting the agent read, defaults included
-    from lv.binds import BINDS
-    if BINDS.items:
-        (run / "binds.json").write_text(json.dumps(BINDS.as_dict(), indent=1))      # shortcuts the coach defined in-game
     gen = getattr(agent, "general", None)                  # the general agent of the last game: pace class, decision log, strategy versions, coach on/off, self-checks
     if gen is not None and getattr(gen, "nt", None) is not None and (gen.nt.all or gen.nt.pace_log):
-        gen.nt.dump(run / "coach_notes.json", {"game_model": gen.game_model, "journal": [e for _, e in gen.journal], "strategy": gen.strategy, "next_try": gen.next_try})
+        gen.nt.dump(run / "coach_notes.json", {"game_model": gen.game_model, "journal": [e for _, e in gen.journal], "strategy": gen.strategy, "next_try": gen.next_try,
+                                                       "brief_versions": gen.brief_versions, "trace": gen.trace_json()})
         result["pace_class"] = gen.nt.pace
         (run / "result.json").write_text(json.dumps(result, indent=1))
     tm = sys.modules.get("lv.backend")
