@@ -106,6 +106,12 @@ _VERBS = {'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 
           'drag', 'swipe', 'tap', 'press', 'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'type', 'skip', 'noop', 'continue'}
 
 
+def _land_s():
+    """Seconds from the screenshot to the moment the reply's inputs reach the game (the measured model call + the wait for the next 200 ms tick)."""
+    from lv.backend import TIMINGS
+    return (TIMINGS['see'][-1] if TIMINGS['see'] else 1.2) + 0.2
+
+
 def _pick_line(text):
     text = text.replace('`', ' ').replace('*', ' ')
     acts = [m.group(1) for m in re.finditer(r'ACT\s*:\s*([^\n]*)', text) if m.group(1).strip()]
@@ -491,6 +497,7 @@ def grid_overlay3(img):
     m = int(fs * 1.5) + 4
     out = Image.new('RGB', (w + 2 * m, h + 2 * m), (0, 0, 0))
     out.paste(Image.fromarray(np.clip(a, 0, 255).astype(np.uint8)), (m, m))
+    out.pic_box = (m, m, w, h)                                  # where the game picture sits inside the margin (the coach's input marks use it)
     d = ImageDraw.Draw(out)
     font = _font(fs)
     tw = int(3 * fs * 0.62)
@@ -981,7 +988,8 @@ class Agent(ActorMixin, CoachMixin):
         self.last_action = f'[{self.mode}] {cmd}'
         self.last_prog_s = _prog_seconds(ops)
         see = re.search(r'SEE:\s*(.*)', text or '') if self.mode.startswith('act') else None
-        entry = {'t': el, 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': see.group(1)[:140] if see else '', 'mode': self.mode,
+        said = see.group(1) if see else (re.sub(r'^\s*ACT\s*:\s*', '', (text or '').split('=>')[0]) if '=>' in (text or '') and self.mode.startswith('act') else '')
+        entry = {'t': el, 'land': el + _land_s(), 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': said[:140], 'mode': self.mode,
                  'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None}
         self.log.append(entry)
         if entry['brief']:

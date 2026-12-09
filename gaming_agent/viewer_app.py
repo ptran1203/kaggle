@@ -11,7 +11,7 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
-from draw_actions import ActionOverlay
+from lv.draw_actions import ActionOverlay
 
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"

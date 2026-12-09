@@ -622,6 +622,48 @@ def test_coach_examples_are_validated_replace_old_ones_and_reach_the_actor_block
         C.EXAMPLES = old
 
 
+def test_coach_sees_the_players_inputs_drawn_on_its_pictures_and_the_mistakes_with_their_words():
+    """GGA_COACH_OVERLAY: a copy of each coach picture carries the inputs of the 3 s before it, placed with the grid margin in mind. GGA_FIXES: the dead inputs with what the player said, and
+    the FIXES line becomes CORRECTIONS for the actor (none clears it)."""
+    from lv import coach as C, draw_actions as D
+    from lv.core import grid_overlay3, parse_program
+    pic = Image.new('RGB', (640, 400), (20, 20, 20))
+    gridded = grid_overlay3(pic)
+    m = gridded.pic_box[0]
+    assert gridded.pic_box == (m, m, 640, 400) and gridded.size == (640 + 2 * m, 400 + 2 * m)
+    old = C.COACH_OVERLAY, C.FIXES
+    try:
+        C.COACH_OVERLAY = C.FIXES = True
+        agent = core.Agent()
+        for t in (1.0, 5.0, 9.0, 12.0):
+            agent.frames.append((t, gridded.copy() if t == 12.0 else gridded))
+        agent.log.append({'mode': 'act', 't': 10.0, 'land': 11.5, 'cmd': 'click 500 500', 'ops': parse_program('click 500 500'), 'change': 0.0})
+        agent.log.append({'mode': 'act', 't': 11.0, 'land': 11.9, 'cmd': 'hold ArrowLeft 300', 'ops': parse_program('hold ArrowLeft 300'), 'change': None})
+        imgs = agent._plan_images(12.0)
+        now = imgs[-1][1]
+        cx, cy = m + 320, m + 200                                         # grid 500,500 inside the margin
+        assert now is not agent.frames[-1][1] and now.getpixel((cx, cy + 5)) != gridded.getpixel((cx, cy + 5)), 'an earlier click is a small ring with its age at the grid point'
+        assert gridded.getpixel((cx, cy + 5)) == agent.frames[0][1].getpixel((cx, cy + 5))             # the stored frames are untouched
+        assert now.getpixel((now.width // 2, now.height - 30)) != gridded.getpixel((now.width // 2, now.height - 30)), 'key caps at the bottom'
+        agent.trace[:] = [dict(t=3.0, see='PLAY button top-left', cmd='click 500 388', change=0.0, result='no visible change'),
+                          dict(t=5.0, see='PLAY button top-left', cmd='click 500 388', change=0.0, result='no visible change'),
+                          dict(t=7.0, see='the block', cmd='click 250 515', change=0.2, result='20% of the screen changed')]
+        mt = agent._mistakes_text(8.0)
+        assert mt.count('the player said: ') == 2 and 'PLAY button top-left' in mt and 'click 250 515' not in mt and mt.startswith('PLAYER MISTAKES')
+        agent.trace[:] = [dict(t=3.0, see='x', cmd='tap Space', change=0.3, result='30% of the screen changed')]
+        assert agent._mistakes_text(8.0) == ''
+        agent._read_plan('GAME: a game' + chr(10) + 'FIXES: when the PLAY button is not on screen -> it is gone -> instead dig a block', 9.0)
+        assert 'CORRECTIONS (' in agent._coach_for_actor() and 'instead dig a block' in agent._coach_for_actor()
+        agent._read_plan('FIXES: unchanged', 10.0)
+        assert 'instead dig a block' in agent._coach_for_actor()
+        agent._read_plan('FIXES: none', 11.0)
+        assert 'CORRECTIONS' not in agent._coach_for_actor()
+        C.COACH_OVERLAY = False
+        assert agent._plan_images(12.0)[-1][1] is agent.frames[-1][1]         # flag off: the stored picture itself
+    finally:
+        C.COACH_OVERLAY, C.FIXES = old
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

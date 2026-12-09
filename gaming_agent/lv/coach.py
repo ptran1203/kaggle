@@ -9,6 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
+from lv import draw_actions as _draw
 from lv import notes as _nt
 from lv.actor import COMMANDS, GRID_HELP, GRID_IGNORE, GRID_OVERLAY
 from lv.backend import MANAGER
@@ -19,6 +20,10 @@ COACH_STATE = os.environ.get('GGA_COACH_STATE', '0') == '1'   # the coach is giv
 PLAN_WORKER = ThreadPoolExecutor(max_workers=1)
 EXAMPLES = os.environ.get('GGA_EXAMPLES', '0') == '1'          # the coach also writes a few worked examples (situation => command) that the actor sees as few-shot
 EXAMPLES_MAX = 3
+COACH_OVERLAY = os.environ.get('GGA_COACH_OVERLAY', '0') == '1'   # the coach's pictures show the player's own inputs drawn on the game (lv/draw_actions.py), like the replay video
+FIXES = os.environ.get('GGA_FIXES', '0') == '1'                  # the coach is shown the player's mistakes with what the player said, finds why they went wrong and writes the corrections
+FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 2, each as "when <what the player sees or does> -> <why that fails> -> instead <the input to use, in words the player can carry out>"; '
+              'write none when no mistake there is left to correct (write unchanged when still right)\n')
 EXAMPLES_LINE = ('EXAMPLES: up to 3 worked examples of a good reply for situations that will come back in this game, separated by " || ", each as "<what the screen shows, by its look> => <the input>". '
                  'The input is written in the player\'s command language and nothing else: click X Y | rclick X Y | hover X Y [MS] | drag X Y X Y | tap KEY | hold KEY MS | wait MS, several joined by ";" (at most 3). '
                  'Use numbers for X Y only for things that stay where they are (a button, a HUD readout); for things that move, give the key and how long to hold. Take the situations from what you saw work in the log, never from an input that changed nothing (write unchanged when still right, or none)\n')
@@ -77,7 +82,7 @@ What to write:
 Genre hints (use only what fits):
 {TACTICS}
 
-Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS, EFFECTS, MOTION, START, STRATEGY, AVOID{', and EXAMPLES' if EXAMPLES else ''}, so write those as short direct instructions to the player; the other lines are your own notes.
+Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS, EFFECTS, MOTION, START, STRATEGY, AVOID{(', EXAMPLES' if EXAMPLES else '') + (', FIXES' if FIXES else '')}, so write those as short direct instructions to the player; the other lines are your own notes.
 GAME: what this game is, what you control, what the score counts and what ends or hurts a run (write unchanged when still right)
 CONTROLS: the inputs this game uses and what each does (keys, mouse buttons, menu buttons); leave out inputs that do nothing in play (write unchanged when still right)
 OBJECTS: what each kind of object LOOKS like (colour, shape, size): first the PLAYER (the thing that moves when an input is pressed), then up to 4 kinds of target, pickup, enemy, hazard, wall or exit; looks only, no positions, nothing about what they do (that is EFFECTS and MOTION) (write unchanged when still right)
@@ -91,7 +96,7 @@ NEXT: one input or idea you have not tried yet that the journal does not already
 STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
 START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
 AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
-{EXAMPLES_LINE if EXAMPLES else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
+{EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
 
 JOURNAL_MAX = 30 if _nt.ON else 14                       # lessons kept in the journal (GGA_NOTES keeps more: the coach checks them against the decision strips)
 SYSTEM_PROMPT_REVIEW = ('You are the coach of a player in a browser game. Read the prompt the player gets and the game model you built. Say what is wrong, missing or misleading for THIS game, as at most 3 lines, nothing else: '
@@ -217,6 +222,10 @@ class CoachMixin:
             for use in (self._brief_use_text(), self._input_use_text()):
                 if use:
                     text.append(use)
+        if COACH and FIXES:
+            mistakes = self._mistakes_text(el)
+            if mistakes:
+                text.append(mistakes)
         if COACH and COACH_STATE and (self.card_hist or self.score_all or self.input_stats):
             text.append(self._state_text(el))
         strips = []
@@ -239,6 +248,8 @@ class CoachMixin:
             text.append('WARNING: ' + w)
         ages = ', '.join(f'{el - t:.0f} s ago' for t, _ in imgs[:-1])
         text.append(f'Screenshots: {ages + ", " if ages else ""}and the LATEST (last), taken at game time {el:.0f} s. ' + self._coach_lag_text(el))
+        if COACH_OVERLAY:
+            text.append(_draw.LEGEND)
         from lv.backend import PLANNER
         applied = set()
         self.coach_applied = applied
@@ -324,7 +335,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|WIN|TEST)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|WIN|TEST)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -342,6 +353,12 @@ class CoachMixin:
             ex = _examples(fields.get('EXAMPLES', '')) if EXAMPLES else ''
             if ex:
                 self.game_model['EXAMPLES'] = ex                    # replaces the old ones; an empty or invalid reply keeps them
+            fx = fields.get('FIXES', '').strip() if FIXES else ''
+            if fx:
+                if fx.lower().strip('. ') in ('none', 'n/a', '?'):
+                    self.game_model.pop('FIXES', None)                 # nothing left to correct
+                elif fx.lower().strip('. ') != 'unchanged':
+                    self.game_model['FIXES'] = fx[:320]
             if fields.get('PACE') and self.game_model.get('PACE'):
                 self.nt.set_pace(self.game_model['PACE'], el)
             for k in ('WORKS', 'FAILS'):                    # new confirmed facts go to the journal, repeats are dropped
@@ -383,6 +400,8 @@ class CoachMixin:
         rows = [('OBJECTIVE', gm.get('GAME')), ('HOW TO PLAY', ' '.join(x for x in ((gm.get('CONTROLS') or '').rstrip('. ') + '.' if gm.get('CONTROLS') else '', move) if x)), ('START / RESTART', gm.get('START')), ('LOOK AT', gm.get('OBJECTS')),
                 ('WHAT THINGS DO', gm.get('EFFECTS')), ('HOW THINGS MOVE', gm.get('MOTION')), ('STRATEGY', self.strategy), ('AVOID', gm.get('AVOID'))]
         rows = [f'{k}: {v}' for k, v in rows if v]
+        if FIXES and gm.get('FIXES'):
+            rows.append('CORRECTIONS (mistakes you made earlier: when it happens, what to do instead): ' + gm['FIXES'])
         if EXAMPLES and gm.get('EXAMPLES'):
             rows.append('EXAMPLES (a situation of this game, then an input that fits it; use the numbers only for things that stay where they are):' + chr(10) + chr(10).join(f'- {e}' for e in gm['EXAMPLES'].split(' || ')))
         if not rows:
@@ -394,7 +413,7 @@ class CoachMixin:
         description lines (objective, look at) does not start a new version, or every card would. The text at the change is kept for the run notes and the review."""
         if not text:
             return None
-        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID', 'EXAMPLES'))]
+        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID', 'EXAMPLES', 'CORRECTIONS'))]
         key = chr(10).join(rules)
         if not self.brief_versions or self.brief_versions[-1].get('key') != key:
             self.brief_versions.append({'v': len(self.brief_versions) + 1, 't': round(el, 1), 'key': key, 'text': text})
@@ -510,6 +529,20 @@ class CoachMixin:
                 out.append(f'YOUR LAST THINKING (before the card written at {t:.0f}s; continue from it, do not start over):' + nl + th[:2500])
         return nl.join(out)
 
+    def _mistakes_text(self, el):
+        """The player's recent inputs that changed nothing (the last 3 in the last 45 s, repeated ones first), with what the player SAID it saw and wanted: the coach looks for the misreading
+        behind each one (clicked something that is not a target, read a button that is gone, copied the brief or an old input) and writes the correction. Only mistakes show the player's
+        words; the rest of the coach's inputs stay free of them."""
+        done = [e for e in self.trace if e.get('change') is not None and el - e['t'] <= 45]
+        dead = [e for e in done if e.get('result') == 'no visible change' or str(e.get('result') or '').startswith('a tiny change')]
+        repeated = [e for a, e in zip(done, done[1:]) if e in dead and a['cmd'] == e['cmd']]
+        picked = sorted({id(e): e for e in (repeated[-2:] + dead[-3:])}.values(), key=lambda e: e['t'])[-3:]
+        if not picked:
+            return ''
+        rows = [f"  t={e['t']:.0f}s " + (f"the player said: \"{e['see'][:150]}\" | " if e.get('see') else '') + f"it played: {e['cmd'][:80]} | what followed: {(e.get('result') or '?')[:70]}" for e in picked]
+        return ('PLAYER MISTAKES (recent inputs that changed nothing or repeated one that did nothing; what the player said it saw and wanted, what it played, what followed). For each: why did it go wrong '
+                '(what did the player misread, aim at something that is not a target, copy from the brief or from its last input?) and what should it do instead?' + chr(10) + chr(10).join(rows))
+
     def _plan_images(self, el):
         frames = list(self.frames)
         now = frames[-1]
@@ -518,4 +551,14 @@ class CoachMixin:
             older = [f for f in frames[:-1] if f[0] <= el - age + 0.6]
             if older and all(older[-1][0] != c[0] for c in chosen):
                 chosen.append(older[-1])
-        return chosen + [now]
+        chosen.append(now)
+        if COACH_OVERLAY:                                   # a copy of each picture with the player's inputs of the 3 s before it drawn on it
+            entries = [(e['land'], e['ops']) for e in self._own_log() if e.get('ops') and e.get('land')]
+            marked = []
+            for t, im in chosen:
+                c = im.copy()
+                c.pic_box = _draw.pic_box(im)
+                _draw.draw_trail(c, entries, t)
+                marked.append((t, c))
+            chosen = marked
+        return chosen

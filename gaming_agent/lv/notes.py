@@ -25,6 +25,7 @@ SELFCHECK = os.environ.get('GGA_SELFCHECK', '0') == '1'            # slow / turn
 PROMPT_REVIEW = os.environ.get('GGA_PROMPT_REVIEW', '0')           # 0 | log (the coach's suggested prompt lines are only saved) | apply (added lines go into the actor prompt)
 DETAIL = 15
 THUMB = (224, 140)
+OVERLAY = os.environ.get('GGA_COACH_OVERLAY', '0') == '1'      # strips: draw the decision's input on the 'before' picture
 KEEP = 150                  # decisions that keep their pictures (older ones keep the text only, unless pinned)
 PIN_MAX = 40
 CLASSES = ('fast', 'medium', 'slow', 'turn')
@@ -307,6 +308,10 @@ class Notes:
 
     def strip_image(self, rec, score_all):
         a, b = Image.open(io.BytesIO(rec['before'])).convert('RGB'), Image.open(io.BytesIO(rec['after'])).convert('RGB')
+        if OVERLAY:                                                   # the input of this decision drawn on the LEFT picture, where it lands on the game (lv/draw_actions.py)
+            from lv.core import parse_program
+            from lv.draw_actions import draw_ops
+            draw_ops(a, parse_program(rec['cmd']), box=(0, 0, a.width, a.height))
         w, h = THUMB
         img = Image.new('RGB', (2 * w + 8, h + 14), (20, 20, 26))
         img.paste(a, (0, 14))

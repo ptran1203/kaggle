@@ -195,3 +195,61 @@ class ActionOverlay:
                 ff = f if len(lab) <= 2 else _font(max(10, f.size * 3 // 4))
                 d.text((x + w / 2, y + cap / 2), lab, fill=(20, 20, 30, 255), font=ff, anchor="mm")
             x += w + 8
+
+
+# ---- static marks from a command (for the coach's pictures) --------------------------------------------------
+# The video draws what is being played at one instant (ActionOverlay). The coach sees only a few still pictures, so it gets the commands themselves: where they land on the 0-999 grid
+# the player reads, drawn on the picture. `box` is the game area inside the image (x0, y0, w, h in pixels): the grid pictures keep it in `pic_box` (a black margin holds the numbers).
+_HELPER = ActionOverlay()
+LEGEND = ('Marks drawn on the pictures: the player\'s own inputs, where they land on the game. lime ring+cross = left click, magenta = right click, yellow ring = pointer hover, orange filled = mouse held, '
+          'cyan arrow = drag, key caps at the bottom = keys (Tap or Hold). A ring with a time (-1.2s) is an earlier input, that many seconds before the picture. The marks are not part of the game.')
+
+
+def pic_box(img):
+    return getattr(img, 'pic_box', None) or (0, 0, img.width, img.height)
+
+
+def _grid_px(box, gx, gy):
+    return box[0] + gx * (box[2] - 1) / 999, box[1] + gy * (box[3] - 1) / 999
+
+
+def draw_ops(img, ops, box=None, age=None, keys=True):
+    """Draw the commands `ops` (lv.core.parse_program output, grid coordinates) on img. age: seconds before the picture (a small ghost ring with that time) or None (a full mark)."""
+    box = box or pic_box(img)
+    d = ImageDraw.Draw(img, 'RGBA')
+    unit = max(4, int(box[2] / 90))
+    f = _font(max(11, unit * 3 // 2))
+    held, any_key = {}, False
+    for op in ops or []:
+        kind, xy = op.get('op'), op.get('xy')
+        if xy and kind in ('click', 'clicks', 'move', 'drag', 'hold'):
+            x, y = _grid_px(box, *xy)
+            col = RIGHT if op.get('b') == 'right' else LEFT if kind in ('click', 'clicks') else HOVER if kind == 'move' else DRAG if kind == 'drag' else HOLD
+            if age is not None:
+                r = unit * 0.8
+                d.ellipse([x - r, y - r, x + r, y + r], outline=col + (230,), width=2)
+                d.text((x + r + 2, y - r), f'-{age:.1f}s', fill=col + (255,), font=f, stroke_width=2, stroke_fill=(0, 0, 0))
+            elif kind == 'drag':
+                x2, y2 = _grid_px(box, *op['xy2'])
+                d.line([x, y, x2, y2], fill=DRAG + (255,), width=3)
+                _HELPER._dot(d, x, y, max(3, unit // 2), DRAG)
+                _HELPER._dot(d, x2, y2, max(3, unit // 2), DRAG)
+            else:
+                _HELPER._ring(d, x, y, unit * (1.0 if kind != 'move' else 0.8), col, fill=(kind == 'hold'))
+                lab = {'click': 'right click' if op.get('b') == 'right' else 'click', 'clicks': f"clicks x{op.get('n')}", 'move': 'hover', 'hold': 'hold', 'drag': 'drag'}[kind]
+                d.text((x + unit * 0.9, y - unit * 1.3), lab, fill=col + (255,), font=f, stroke_width=2, stroke_fill=(0, 0, 0))
+        for k in (op.get('keys') or ([op['key']] if op.get('key') else [])):
+            held[k] = max(held.get(k, 0), (op.get('ms') or 0) / 1000 if kind == 'hold' else 0)
+            any_key = True
+    if keys and any_key and age is None:
+        longest = max(held.values())
+        _HELPER._keys(d, img, list(held), held, longest, longest, max(6, int(box[2] / 40)))
+
+
+def draw_trail(img, entries, t_frame, window=3.0, keep=3):
+    """entries: [(landing time, ops)]. Draw the ones that landed in the `window` s before this picture (the newest in full, earlier ones as small ghost rings with their age). Returns how many were drawn."""
+    box = pic_box(img)
+    recent = [(t, ops) for t, ops in entries if t_frame - window < t <= t_frame][-keep:]
+    for i, (t, ops) in enumerate(recent):
+        draw_ops(img, ops, box, age=None if i == len(recent) - 1 else t_frame - t)
+    return len(recent)

@@ -1,9 +1,9 @@
-"""Offline tests for draw_actions.py (what is drawn on a replay frame). Run from gaming_agent/:  python tests/test_draw_actions.py"""
+"""Offline tests for lv/draw_actions.py (what is drawn on a replay frame). Run from gaming_agent/:  python tests/test_draw_actions.py"""
 import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from PIL import Image
-import draw_actions as D
+from lv import draw_actions as D
 
 BG = (20, 20, 20)
 
