@@ -6,6 +6,7 @@ Owns its prompts (the command language, the SEE forms per effort level, the syst
 import os
 import re
 
+from lv import see_forms
 from lv.backend import MANAGER, SEE_FORM, WHY, restrict
 from lv.common import COACH, _result
 from lv.hack_prompts import hack_block          # HACK experiment only, see lv/hack_prompts.py
@@ -86,11 +87,7 @@ _SEE_PLAIN = ('Reply with exactly two lines. SEE: at most 20 words, in this orde
             'the ONE thing in your way or that hurts you, and where; then "so <your move>, because <what it changes>". Name only these two things, never a list of what is on screen. '
             'Use top, bottom, left and right, never north, south, east or west. If an earlier input in your recent inputs changed nothing, or the same input was tried two or more times with little change, say so and choose a different kind of input. '
             'ACT: ONE line of commands that does exactly what you said.')       # the plain SEE instruction (the medium effort level)
-_SEE_OPTIONS = ('Reply with exactly two lines. Line 1 has three parts: "SEE: <state, few words> | OPTIONS: <2 or 3 candidate targets or actions, each one thing with its cost and its gain, separated by ;> | PICK: <one of them>, because <the reason, tied to the score rule or to a risk>". '
-                'For what you will aim at, give its position as two numbers from the grid. Use top, bottom, left and right, never north, south, east or west. '
-                'If an earlier input changed nothing, or the same input was tried two or more times with little change, one option must be a different kind of input. '
-                'Line 2: "ACT: <ONE line of commands that moves toward the pick>".')        # GGA_SEE_FORM=options
-_SEE_MED = _SEE_OPTIONS if SEE_FORM == 'options' else _SEE_PLAIN                        # the SEE instruction in use (the medium effort level)
+_SEE_MED = see_forms.get(SEE_FORM).instruction if SEE_FORM else _SEE_PLAIN                 # the SEE instruction in use (the medium effort level); GGA_SEE_FORM=<name> picks a form from lv/see_forms.py
 _WHY_TEXT = ('Reply with ONE line in the form "ACT: <reason> => <command>". The reason comes first, at most 20 words, no numbering: the thing you go for or avoid, '
              'where it is (top, bottom, left, right; for what you click or aim at, also its position as two numbers read from the grid), and what the command will change. Then " => " and ONE command that does what the reason says. '
              'Add a second reason and command only for a fixed sequence that runs in order. Use top, bottom, left and right, never north, south, east or west. '

@@ -10,6 +10,8 @@ Override files with GGA_GGUF / GGA_MMPROJ, the binary with GGA_LLAMA_SERVER.
 import atexit, base64, io, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
 
+from lv import see_forms as _see_forms
+
 HERE = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("GGA_LLAMA_PORT", "8891"))
 ADDRESS = f"http://127.0.0.1:{PORT}"
@@ -38,23 +40,19 @@ printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
 SEE_TAIL = (
     'root ::= seen "\\n" "ACT: " program\n'
     "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}\n")
-# GGA_SEE_FORM=options: the medium SEE line is "<state> | OPTIONS: <2-3 candidates with cost and gain> | PICK: <one>, because <reason>" (low and high keep the plain SEE line)
+# GGA_SEE_FORM=<name>: the medium SEE line takes another shape (lv/see_forms.py); low and high effort keep the plain SEE line
 SEE_FORM = os.environ.get("GGA_SEE_FORM", "")
-OPTIONS_TAIL = (
-    'root ::= seen "\\n" "ACT: " program\n'
-    'seen ::= state " | OPTIONS: " opts " | PICK: " pick\n'
-    "state ::= [a-zA-Z0-9 ,.:'()/%+-]{1,100}\n"
-    "opts ::= [a-zA-Z0-9 ,.:;'()/%+-]{1,220}\n"
-    "pick ::= [a-zA-Z0-9 ,.:'()/%+-]{1,160}\n")
-SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (OPTIONS_TAIL if SEE_FORM == "options" else SEE_TAIL)
+_see_forms.get(SEE_FORM)                                  # a typo in the name stops here, it does not run the plain form
+SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (_see_forms.get(SEE_FORM).tail if SEE_FORM else SEE_TAIL)
 # actor effort levels: (characters allowed in the SEE line, extra tokens for it); med is the long-standing default
-SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", "150" if SEE_FORM == "options" else "90"))), "high": (600, 240)}
+SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", str(_see_forms.get(SEE_FORM).tokens if SEE_FORM else 90)))), "high": (600, 240)}
 _SEE_EXTRA = [SEE_LEVELS["med"][1]]
 
 
 def see_tail(chars):
-    if SEE_FORM == "options" and chars == SEE_LEVELS["med"][0]:
-        return OPTIONS_TAIL
+    form = _see_forms.get(SEE_FORM)
+    if form and chars == SEE_LEVELS["med"][0]:
+        return form.tail
     return SEE_TAIL.replace("{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}", "{1,%d}" % chars)
 
 
@@ -108,6 +106,7 @@ def _build_plain(keys, mouse, turn=False, see_chars=None):
     return act, see
 
 
+_LEAD = ["ACT: " if WHY else (_see_forms.get(SEE_FORM).lead if SEE_FORM else "SEE: ")]
 _GRAMMARS = _build(None, True)
 _RESTRICT = [None]
 
@@ -119,6 +118,8 @@ def restrict(keys=None, mouse=True, turn=False, effort="med"):
     if _RESTRICT[0] != args:
         _RESTRICT[0] = args
         _SEE_EXTRA[0] = SEE_LEVELS[effort][1]
+        form = _see_forms.get(SEE_FORM)
+        _LEAD[0] = "ACT: " if WHY else (form.lead if form and effort == "med" else "SEE: ")
         _GRAMMARS = _build(keys, mouse, turn, SEE_LEVELS[effort][0])
 
 
@@ -301,7 +302,7 @@ class VisualBackend:
             self.last_reply = result["content"].strip()
             return self.last_reply
         if mode == "see":
-            lead = "ACT: " if WHY else "SEE: "                 # GGA_WHY: the reasons stand after the commands, no SEE line
+            lead = _LEAD[0]                                    # "SEE: ", or "ACT: " for GGA_WHY and the why forms (the reason stands before the commands, no SEE line)
             prefix = action_prefix(system, text, self.marker, len(frames), lead=lead, effort=effort, thought=thought)
             result = server_json("/completion", dict(
                 prompt=dict(prompt_string=prefix, multimodal_data=frames),

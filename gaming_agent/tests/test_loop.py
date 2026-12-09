@@ -565,23 +565,37 @@ def test_why_grammar_puts_a_reason_after_every_command_and_has_no_see_line():
     assert '>' not in g.split('reason ::= ')[1].split(chr(10))[0].split(']')[0], 'the reason must not be able to write the arrow'
 
 
-def test_options_see_form_grammar_prompt_and_reply_parse():
-    """GGA_SEE_FORM=options: SEE | OPTIONS | PICK on line 1 for the medium effort only; the ACT line still parses."""
-    from lv import backend as B, actor as A
+def test_see_forms_grammar_prompt_lead_and_reply_parse():
+    """GGA_SEE_FORM=<name>: the form's grammar and lead for the medium effort only; every form's sample reply parses; a typo in the name is an error."""
+    from lv import backend as B, actor as A, see_forms as F
     from lv.core import parse_program, _pick_line
     old = B.SEE_FORM
     try:
-        B.SEE_FORM = 'options'
-        med = B.see_tail(B.SEE_LEVELS['med'][0])
-        assert 'OPTIONS: ' in med and 'PICK: ' in med and 'root ::= seen "\\n" "ACT: " program' in med
-        assert 'OPTIONS' not in B.see_tail(B.SEE_LEVELS['low'][0]) and 'OPTIONS' not in B.see_tail(B.SEE_LEVELS['high'][0])
+        for name, form in F.FORMS.items():
+            B.SEE_FORM = name
+            assert B.see_tail(B.SEE_LEVELS['med'][0]) == form.tail and 'root ::=' in form.tail and 'program' in form.tail, name
+            assert B.see_tail(B.SEE_LEVELS['low'][0]) == B.SEE_TAIL.replace('{1,260}', '{1,140}') and B.see_tail(B.SEE_LEVELS['high'][0]) != form.tail, name     # low and high keep the plain SEE line
+            assert form.instruction.rstrip().endswith('.') or form.instruction.rstrip().endswith('300'), name
         B.SEE_FORM = ''
         assert 'OPTIONS' not in B.see_tail(B.SEE_LEVELS['med'][0])
     finally:
         B.SEE_FORM = old
-    assert 'OPTIONS:' in A._SEE_OPTIONS and 'PICK:' in A._SEE_OPTIONS and 'ACT:' in A._SEE_OPTIONS
-    reply = 'SEE: battery 14, floor 1 | OPTIONS: go left to the flower, cost 2 moves gain energy; go up to the stairs, cost 5 moves gain floor | PICK: left, because the battery is low\nACT: tap ArrowLeft'
-    assert _pick_line(reply) == 'tap ArrowLeft' and parse_program(reply)
+    assert 'OPTIONS:' in F.FORMS['options'].instruction and F.FORMS['why_chain'].lead == 'ACT: ' and all(f.lead == 'SEE: ' for n, f in F.FORMS.items() if n != 'why_chain')
+    try:
+        F.get('typo')
+        raise AssertionError('should raise')
+    except ValueError:
+        pass
+    sample = {'options': 'SEE: battery 14 | OPTIONS: left to the flower, cost 2 gain energy; up to the stairs, cost 5 gain floor | PICK: left, because battery is low' + chr(10) + 'ACT: tap ArrowLeft',
+              'why_chain': 'ACT: the menu needs two clicks in order => click 500 388; wait 300; click 500 400',
+              'locate': 'ME: x 600-660, y 730-760 | GOAL: the stairs at x 470-510, y 590-630 | MOVE: up 140 and left 130' + chr(10) + 'ACT: tap ArrowLeft',
+              'screen_first': 'the green block left of the tunnel at 250 515, a wall on the right' + chr(10) + 'ACT: click 250 515',
+              'plan2': 'tunnel end at 250 515 | PLAN: first dig the block, then build' + chr(10) + 'ACT: click 250 515',
+              'rule_first': 'RULE: dig toward the east | NOW: the block at x 250 y 515, dig it' + chr(10) + 'ACT: click 250 515'}
+    assert set(sample) == set(F.FORMS)
+    for name, reply in sample.items():
+        assert parse_program(reply), name
+    assert _pick_line(sample['options']) == 'tap ArrowLeft' and len(parse_program(sample['why_chain'])) == 3
 
 
 def test_coach_examples_are_validated_replace_old_ones_and_reach_the_actor_block():

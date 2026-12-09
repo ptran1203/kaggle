@@ -94,6 +94,7 @@ def build():
         shutil.copy(ROOT / f, code / f)
     for f in (ROOT / "lv").glob("*.py"):
         shutil.copy(f, code / "lv" / f.name)
+    shutil.copytree(ROOT / "replay", code / "replay", ignore=shutil.ignore_patterns("__pycache__"))     # prompt replay experiment + its bundle of logged cases
     (code / "dataset-metadata.json").write_text(json.dumps(
         {"title": CODE_SLUG, "id": f"{USER}/{CODE_SLUG}", "licenses": [{"name": "CC0-1.0"}]}, indent=1))
     shutil.copy(HERE / "exp_run.py", code / "exp_run.py")
