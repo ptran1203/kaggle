@@ -122,12 +122,12 @@ def test_actor_gets_only_what_matters_from_the_coach():
         agent.pending[0].result(15)
         run(agent, 12, t0=2.0)
         last = [t for m, t in model.calls if m == 'see'][-1]
-        heads = ('OBJECTIVE: dodge the blocks', 'HOW TO PLAY: arrows move. Movement: one tap moves 40 px', 'START / RESTART: press Space to start or restart', 'LOOK AT: player is a white square; blocks are red',
-                 'WHAT THINGS DO: red blocks take one of 3 lives, yellow stars give +10 score', 'HOW THINGS MOVE: red blocks fall from the top at medium speed',
-                 'STRATEGY: stay left of the blocks', 'AVOID: do not touch the red blocks')
+        heads = ('THE GAME: dodge the blocks. arrows move. Movement: one tap moves 40 px.', 'Start / restart: press Space to start or restart.', 'Look at: player is a white square; blocks are red.',
+                 'red blocks take one of 3 lives, yellow stars give +10 score.', 'red blocks fall from the top at medium speed.', 'PLAN: stay left of the blocks.', 'Avoid: do not touch the red blocks.')
         for head in heads:
             assert head in last, (head, last)
-        assert [last.index(h) for h in heads] == sorted(last.index(h) for h in heads), 'order: objective, how to play, look at, strategy, avoid'
+        assert [last.index(h) for h in heads] == sorted(last.index(h) for h in heads), 'order: the game, then the plan'
+        assert last.count(chr(10) + 'THE GAME:') == 1 and last.count(chr(10) + 'PLAN:') == 1
         for banned in ('JOURNAL', 'WORKS', 'FAILS', 'METRICS', 'Score readings', 'idea to try next', 'GAME MODEL'):
             assert banned not in last, (banned, last)
     finally:
@@ -649,11 +649,16 @@ def test_coach_sees_the_players_inputs_drawn_on_its_pictures_and_the_mistakes_wi
                           dict(t=5.0, see='PLAY button top-left', cmd='click 500 388', change=0.0, result='no visible change'),
                           dict(t=7.0, see='the block', cmd='click 250 515', change=0.2, result='20% of the screen changed')]
         mt = agent._mistakes_text(8.0)
-        assert mt.count('the player said: ') == 2 and 'PLAY button top-left' in mt and 'click 250 515' not in mt and mt.startswith('PLAYER MISTAKES')
+        assert mt.count('the player said: ') == 2 and 'PLAY button top-left' in mt and 'click 250 515' not in mt and mt.startswith('PLAYER MISTAKES') and '(a) YOUR OWN MODEL' in mt and '(b) A MESSAGE' in mt and '(c) The aim' in mt
         agent.trace[:] = [dict(t=3.0, see='x', cmd='tap Space', change=0.3, result='30% of the screen changed')]
         assert agent._mistakes_text(8.0) == ''
         agent._read_plan('GAME: a game' + chr(10) + 'FIXES: when the PLAY button is not on screen -> it is gone -> instead dig a block', 9.0)
         assert 'CORRECTIONS (' in agent._coach_for_actor() and 'instead dig a block' in agent._coach_for_actor()
+        blk = agent._coach_for_actor()
+        assert blk.count(chr(10)) <= 3 and 'THE GAME: a game.' in blk, blk
+        for i in range(8):                                                   # the same dead click again and again: the coach's corrections speak, not a second warning
+            agent.log.append({'mode': 'act', 't': 20.0 + i, 'land': 20.5 + i, 'cmd': 'click 500 540', 'ops': parse_program('click 500 540'), 'change': 0.0, 'result': 'no visible change'})
+        assert 'clicked within' in agent._warnings(None, 'k') and not agent._warnings(None, 'k', actor=True)
         agent._read_plan('FIXES: unchanged', 10.0)
         assert 'instead dig a block' in agent._coach_for_actor()
         agent._read_plan('FIXES: none', 11.0)
@@ -662,6 +667,41 @@ def test_coach_sees_the_players_inputs_drawn_on_its_pictures_and_the_mistakes_wi
         assert agent._plan_images(12.0)[-1][1] is agent.frames[-1][1]         # flag off: the stored picture itself
     finally:
         C.COACH_OVERLAY, C.FIXES = old
+
+
+def test_tuner_parses_its_reply_and_sets_look_write_think_for_one_game():
+    """GGA_TUNER: the tuning agent's three lines become the picture size, the SEE effort and the hidden thinking of this game only; a fast game never thinks first; a bad reply changes nothing."""
+    from lv import tuner as T, backend as B
+    assert T.parse('LOOK: large\nWRITE: low\nTHINK: high\nWHY: tiny sprites') == {'look': 'large', 'write': 'low', 'think': 'high'}
+    assert T.parse('LOOK: huge\nWRITE: med') == {'write': 'med'} and T.parse('') == {} and T.parse('LOOK: Small') == {'look': 'small'}
+    old = T.TUNE
+    try:
+        T.TUNE = True
+        agent, model = make_agent([CARD_FAST], plan_every=5.0)
+        orig = MANAGER.generate
+        MANAGER.generate = lambda *a, **k: 'LOOK: large\nWRITE: low\nTHINK: high\nWHY: x' if (a[5] if len(a) > 5 else k.get('mode')) == 'tune' else orig(*a, **k)
+        B.TIMINGS['see'][:] = [1.0] * 6
+        try:
+            assert agent.tuned == {}
+            run(agent, 12)
+            for _ in range(50):
+                if agent.tune_log:
+                    break
+                time.sleep(0.1)
+            run(agent, 2, t0=12.0)
+            assert agent.tune_log, 'the tuner ran after the first card'
+            assert agent.tuned.get('side') == 1008 and agent.tuned.get('effort') == 'low', agent.tuned
+            assert agent._actor_effort(False) == 'low'
+            assert agent.tuned.get('think') == ('' if agent.nt.pace == 'fast' else '0.7')
+            assert agent.frames[-1][1].size[0] >= 1000 or agent.frames[-1][1].size[1] >= 1000 or max(agent.frames[-1][1].size) >= 1008, 'the picture follows the tuned size'
+            agent._new_game()
+            assert agent.tuned == {} and B._THINK[0] == B.ACT_THINK, 'a new game starts untuned'
+        finally:
+            MANAGER.generate = orig
+            B.TIMINGS['see'][:] = []
+            done(agent)
+    finally:
+        T.TUNE = old
 
 
 if __name__ == '__main__':

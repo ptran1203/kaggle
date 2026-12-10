@@ -22,8 +22,9 @@ EXAMPLES = os.environ.get('GGA_EXAMPLES', '0') == '1'          # the coach also 
 EXAMPLES_MAX = 3
 COACH_OVERLAY = os.environ.get('GGA_COACH_OVERLAY', '0') == '1'   # the coach's pictures show the player's own inputs drawn on the game (lv/draw_actions.py), like the replay video
 FIXES = os.environ.get('GGA_FIXES', '0') == '1'                  # the coach is shown the player's mistakes with what the player said, finds why they went wrong and writes the corrections
-FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 2, each as "when <what the player sees or does> -> <why that fails> -> instead <the input to use, in words the player can carry out>"; '
-              'write none when no mistake there is left to correct (write unchanged when still right)\n')
+FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 3, written to the player ("you"), each as: what you did (the exact input and where, in the player\'s words), what it did to the screen, '
+              'why it is wrong, then "instead" with the exact input to use and one example of it from this screen (a command in the player\'s language aimed at a named thing you can see). Be concrete so the player knows how to play it right; '
+              'write none when no mistake there is left to correct (write unchanged when still right). When the cause is your own wrong model, fix OBJECTS or GAME and say so in the correction\n')
 EXAMPLES_LINE = ('EXAMPLES: up to 3 worked examples of a good reply for situations that will come back in this game, separated by " || ", each as "<what the screen shows, by its look> => <the input>". '
                  'The input is written in the player\'s command language and nothing else: click X Y | rclick X Y | hover X Y [MS] | drag X Y X Y | tap KEY | hold KEY MS | wait MS, several joined by ";" (at most 3). '
                  'Use numbers for X Y only for things that stay where they are (a button, a HUD readout); for things that move, give the key and how long to hold. Take the situations from what you saw work in the log, never from an input that changed nothing (write unchanged when still right, or none)\n')
@@ -70,6 +71,8 @@ You get: the brief, your GAME MODEL and JOURNAL from earlier cards (correct them
 - Check the STRATEGY against how the brief defines the score: never plan what would make it smaller. The brief lists screens the game MAY show; treat a screen as shown only when a screenshot shows it.
 - Check your own rules against HOW YOUR BRIEF WAS USED and MOST USED INPUTS: a rule the player does not follow (the inputs it uses most do not match the rule), or whose inputs changed nothing, is not working. Rewrite it as something the player can do with its commands, or drop it.
 - If WORKS has been empty for two cards, the STRATEGY must name one experiment that changes the KIND of target (not only its position) and what to look at to judge it.
+- Find the PLAYER from the log: after an input the log says where the screen changed ("mostly around (x,y)"). The player is the object that moves there: look at that spot on the screenshots before you describe the player, and never swap it with a fixed object (stairs, door, exit, pickup). Write "player: unsure" when you cannot tell.
+- A run has ended only when the screen shows an end screen (game over, results, a restart prompt) or the counters show it. A one-line message in a corner or log strip is not an end: never tell the player to restart because of it.
 - Judge the PACE from the log, not from guesses: a game that changes by itself while nobody presses anything is real-time; a game whose screen stays completely still until a key is pressed, then changes once and stops, is turn-based.
 
 What to write:
@@ -358,7 +361,7 @@ class CoachMixin:
                 if fx.lower().strip('. ') in ('none', 'n/a', '?'):
                     self.game_model.pop('FIXES', None)                 # nothing left to correct
                 elif fx.lower().strip('. ') != 'unchanged':
-                    self.game_model['FIXES'] = fx[:320]
+                    self.game_model['FIXES'] = fx[:700]
             if fields.get('PACE') and self.game_model.get('PACE'):
                 self.nt.set_pace(self.game_model['PACE'], el)
             for k in ('WORKS', 'FAILS'):                    # new confirmed facts go to the journal, repeats are dropped
@@ -394,27 +397,31 @@ class CoachMixin:
         return 'ACT: ' + fields.get('ACT', '')
 
     def _coach_for_actor(self):
-        """The only coach text the actor reads: objective, how to play, how to start or restart, what to look at, the strategy and what to avoid. The coach's own notes (journal, next idea, metrics, score readings) stay with the coach."""
+        """The only coach text the actor reads, in three parts: THE GAME (objective, controls, start, looks, effects, motion), PLAN (strategy, what to avoid) and CORRECTIONS (its own earlier mistakes
+        with what to do instead; GGA_FIXES). The coach's own notes (journal, next idea, metrics, score readings) stay with the coach."""
         gm = self.game_model
         move = ('Movement: ' + self.move_fact) if self.move_fact else ''
-        rows = [('OBJECTIVE', gm.get('GAME')), ('HOW TO PLAY', ' '.join(x for x in ((gm.get('CONTROLS') or '').rstrip('. ') + '.' if gm.get('CONTROLS') else '', move) if x)), ('START / RESTART', gm.get('START')), ('LOOK AT', gm.get('OBJECTS')),
-                ('WHAT THINGS DO', gm.get('EFFECTS')), ('HOW THINGS MOVE', gm.get('MOTION')), ('STRATEGY', self.strategy), ('AVOID', gm.get('AVOID'))]
-        rows = [f'{k}: {v}' for k, v in rows if v]
+        def join(*parts):
+            return ' '.join(p.strip() if p.strip()[-1] in '.!?' else p.strip() + '.' for p in parts if p and p.strip())
+        game = join(gm.get('GAME'), gm.get('CONTROLS'), move, ('Start / restart: ' + gm['START']) if gm.get('START') else '', ('Look at: ' + gm['OBJECTS']) if gm.get('OBJECTS') else '', gm.get('EFFECTS'), gm.get('MOTION'))
+        plan = join(self.strategy, ('Avoid: ' + gm['AVOID']) if gm.get('AVOID') else '')
+        rows = [f'{k}: {v}' for k, v in (('THE GAME', game), ('PLAN', plan)) if v]
         if FIXES and gm.get('FIXES'):
-            rows.append('CORRECTIONS (mistakes you made earlier: when it happens, what to do instead): ' + gm['FIXES'])
+            rows.append('CORRECTIONS (your own mistakes so far: what you did wrong, why, and what to do instead): ' + gm['FIXES'])
         if EXAMPLES and gm.get('EXAMPLES'):
             rows.append('EXAMPLES (a situation of this game, then an input that fits it; use the numbers only for things that stay where they are):' + chr(10) + chr(10).join(f'- {e}' for e in gm['EXAMPLES'].split(' || ')))
         if not rows:
             return ''
-        return 'FROM YOUR COACH (what matters in play; where it disagrees with the NOW screenshot, trust the screenshot):' + chr(10) + chr(10).join(rows)
+        return 'FROM YOUR COACH (trust the screenshot where they disagree):' + chr(10) + chr(10).join(rows)
 
     def _brief_version(self, text, el):
         """Number of the coach block the actor reads now: a new number whenever its RULE lines change (how to play, start, strategy, avoid). Rewording the
         description lines (objective, look at) does not start a new version, or every card would. The text at the change is kept for the run notes and the review."""
         if not text:
             return None
-        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID', 'EXAMPLES', 'CORRECTIONS'))]
-        key = chr(10).join(rules)
+        rules = [l for l in text.split(chr(10)) if l.startswith(('HOW TO PLAY', 'START', 'STRATEGY', 'AVOID', 'PLAN', 'EXAMPLES', 'CORRECTIONS'))]
+        gm = self.game_model
+        key = chr(10).join(rules + ([f"{gm.get('CONTROLS', '')} {gm.get('START', '')}"] if any(l.startswith('THE GAME') for l in text.split(chr(10))) else []))
         if not self.brief_versions or self.brief_versions[-1].get('key') != key:
             self.brief_versions.append({'v': len(self.brief_versions) + 1, 't': round(el, 1), 'key': key, 'text': text})
         return self.brief_versions[-1]['v']
@@ -540,8 +547,11 @@ class CoachMixin:
         if not picked:
             return ''
         rows = [f"  t={e['t']:.0f}s " + (f"the player said: \"{e['see'][:150]}\" | " if e.get('see') else '') + f"it played: {e['cmd'][:80]} | what followed: {(e.get('result') or '?')[:70]}" for e in picked]
-        return ('PLAYER MISTAKES (recent inputs that changed nothing or repeated one that did nothing; what the player said it saw and wanted, what it played, what followed). For each: why did it go wrong '
-                '(what did the player misread, aim at something that is not a target, copy from the brief or from its last input?) and what should it do instead?' + chr(10) + chr(10).join(rows))
+        return ('PLAYER MISTAKES (recent inputs that changed nothing, changed little or repeated one that did nothing; what the player said it saw and wanted, what it played, what followed). '
+                'Find the cause in this order, and stop at the first that fits: '
+                '(a) YOUR OWN MODEL is wrong: did the screen change where your OBJECTS say the player is, and does the player say it is going to something that is really there? If the change is somewhere else, or the player names the wrong thing, you misidentified the player or a target: correct OBJECTS (and GAME) first, in this card. '
+                '(b) A MESSAGE explains it: read every message on the latest screenshot (corners, a log strip, next to the pointer) and quote it; the game states the reason itself. '
+                '(c) The aim, timing or the choice of input was wrong. Then write the FIXES.' + chr(10) + chr(10).join(rows))
 
     def _plan_images(self, el):
         frames = list(self.frames)

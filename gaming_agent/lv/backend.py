@@ -223,6 +223,12 @@ def action_prefix(system, text, marker, frames, lead="ACT: ", effort="0", though
 
 ACT_THINK = os.environ.get("GGA_ACT_THINK", "")          # Inkling actor thinking: effort level such as 0.2 / 0.7 / 0.9 ("" = off, effort 0)
 ACT_THINK_TOKENS = int(os.environ.get("GGA_ACT_THINK_TOKENS", 300))
+_THINK = [ACT_THINK]                                       # the actor thinking level in force; the tuner (lv/tuner.py) may change it for one game
+
+
+def set_think(level):
+    """Actor thinking level now: '' = off, else an Inkling effort such as 0.2 / 0.7."""
+    _THINK[0] = level
 COACH_THINK = os.environ.get("GGA_COACH_THINK", "5")   # Inkling coach thinking: effort such as 0.7, on by default ("" = off): it thinks freely first (capped), then writes the card
 COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 768))
 
@@ -276,7 +282,7 @@ class VisualBackend:
             return reply
         finally:
             TIMINGS[mode].append(time.time() - t0)       # seconds per model call, by mode (line / see / plan); written to timings.json by play.py
-            thought = getattr(self, "last_thought", "") if (mode in ("line", "see") and ACT_THINK) or (mode == "plan" and COACH_THINK) else ""
+            thought = getattr(self, "last_thought", "") if (mode in ("line", "see") and _THINK[0]) or (mode == "plan" and COACH_THINK) else ""
             log_call(t0, mode, system, images, text, ("THINK: " + thought + chr(10) if thought else "") + reply)
 
     def _generate(self, system, images, text, prefill, max_new, mode, budget=None, on_partial=None):
@@ -286,8 +292,8 @@ class VisualBackend:
             image.save(buf, format="JPEG", quality=90)
             frames.append(base64.b64encode(buf.getvalue()).decode("ascii"))
         effort, thought = "0", None
-        if ACT_THINK and PROMPT not in NO_THINK_PASS and mode in ("line", "see"):      # two calls: think freely (capped), then answer with the grammar
-            effort = ACT_THINK
+        if _THINK[0] and PROMPT not in NO_THINK_PASS and mode in ("line", "see"):      # two calls: think freely (capped), then answer with the grammar
+            effort = _THINK[0]
             think = server_json("/completion", dict(
                 prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),
                 temperature=0, top_k=1, n_predict=ACT_THINK_TOKENS, cache_prompt=True, stop=["<|end_message|>"]))
@@ -313,7 +319,7 @@ class VisualBackend:
         # LOCAL: plans use the same native /completion route as actions (the chat route returned only
         # <|content_thinking|> tokens on stock llama.cpp), prefilled with "SCREEN: ", no grammar.
         effort, thought = "0", None
-        if COACH_THINK and PROMPT not in NO_THINK_PASS:           # the coach thinks first (its own thinking message, capped), then writes the card after it
+        if COACH_THINK and PROMPT not in NO_THINK_PASS and mode != "tune":           # the coach thinks first (the tuner does not) (its own thinking message, capped), then writes the card after it
             effort, thought = COACH_THINK, ""
             think = server_json("/completion", dict(
                 prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),

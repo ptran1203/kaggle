@@ -4,6 +4,7 @@
 import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 from lv import notes as _nt
+from lv.tuner import TunerMixin
 from lv.actor import ActorMixin, GRID_FINE, GRID_MODE, GRID_OVERLAY, GRID_STYLE, SEE  # noqa: F401  (prompts and the actor's methods: lv/actor.py)
 from lv.coach import CoachMixin, REVIEW, SYSTEM_COACH  # noqa: F401  (prompts and the coach's methods: lv/coach.py)
 from lv.common import COACH, T, _screen_key
@@ -48,7 +49,8 @@ def _concurrent():
 
 TRAIL_HOLD_MS = 1600     # a final open-ended hold lasts this long (covers the next think time, then releases)
 MAX_PROGRAM_MS = 5000
-IMG_SIDE = int(__import__('os').environ.get('GGA_IMG_SIDE', 1024))  # LOCAL: env override
+IMG_MULT = 16                                                    # a cropped picture is fed with its sides rounded up to a multiple of this
+IMG_SIDE = int(__import__('os').environ.get('GGA_IMG_SIDE', 720))  # LOCAL: env override
 # screenshot long side handed to the processor
 FROZEN_EPS = 0.004       # mean |diff| (0..1) under which the screen counts as unchanged
 BIG_CHANGE = 0.1        # scene change (level / game over / menu) -> re-plan
@@ -479,7 +481,9 @@ def grid_overlay3(img):
     ink = np.where(lum > 0.5, 0.0, 255.0)
     vals = list(range(50 if GRID_FINE else 100, 1000, 50 if GRID_FINE else 100))        # GGA_GRID_STEP=50: fainter lines halfway between the numbered ones
     pos = [round(v * (w - 1) / 999) for v in vals], [round(v * (h - 1) / 999) for v in vals]
-    if GRID_STYLE == 'cross':                                   # GGA_GRID_STYLE=cross: a small + at every crossing, the rest of the picture stays clear
+    if GRID_STYLE == 'none':                                    # GGA_GRID_STYLE=none (default): the picture stays clear, only the margin carries numbers
+        pass
+    elif GRID_STYLE == 'cross':                                 # GGA_GRID_STYLE=cross: a small + at every crossing, the rest of the picture stays clear
         for x in pos[0]:
             for y in pos[1]:
                 for yy in range(max(0, y - 3), min(h, y + 4)):
@@ -738,7 +742,7 @@ from lv.explorer import Explorer  # LOCAL: package import
 MAX_PLAN_AGE_S = float(__import__('os').environ.get('GGA_MAX_PLAN_AGE', 4.0))  # LOCAL: env override
 
 
-class Agent(ActorMixin, CoachMixin):
+class Agent(ActorMixin, CoachMixin, TunerMixin):
     def __init__(self):
         self.last_elapsed = float('inf')
         self.table, self._tools_id = ToolTable([]), None
@@ -748,6 +752,7 @@ class Agent(ActorMixin, CoachMixin):
     def _new_game(self):
         self.scout = Explorer()
         self.scout_step = -2
+        self._tune_reset()                   # GGA_TUNER: the settings the tuning agent chose for this game (none yet)
         self.pending = None
         self.last_plan_reply = ''
         self.dropped_plans = 0
@@ -913,7 +918,11 @@ class Agent(ActorMixin, CoachMixin):
             self.seq_refusals = 0
 
         img = view.copy()
-        img.thumbnail((IMG_SIDE, IMG_SIDE))
+        side = self.tuned.get('side')                            # GGA_TUNER: the long side the tuning agent chose for this game
+        img.thumbnail((side or IMG_SIDE,) * 2)                   # untuned: never enlarged
+        if self.crop is not None:                                # a cropped play area: fed at its own size, each side rounded up to the next multiple of 16 (415 -> 416); a tuned size is the long side it is scaled to
+            k = side / max(img.size) if side else 1.0
+            img = img.resize((-(-round(img.width * k) // IMG_MULT) * IMG_MULT, -(-round(img.height * k) // IMG_MULT) * IMG_MULT), Image.BICUBIC)
         aimg = plain = img
         if GRID_OVERLAY:
             gf = grid_overlay3 if GRID_MODE == '3' else grid_overlay2 if GRID_MODE == '2' else grid_overlay
@@ -927,6 +936,7 @@ class Agent(ActorMixin, CoachMixin):
         self.steps += 1
         self._frame, self._skey = frame, skey
 
+        self._tune_poll(el)
         if not MANAGER.ready():
             return self._scout_action(obs, tools, el, skey)
 

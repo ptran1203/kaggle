@@ -46,11 +46,19 @@ if GRID_MODE == '3':
                                 'over the game picture, which sits inside a black margin that only holds the numbers: x 0=left edge of the picture..999=right edge, y 0=top edge..999=bottom edge; thin grid lines mark every 100 units')
     GRID_HELP = GRID_HELP.replace('Numbers on the top edge are x values and numbers on the left edge are y values, one line every 100 units', 'Numbers in the black margin on the top and bottom are x values and numbers in the margin on the left and right are y values, a numbered line every 100 units')
     GRID_HELP = GRID_HELP.replace('the magenta grid is drawn on the screenshot', 'the grid is drawn on the game picture')
-GRID_FINE = GRID_MODE == '3' and os.environ.get('GGA_GRID_STEP', '100') == '50'      # GGA_GRID_STEP=50 (with GGA_GRID=3): a fainter line every 50 units between the numbered ones
-GRID_STYLE = os.environ.get('GGA_GRID_STYLE', 'line') if GRID_MODE == '3' else 'line'    # line | dash (dashed lines) | cross (a small + at every crossing, no lines): less of the picture covered
+GRID_STYLE = os.environ.get('GGA_GRID_STYLE', 'none') if GRID_MODE == '3' else 'line'    # none (default: only the numbers in the black margin, the picture is clear) | line | dash (dashed lines) | cross (a small + at every crossing, no lines)
+GRID_FINE = GRID_MODE == '3' and GRID_STYLE != 'none' and os.environ.get('GGA_GRID_STEP', '100') == '50'      # GGA_GRID_STEP=50 (with GGA_GRID=3 and lines): a fainter line every 50 units between the numbered ones
 if GRID_FINE:
     COMMANDS = COMMANDS.replace('thin grid lines mark every 100 units', 'thin grid lines mark every 50 units and the numbered ones every 100')
     GRID_HELP = GRID_HELP.replace('a numbered line every 100 units', 'a numbered line every 100 units and a fainter line halfway between (every 50)')
+if GRID_STYLE == 'none':           # the picture itself is clear: only the numbers in the margin, the prompt must not talk about lines
+    COMMANDS = COMMANDS.replace('thin grid lines mark every 100 units', 'the numbers in the margin name every 100 units')
+    GRID_BULLET = '- The numbers in the black margin are a coordinate aid, not part of the game.'
+    GRID_IGNORE = ' Ignore the margin numbers, they are not part of the game.'
+    GRID_HELP = ('\nReading the numbers: the numbers in the black margin (top and bottom for x, left and right for y) name every 100 units of the game picture; they are not part of the game. '
+                 'To get a point: look across from the target to the margin on both axes, estimate where it sits between two numbers (a quarter, half, three quarters) and interpolate. '
+                 'Example: a target halfway between the x numbers 300 and 400 and a quarter of the way down from the y number 500 to 600 is x=350 y=525. '
+                 'Check x and y separately before you click, hover or drag, and aim at the CENTRE of the target. A moving target will have moved by the time your input lands.')
 if GRID_STYLE == 'dash':
     COMMANDS = COMMANDS.replace('thin grid lines mark', 'thin dashed grid lines mark')
 if GRID_STYLE == 'cross':          # no lines, only + marks: the prompt must not talk about lines
@@ -166,13 +174,12 @@ class ActorMixin:
 
     def _lag_prompt(self, prompt):
         """The screenshot is already old when the inputs land: say so, with the measured reply time, right before the line that asks for the reply."""
-        tail = 'The screenshot (the next message) is NOW. Your commands:'
+        tail = 'Screenshot: NOW. Your commands:'
         if LAG_TEXT and tail in prompt and not self._turn_mode():
             from lv.backend import TIMINGS
             recent = TIMINGS['see'][-5:]
             lag = (sum(recent) / len(recent) if recent else 1.0) + 0.2          # model call + wait for the next 200 ms tick
-            prompt = prompt.rsplit(tail, 1)[0] + (f'The screenshot (the next message) was taken when you were asked. Your reply takes about {lag:.1f} s to reach the game (measured), '
-                                                  'so the screenshot is already that old when your inputs land: things that move will be further along, aim where they will be. Your commands:')
+            prompt = prompt.rsplit(tail, 1)[0] + f'Screenshot: NOW, but your inputs land about {lag:.1f} s later: aim where moving things will be. Your commands:'
         return prompt
 
     def _actor_brief(self, info):
@@ -205,6 +212,9 @@ class ActorMixin:
         fixed = EFFORT_BY_GAME.get(getattr(self, 'game_id', None) or '')
         if fixed in ('low', 'med', 'high'):
             return fixed
+        if self.tuned.get('effort'):                   # GGA_TUNER: the tuning agent's choice for this game
+            self.effort = self.tuned['effort']
+            return self.effort
         if EFFORT in ('low', 'high'):
             return EFFORT
         prev = getattr(self, 'effort', 'med')
@@ -266,14 +276,16 @@ class ActorMixin:
         best = max(((sum(abs(x - p[0]) <= radius and abs(y - p[1]) <= radius for p in pts), x, y) for x, y in pts), default=(0, 0, 0))
         return (best[1], best[2], best[0]) if best[0] >= need else None
 
-    def _warnings(self, refused, skey):
+    def _warnings(self, refused, skey, actor=False):
+        from lv import coach
+        own = actor and coach.FIXES                  # the actor's CORRECTIONS replace the lists of inputs that did nothing: two voices on one mistake confuse it
         w = []
         if refused:
             w.append(f'The game refused your previous input: {refused}')
         if self.frozen >= 3:
             w.append(f'The screen has not changed for {self.frozen} replies: your inputs are not working. '
                      'Try something different (click a visible button, Enter, Space, other keys).')
-        if self._looping():
+        if self._looping() and not own:
             w.append('You repeated the same input 4 times with almost no effect. Change it.')
         nothing = []                                  # inputs since the last visible change that changed nothing (only those with a result: the newest has none yet)
         settled = [e for e in self._own_log() if e.get('result') is not None]
@@ -282,15 +294,15 @@ class ActorMixin:
                 break
             if e['cmd'] not in nothing and not e['mode'].endswith('empty'):
                 nothing.append(e['cmd'])
-        if nothing and settled[-1].get('result') == 'no visible change':
+        if nothing and settled[-1].get('result') == 'no visible change' and not own:
             w.append('Since the last visible change these inputs changed nothing: ' + ' | '.join(c[:50] for c in nothing[:4])
                      + '. Do not repeat them; try another input.')
-        zone = self._click_zone()
+        zone = None if own else self._click_zone()
         if zone:
             w.append(f'You clicked within 60 units of ({zone[0]},{zone[1]}) {zone[2]} times and each time the screen changed only a little (a tooltip or message, not an effect). '
                      'Unless a number or object on screen changed, nothing works there: read the message near the pointer, then choose a spot at least 150 units away or another kind of input.')
         dead = sorted(self.noop.get(skey, ()))[:5]
-        if dead:
+        if dead and not own:
             w.append('On this screen these inputs did nothing: ' + ' | '.join(d[:60] for d in dead))
         return '\n'.join(w)
 
@@ -310,13 +322,13 @@ class ActorMixin:
         if self._memory():
             text.append(self._memory())
         text.append(self._time(info, el))
-        text.append('Your last inputs (newest first; the newest has only just started playing, so its effect is not on the screenshot yet):\n' + self._history_text(3))
+        text.append('Your last inputs (newest first; the newest is still playing):\n' + self._history_text(3))
         if self.extra_lines:
             text.append('More rules from your coach about how to play this game:' + chr(10) + chr(10).join('  - ' + l for l in self.extra_lines))
-        w = self._warnings(refused, skey)
+        w = self._warnings(refused, skey, actor=True)
         if w:
             text.append('WARNING: ' + w)
-        text.append('The screenshot (the next message) is NOW. Your commands:')
+        text.append('Screenshot: NOW. Your commands:')
         return '\n'.join(text)
 
     def _self_check(self, text, info, el, image, skey):
