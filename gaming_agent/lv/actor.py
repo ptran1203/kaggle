@@ -6,7 +6,7 @@ Owns its prompts (the command language, the SEE forms per effort level, the syst
 import os
 import re
 
-from lv import see_forms
+from lv import nav, see_forms
 from lv.backend import MANAGER, SEE_FORM, WHY, restrict
 from lv.common import COACH, T, _result
 from lv.hack_prompts import hack_block          # HACK experiment only, see lv/hack_prompts.py
@@ -119,7 +119,7 @@ _SYSTEMS = {}
 
 def actor_system(mouse, turn, keys, effort='med', zoom=False):
     """SYSTEM_ACT_SEE cut down to this game: no mouse commands and no click-aiming text for keyboard-only games, taps only when turn-based."""
-    key = (bool(mouse), bool(turn), tuple(keys or ()), effort, bool(zoom))
+    key = (bool(mouse), bool(turn), tuple(keys or ()), effort, bool(zoom), nav.flags())
     if key in _SYSTEMS:
         return _SYSTEMS[key]
     head = COMMANDS.split(chr(10))[0] if mouse else 'Commands (MS = milliseconds):'
@@ -140,6 +140,11 @@ def actor_system(mouse, turn, keys, effort='med', zoom=False):
         rows.append('  type TEXT               type letters')
     if zoom:
         rows.append('  crop X Y W H            look closer instead of acting: X Y = top-left corner of the part of the screenshot, W H = its size (0-999 units); you get that part enlarged and then answer again. Use it only when you cannot read or tell apart what you need')
+    marks, _, _, walk = nav.flags()
+    if marks and mouse:
+        rows.append('  mark N / rmark N        left / right click the object that carries number N in the screenshot (the small numbers beside things)')
+    if walk and turn:
+        rows.append('  goto N                  walk to the object numbered N along a path round walls (the game plays the steps for you)')
     out = [head] + rows
     if keys:
         out.append('Keys this game uses: ' + ' '.join(keys) + '. KEY stands for one of them' + ('; use only these.' if not turn else '.'))

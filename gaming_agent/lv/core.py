@@ -4,6 +4,7 @@
 import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 from lv import notes as _nt
+from lv import nav
 from lv.tuner import TunerMixin
 from lv.actor import ActorMixin, GRID_FINE, GRID_MODE, GRID_OVERLAY, GRID_STYLE, SEE  # noqa: F401  (prompts and the actor's methods: lv/actor.py)
 from lv.coach import CoachMixin, REVIEW, SYSTEM_COACH  # noqa: F401  (prompts and the coach's methods: lv/coach.py)
@@ -104,7 +105,7 @@ def _clamp(v, lo, hi):
 
 
 # ---- command language: parse -> ops -----------------------------------------------------------------
-_VERBS = {'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
+_VERBS = {'mark', 'rmark', 'goto', 'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
           'drag', 'swipe', 'tap', 'press', 'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'type', 'skip', 'noop', 'continue'}
 
 
@@ -141,6 +142,10 @@ def parse_program(text):
         try:
             if verb == 'crop' and len(nums) >= 4:                      # GGA_ZOOM: a request to look closer at a box (x y = top-left corner, w h = size, 0-999 units); never played
                 ops.append({'op': 'crop', 'box': (_clamp(int(nums[0]), 0, 998), _clamp(int(nums[1]), 0, 998), _clamp(int(nums[2]), 1, 999), _clamp(int(nums[3]), 1, 999))})
+            elif verb in ('mark', 'rmark') and nums:                   # GGA_MARKS: click the numbered object (resolved in _step from the blobs of the screenshot)
+                ops.append({'op': 'mark', 'id': int(nums[0]), 'b': 'left' if verb == 'mark' else 'right'})
+            elif verb == 'goto' and nums:                              # GGA_NAV: walk to the numbered object by a planned path (turn-based)
+                ops.append({'op': 'goto', 'id': int(nums[0])})
             elif verb in ('click', 'lclick') and len(nums) >= 2:
                 ops.append({'op': 'click', 'xy': xy(), 'b': 'left'})
             elif verb in ('rclick', 'rightclick') and len(nums) >= 2:
@@ -213,6 +218,10 @@ def fmt_program(ops):
             out.append('continue')
         elif k == 'click':
             out.append(f"{'click' if o['b'] == 'left' else 'rclick'} {o['xy'][0]} {o['xy'][1]}")
+        elif k == 'mark':
+            out.append(f"{'mark' if o['b'] == 'left' else 'rmark'} {o['id']}")
+        elif k == 'goto':
+            out.append(f"goto {o['id']}")
         elif k == 'clicks':
             out.append(f"clicks {o['xy'][0]} {o['xy'][1]} {o['n']}")
         elif k == 'move':
@@ -787,6 +796,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
     def _new_game(self):
         self.scout = Explorer()
         self.scout_step = -2
+        self.blobs, self.tracker, self.goto, self.nav_last_key = [], nav.PlayerTracker(), None, None   # GGA_MARKS / SNAP / TRACK / NAV
         self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
         self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
         self._tune_reset()                   # GGA_TUNER: the settings the tuning agent chose for this game (none yet)
@@ -964,6 +974,12 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         if GRID_OVERLAY:
             gf = grid_overlay3 if GRID_MODE == '3' else grid_overlay2 if GRID_MODE == '2' else grid_overlay
             img = aimg = gf(plain)
+        if any(nav.flags()):                                     # numbered objects, click snapping, player tracking, path walking
+            self.blobs = nav.find_blobs(plain)
+            self.tracker.update(plain, self.blobs, self.nav_last_key)
+            if nav.flags()[0] and self.blobs:
+                aimg = img = nav.draw_marks(aimg, self.blobs)
+        self.nav_last_key = None
         self.frames.append((el, img))
         if _nt.ON:
             self.nt.tick(el, view)
@@ -1013,7 +1029,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             self.plan_scene_changed = False
             self.pending = (self._request_plan(info, el, refused), el, small.copy())
         restart = self._restart_key(el)
-        if restart:                                  # GGA_RESTART: the run is over and the player is stuck: press the key the brief names for restarting
+        step_key = self._goto_key(plain)                         # GGA_NAV: a walk the player asked for goes on without a model call
+        if step_key:
+            self.mode, text = 'nav', f'tap {step_key}'
+        elif restart:                                  # GGA_RESTART: the run is over and the player is stuck: press the key the brief names for restarting
             self.mode, text = 'restart', f'tap {restart}'
             print(f'restart at {el:.0f}s: tap {restart}', flush=True)
         elif plan_action:
@@ -1035,10 +1054,13 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
                 text = self._zoom_pass(text, aimg, plain, el)
 
         ops = [o for o in adapt_keys(parse_program(text), self.brief) if o['op'] != 'crop']     # a crop request is answered above, never played
+        ops = self._nav_ops(ops, plain)
         if self._turn_mode() and ops:
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game
         if not ops:                          # empty / unparseable reply: plays nothing new (the running program goes on)
             ops, self.mode = [{'op': 'continue'}], self.mode + '+empty'
+        if len(ops) == 1 and ops[0]['op'] == 'tap' and ops[0]['n'] == 1 and ops[0]['key'] in nav.DIR:
+            self.nav_last_key = ops[0]['key']
         comp = Compiler(W, H, self.table, self.pointer, self.crop)
         action = comp.compile(ops, self.use_sequence)
         self.pointer = (comp.px, comp.py)
@@ -1076,6 +1098,48 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         self.mode, self.last_tool, self.last_action, self.last_prog_s = 'scout', action.tool, cmd, None
         self.log.append({'t': el, 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey})
         return action
+
+    def _blob(self, i):
+        return next((b for b in self.blobs if b['id'] == i), None)
+
+    def _nav_ops(self, ops, plain):
+        """mark / goto resolved, clicks snapped onto the nearest object (GGA_SNAP), a tap the tracker knows is blocked here swapped for another direction (GGA_TRACK)."""
+        marks, snap_on, track, _ = nav.flags()
+        out = []
+        for o in ops:
+            if o['op'] == 'mark':
+                b = self._blob(o['id'])
+                if b:
+                    out.append({'op': 'click', 'xy': (b['x'], b['y']), 'b': o['b']})
+                continue
+            if o['op'] == 'goto':
+                b = self._blob(o['id'])
+                if b and nav.flags()[3]:
+                    w, h = plain.size
+                    self.goto = {'target': (b['x'] * w / 999.0, b['y'] * h / 999.0), 'left': 40, 'nav': nav.GridNav(self.tracker)}
+                continue
+            if snap_on and o['op'] in ('click', 'clicks', 'move') and self.blobs:
+                xy, hit = nav.snap(o['xy'], self.blobs, 40)
+                if hit:
+                    o = dict(o, xy=(int(xy[0]), int(xy[1])), snapped=True)
+            if track and o['op'] == 'tap' and o['n'] == 1 and len(ops) == 1 and self.tracker.blocked(o['key']):
+                alt = self.tracker.alternative(o['key'])
+                if alt:
+                    o = dict(o, key=alt)
+                    self.mode += '+unblock'
+            out.append(o)
+        return out
+
+    def _goto_key(self, plain):
+        g = self.goto
+        if not g:
+            return None
+        g['left'] -= 1
+        k = g['nav'].next_key(plain, g['target']) if g['left'] >= 0 else None
+        if k not in nav.DIR:
+            self.goto = None
+            return None
+        return k
 
     def _turn_mode(self):
         """True when the coach has judged (PACE line) that nothing moves until a key is pressed."""

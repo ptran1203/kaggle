@@ -11,6 +11,7 @@ import atexit, base64, io, json, os, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 from lv import see_forms as _see_forms
+from lv import nav as _nav
 
 HERE = Path(__file__).resolve().parent.parent
 PORT = int(os.environ.get("GGA_LLAMA_PORT", "8891"))
@@ -82,7 +83,8 @@ def _build(keys, mouse, turn=False, see_chars=None, zoom=False):
 def _build_plain(keys, mouse, turn=False, see_chars=None, zoom=False):
     """Grammar limited to the keys (and the mouse, if used) this game uses; turn-based games: no hold / wait / continue, one command per reply.
     The full grammar when nothing is restricted."""
-    if not keys and mouse and not turn and not zoom and see_chars in (None, SEE_LEVELS["med"][0]):
+    marks, _, _, walk = _nav.flags()
+    if not keys and mouse and not turn and not zoom and not marks and not walk and see_chars in (None, SEE_LEVELS["med"][0]):
         return ACTION_GRAMMAR, SEE_GRAMMAR
     alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys) if keys else None
     nl = chr(10)
@@ -99,6 +101,8 @@ def _build_plain(keys, mouse, turn=False, see_chars=None, zoom=False):
                 g[i] = 'command ::= "tap " key (" " count)? | "hold " chord duration? | "wait" duration'
         if l.startswith("command ::=") and zoom:                  # GGA_ZOOM: "crop X Y W H" (top-left corner and size, 0-999 units) asks for a closer look
             g[i] += ' | "crop" point point'
+        if l.startswith("command ::=") and (marks or walk):      # GGA_MARKS "mark N" / "rmark N" click the numbered object; GGA_NAV "goto N" walks to it
+            g[i] += (' | ("mark" | "rmark") " " [0-9] [0-9]?' if marks and mouse else '') + (' | "goto " [0-9] [0-9]?' if walk and turn else '')
         if l.startswith("button ::=") and not mouse:
             g[i] = "button ::= key"
         if l.startswith("root ::=") and turn:
