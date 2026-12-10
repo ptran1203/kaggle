@@ -156,6 +156,22 @@ def test_agent_steps_with_all_nav_flags_on_and_plays_mark_as_a_click_snapped_to_
             os.environ.pop(k, None)
 
 
+def test_prev_gives_the_picture_of_the_previous_answer_with_it_drawn_on():
+    from lv import actor
+    agent, model = test_loop.make_agent([test_loop.CARD_FAST])
+    try:
+        test_loop.run(agent, 3)
+        agent.log.append({'t': agent.last_elapsed - 1.0, 'ops': [{'op': 'click', 'xy': (500, 500), 'b': 'left'}], 'cmd': 'click 500 500', 'change': None})
+        actor.PREV = True
+        agent._turn_mode = lambda: True
+        im, note = agent._prev_image(agent.last_elapsed)
+        assert im is not None and 'FIRST picture' in note
+        assert im.tobytes() != agent.frames[-2][1].tobytes(), 'the answer must be drawn on the copy'
+    finally:
+        actor.PREV = False
+        test_loop.done(agent)
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

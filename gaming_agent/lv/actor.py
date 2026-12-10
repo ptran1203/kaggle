@@ -108,6 +108,7 @@ _SEE_HIGH = ('Reply with exactly two lines. SEE: at most 45 words in the form "<
              'where Y is the score or metric the coach named, or the lesson the coach wants tested. Never list everything on screen: name the target and the one thing that blocks or hurts, nothing else. Use top, bottom, left and right, never north, south, east or west. '
              'If the same input was tried two or more times and the screen barely changed, it did not work: choose a different input. ACT: ONE line of commands that does exactly what you said.')
 ZOOM = os.environ.get('GGA_ZOOM', '0') == '1'                   # slow and turn-based games: the actor may answer "crop X Y W H" to see that part enlarged, then answers again
+PREV = os.environ.get('GGA_PREV', '0') == '1'                   # slow and turn-based games: the actor also gets the screenshot of its previous answer with that answer drawn on it (rings = clicks, key caps = keys)
 MULTI = int(os.environ.get('GGA_MULTI', '0'))                  # slow and turn-based games: the actor also gets this many earlier screenshots (2.5 s apart, oldest first) before the current one
 EFFORT = os.environ.get('GGA_ACTOR_EFFORT', 'med')    # actor effort: low | med | high | auto (turn-based and slow games high, real-time med, low while replies are slow)
 EFFORT_BY_GAME = dict(p.split('=', 1) for p in os.environ.get('GGA_EFFORT_BY_GAME', '').replace(' ', '').split(',') if '=' in p)   # EXPERIMENT ONLY, never for a submission: 'off_line=low,cavebots=med' fixes the actor effort per game id (the mapping is in the config, not in the code)
@@ -217,6 +218,22 @@ class ActorMixin:
         ages = ', '.join(f'{el - t:.0f}' for t, _ in picked)
         return [im for _, im in picked], (f'The first {len(picked)} picture(s) are earlier screenshots ({ages} s ago, oldest first); the LAST picture is NOW. '
                                           'Compare them to see what your inputs changed.')
+
+    def _prev_image(self, el):
+        """GGA_PREV: (the picture the previous answer was given on, with that answer drawn on it, the sentence that names it), or (None, ''). Only in slow and turn-based games."""
+        if not (PREV and (self._turn_mode() or self.nt.pace == 'slow')):
+            return None, ''
+        from lv import draw_actions as _draw
+        last = next((e for e in reversed(self.log) if e.get('ops') and e.get('t', el) < el - 0.3), None)
+        frames = list(self.frames)[:-1]
+        if not last or not frames:
+            return None, ''
+        t, im = min(frames, key=lambda f: abs(f[0] - last['t']))
+        c = im.copy()
+        c.pic_box = _draw.pic_box(im)
+        _draw.draw_ops(c, last['ops'])
+        return c, (f"The FIRST picture is the screenshot your previous answer was given on ({el - t:.0f} s ago) with that answer drawn on it (ring = click or hover spot, key caps at the bottom = keys pressed); "
+                   'the LAST picture is NOW. Compare them to see what that answer did.')
 
     def _zoom_ok(self):
         """GGA_ZOOM: only in slow and turn-based games (the extra call costs seconds), never while the screen is frozen."""

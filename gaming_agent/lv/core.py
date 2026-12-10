@@ -1041,6 +1041,9 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             self.mode = 'act'
             self.last_actor_text = self._lag_prompt(self._act_prompt(info, el, refused, skey))
             older, note = self._multi_images(el)             # GGA_MULTI: earlier screenshots in a slow or turn-based game
+            prev, pnote = self._prev_image(el)               # GGA_PREV: the picture of the previous answer with that answer drawn on it
+            if prev is not None:
+                older, note = [prev] + older, (pnote if not note else pnote + ' ' + note)
             if note and 'Screenshot: NOW' in self.last_actor_text:
                 i = self.last_actor_text.rfind('Screenshot: NOW')
                 self.last_actor_text = self.last_actor_text[:i] + note + ' ' + self.last_actor_text[i:]
