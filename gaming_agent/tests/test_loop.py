@@ -704,6 +704,146 @@ def test_tuner_parses_its_reply_and_sets_look_write_think_for_one_game():
         T.TUNE = old
 
 
+def test_coach_is_told_when_its_own_advice_did_not_help():
+    """GGA_REFLECT: a stuck player (most inputs change nothing, or one input repeated) after the coach wrote cards gives a block with the numbers, the advice in force and the order to change approach; a moving player gives none."""
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        agent.strategy = 'press the arrow keys toward the stairs'
+        agent.game_model['FIXES'] = 'when the player bumps a wall -> it is a wall -> instead try another arrow'
+        agent.card_hist.extend([(70.0, '', 'card'), (95.0, '', 'card')])
+        agent.score_all.extend([(70.0, '1'), (100.0, '1')])
+        agent.trace[:] = [dict(t=60.0 + i * 3, brief=1, see='x', cmd='tap ArrowRight', change=0.0, result='no visible change' if i % 5 else 'a tiny change (only 60 pixels, near (1,2))') for i in range(12)]
+        txt = agent._stuck_text(100.0)
+        assert txt.startswith('YOUR ADVICE DID NOT HELP') and 'tap ArrowRight' in txt and 'played 12 times' in txt and '2 card(s)' in txt, txt
+        assert 'press the arrow keys toward the stairs' in txt and 'instead try another arrow' in txt and 'Do not write the same advice again' in txt and 'doubt your own model' in txt
+        agent.trace[:] = [dict(t=60.0 + i * 3, brief=1, see='x', cmd=f'tap Key{i}', change=0.3, result='30% of the screen changed') for i in range(12)]
+        assert agent._stuck_text(100.0) == '', 'a player whose inputs change the screen is not stuck'
+        agent.trace[:] = agent.trace[:5]
+        assert agent._stuck_text(100.0) == '', 'too few decisions to say'
+    finally:
+        done(agent)
+
+
+def test_restart_key_only_when_the_coach_says_over_the_brief_names_a_key_and_the_player_is_stuck():
+    """GGA_RESTART: STATE: over from the coach plus a stuck player plus a restart key in the brief gives one press; a moving player, a brief without a key, or a second ask without a new card gives none."""
+    from lv import coach as C
+    assert core.read_brief({'controls': "When the battery reaches 0 the run ends: Press 'R' to restart!", 'description': ''})['restart_keys'] == ['r']
+    assert core.read_brief({'controls': 'Arrow keys move.', 'description': 'Dodge.'})['restart_keys'] == []
+    old = C.RESTART
+    try:
+        C.RESTART = True
+        agent, model = make_agent([CARD_FAST], plan_every=1000)
+        try:
+            agent.brief = core.read_brief({'controls': "Press 'R' to restart!", 'description': ''})
+            dead = [dict(t=float(i), brief=1, cmd='tap ArrowLeft', change=0.0, result='a tiny change (only 60 pixels, near (1,2))') for i in range(4)]
+            agent.trace[:] = dead
+            assert agent._restart_key(10.0) is None, 'the coach has not said over'
+            agent._read_plan('STATE: over, battery 0 and the restart message', 5.0)
+            assert agent.run_over == (True, 5.0)
+            moving = dead[:2] + [dict(t=3.0, brief=1, cmd='tap ArrowLeft', change=0.2, result='20% of the screen changed')]
+            agent.trace[:] = moving
+            assert agent._restart_key(10.0) is None, 'still moving: not stuck'
+            agent.trace[:] = dead
+            assert agent._restart_key(10.0) == 'r'
+            assert agent._restart_key(11.0) is None, 'one press per card that says over'
+            agent._read_plan('STATE: playing', 20.0)
+            assert agent.run_over == (False, 20.0)
+            agent._read_plan('STATE: over', 30.0)
+            agent.brief = core.read_brief({'controls': 'Arrow keys move.', 'description': ''})
+            assert agent._restart_key(31.0) is None, 'the brief names no restart key'
+            agent.game_model['START'] = 'click the PLAY button in the middle.'
+            agent.trace[:] = dead
+            order = agent._over_order()
+            assert order.startswith('THE RUN IS OVER') and 'click the PLAY button in the middle' in order and 'Do nothing else' in order, order
+            agent.input_feedback = ''
+            assert 'THE RUN IS OVER' in agent._act_prompt({'game_id': 'fake'}, 40.0, None, None).split(chr(10))[-2], 'the order is the last line before the screenshot'
+            agent.trace[:] = moving
+            assert agent._over_order() == ''
+        finally:
+            done(agent)
+    finally:
+        C.RESTART = old
+
+
+def test_zoom_crop_command_grammar_enlarged_picture_with_full_screen_numbers_and_second_call():
+    """GGA_ZOOM: `crop X Y W H` parses and is never played; the grammar offers it only when asked; the zoomed picture is enlarged and its margin carries the full screenshot's units; a slow game answers
+    a crop with a second call that gets both pictures and cannot crop again."""
+    from lv import actor as A, backend as B
+    assert core.parse_program('SEE: unclear\nACT: crop 400 300 200 150') == [{'op': 'crop', 'box': (400, 300, 200, 150)}]
+    assert core.fmt_program(core.parse_program('crop 5 6 7 8')) == 'crop 5 6 7 8'
+    assert '"crop" point point' not in B._build(None, True, True, 260, False)[1] and '"crop" point point' in B._build(None, True, True, 260, True)[1]
+    assert '"crop" point point' in B._build(['ArrowLeft'], False, True, 260, True)[0] and '"crop" point point' in B._build(None, True, False, 260, True)[1]
+    assert 'crop X Y W H' in A.actor_system(True, True, None, 'med', True) and 'crop X Y W H' not in A.actor_system(True, True, None, 'med', False)
+    pic = Image.new('RGB', (640, 400), (30, 60, 30))
+    z = core.zoom_image(pic, (400, 300, 200, 150), 720)
+    m = z.pic_box[0]
+    assert z.pic_box[2:] == (512, 240), ('the part (128 x 60 px) is enlarged 4x at most', z.pic_box)
+    assert z.getpixel((m + 5, m + 5)) == (30, 60, 30), 'the picture itself is not covered'
+    assert max(z.getpixel((x, y))[0] for x in range(m, m + 512) for y in range(2, m - 3)) > 150, 'numbers sit in the margin'
+    old_zoom = A.ZOOM
+    try:
+        A.ZOOM = True
+        agent, model = make_agent([CARD_FAST], plan_every=1000)
+        orig = MANAGER.generate
+        calls = []
+        def gen(*a, **k):
+            mode = a[5] if len(a) > 5 else k.get('mode')
+            if mode == 'see':
+                calls.append(len(a[1]))
+                if len(a[1]) == 1 and len(calls) <= 2:
+                    return 'SEE: cannot tell the two icons apart\nACT: crop 400 300 200 150'
+            return orig(*a, **k)
+        MANAGER.generate = gen
+        try:
+            agent._zoom_ok = lambda: True
+            acts = run(agent, 1.0)
+            assert 2 in calls and calls[calls.index(2) - 1] == 1, calls
+            assert any(e.get('zoom') == (400, 300, 200, 150) for e in agent.log), 'the log keeps the box that was looked at'
+            assert agent.zoom_log and agent.zoom_log[0][1] == (400, 300, 200, 150)
+            assert 'crop' not in ' '.join(e['cmd'] for e in agent.log if e.get('cmd')), 'a crop is never played'
+        finally:
+            MANAGER.generate = orig
+            done(agent)
+    finally:
+        A.ZOOM = old_zoom
+
+
+def test_multi_gives_a_slow_game_earlier_screenshots_oldest_first_and_names_them():
+    """GGA_MULTI: in a slow or turn-based game the actor gets the earlier screenshots (2.5 s apart) before the current one, with a sentence that names them; a fast game and GGA_MULTI=0 get one picture."""
+    from lv import actor as A
+    old = A.MULTI
+    try:
+        A.MULTI = 2
+        agent, model = make_agent([CARD_FAST], plan_every=1000)
+        orig = MANAGER.generate
+        seen = []
+        def gen(*a, **k):
+            mode = a[5] if len(a) > 5 else k.get('mode')
+            if mode == 'see':
+                seen.append((len(a[1]), a[2]))
+            return orig(*a, **k)
+        MANAGER.generate = gen
+        try:
+            run(agent, 3.0)
+            assert seen and all(n == 1 for n, _ in seen), 'a fast game gets one picture'
+            seen.clear()
+            agent._turn_mode = lambda: True
+            run(agent, 4.0, t0=3.0)
+            assert max(n for n, _ in seen) == 3, [n for n, _ in seen]
+            last = [t for n, t in seen if n == 3][-1]
+            assert 'The first 2 picture(s) are earlier screenshots (5, 2 s ago, oldest first); the LAST picture is NOW.' in last or 'The first 2 picture(s) are earlier screenshots' in last, last
+            assert last.index('earlier screenshots') < last.index('Screenshot: NOW')
+            A.MULTI = 0
+            seen.clear()
+            run(agent, 2.0, t0=7.0)
+            assert all(n == 1 for n, _ in seen), 'GGA_MULTI=0 is one picture'
+        finally:
+            MANAGER.generate = orig
+            done(agent)
+    finally:
+        A.MULTI = old
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

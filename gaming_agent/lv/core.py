@@ -104,7 +104,7 @@ def _clamp(v, lo, hi):
 
 
 # ---- command language: parse -> ops -----------------------------------------------------------------
-_VERBS = {'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
+_VERBS = {'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
           'drag', 'swipe', 'tap', 'press', 'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'type', 'skip', 'noop', 'continue'}
 
 
@@ -139,7 +139,9 @@ def parse_program(text):
         words = [a for a in args if not _NUM.match(a)]
         xy = lambda i=0: (_clamp(int(nums[i]), 0, 999), _clamp(int(nums[i + 1]), 0, 999))
         try:
-            if verb in ('click', 'lclick') and len(nums) >= 2:
+            if verb == 'crop' and len(nums) >= 4:                      # GGA_ZOOM: a request to look closer at a box (x y = top-left corner, w h = size, 0-999 units); never played
+                ops.append({'op': 'crop', 'box': (_clamp(int(nums[0]), 0, 998), _clamp(int(nums[1]), 0, 998), _clamp(int(nums[2]), 1, 999), _clamp(int(nums[3]), 1, 999))})
+            elif verb in ('click', 'lclick') and len(nums) >= 2:
                 ops.append({'op': 'click', 'xy': xy(), 'b': 'left'})
             elif verb in ('rclick', 'rightclick') and len(nums) >= 2:
                 ops.append({'op': 'click', 'xy': xy(), 'b': 'right'})
@@ -217,6 +219,8 @@ def fmt_program(ops):
             out.append(f"hover {o['xy'][0]} {o['xy'][1]}" + (f" {o['ms']}" if o['ms'] else ''))
         elif k == 'drag':
             out.append(f"drag {o['xy'][0]} {o['xy'][1]} {o['xy2'][0]} {o['xy2'][1]}")
+        elif k == 'crop':
+            out.append('crop ' + ' '.join(str(v) for v in o['box']))
         elif k == 'tap':
             out.append(f"tap {o['key']}" + (f" {o['n']}" if o['n'] > 1 else ''))
         elif k == 'hold':
@@ -470,7 +474,7 @@ def grid_overlay2(img):
     return out
 
 
-def grid_overlay3(img):
+def grid_overlay3(img, box=None):
     """GGA_GRID=3: the picture is NOT covered by numbers. It is placed in a black margin; the 0-999 numbers sit in the margin on all
     four sides and thin grid lines (every 100, light on dark parts and dark on light parts) run across the picture."""
     import PIL.ImageFilter as _F
@@ -481,7 +485,7 @@ def grid_overlay3(img):
     ink = np.where(lum > 0.5, 0.0, 255.0)
     vals = list(range(50 if GRID_FINE else 100, 1000, 50 if GRID_FINE else 100))        # GGA_GRID_STEP=50: fainter lines halfway between the numbered ones
     pos = [round(v * (w - 1) / 999) for v in vals], [round(v * (h - 1) / 999) for v in vals]
-    if GRID_STYLE == 'none':                                    # GGA_GRID_STYLE=none (default): the picture stays clear, only the margin carries numbers
+    if box is not None or GRID_STYLE == 'none':                 # GGA_GRID_STYLE=none (default): the picture stays clear, only the margin carries numbers
         pass
     elif GRID_STYLE == 'cross':                                 # GGA_GRID_STYLE=cross: a small + at every crossing, the rest of the picture stays clear
         for x in pos[0]:
@@ -505,6 +509,23 @@ def grid_overlay3(img):
     d = ImageDraw.Draw(out)
     font = _font(fs)
     tw = int(3 * fs * 0.62)
+    if box is not None:                                         # a zoomed part (box = x0 y0 x1 y1 in the full 0-999 units): the margin names the SAME units as the full screenshot
+        def ticks(lo, hi, size):
+            span = max(1, hi - lo)
+            step = 10 if span <= 80 else 20 if span <= 160 else 25 if span <= 200 else 50 if span <= 400 else 100
+            return [(v, m + round((v - lo) * (size - 1) / span)) for v in range(-(-lo // step) * step, hi + 1, step)]
+        tx, ty = ticks(box[0], box[2], w), ticks(box[1], box[3], h)
+        for v, x in tx:
+            for cy in (m // 2, h + m + m // 2):
+                d.text((x - tw // 2, cy - fs // 2), str(v), fill=(255, 255, 255), font=font)
+            d.line([(x, m - 3), (x, m)], fill=(255, 255, 255), width=1)
+            d.line([(x, h + m), (x, h + m + 3)], fill=(255, 255, 255), width=1)
+        for v, y in ty:
+            for cx in (m // 2, w + m + m // 2):
+                d.text((cx - tw // 2, y - fs // 2), str(v), fill=(255, 255, 255), font=font)
+            d.line([(m - 3, y), (m, y)], fill=(255, 255, 255), width=1)
+            d.line([(w + m, y), (w + m + 3, y)], fill=(255, 255, 255), width=1)
+        return out
     for v in range(100, 1000, 100):
         x = m + round(v * (w - 1) / 999)
         y = m + round(v * (h - 1) / 999)
@@ -515,6 +536,19 @@ def grid_overlay3(img):
         d.line([(m - 3, y), (m, y)], fill=(255, 255, 255), width=1)
         d.line([(w + m, y), (w + m + 3, y)], fill=(255, 255, 255), width=1)
     return out
+
+
+def zoom_image(img, box, side):
+    """GGA_ZOOM: the part of the picture `box` = (x, y, w, h in the 0-999 units), enlarged (at most 4x) to a long side of `side`; the margin numbers are the units of the full screenshot, so the player aims with them."""
+    W, H = img.size
+    x, y, bw, bh = box
+    x1, y1 = min(999, x + bw), min(999, y + bh)
+    px = lambda u, n: round(u * (n - 1) / 999)
+    left, top = px(x, W), px(y, H)
+    part = img.crop((left, top, max(left + 16, px(x1, W)), max(top + 16, px(y1, H))))
+    k = min(side / max(part.size), 4.0)
+    part = part.resize((max(32, round(part.width * k)), max(32, round(part.height * k))), Image.BICUBIC)
+    return grid_overlay3(part, box=(x, y, x1, y1))
 
 
 # ---- pixels ------------------------------------------------------------------------------------------------
@@ -703,6 +737,7 @@ def read_brief(info):
     b['move'] = move
     b['letters'] = sorted({l.lower() for l in letters} - set(move))
     b['named'] = list(dict.fromkeys(named))
+    b['restart_keys'] = list(dict.fromkeys(r.lower() for r in restart))       # the keys the brief itself names for restarting (no defaults)
     b['start_keys'] = list(dict.fromkeys([r.lower() for r in restart] + [k for k in b['named'] if k in ('Space', 'Enter')]
                                          + ['Enter', 'Space']))[:5]
     return b
@@ -752,6 +787,8 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
     def _new_game(self):
         self.scout = Explorer()
         self.scout_step = -2
+        self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
+        self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
         self._tune_reset()                   # GGA_TUNER: the settings the tuning agent chose for this game (none yet)
         self.pending = None
         self.last_plan_reply = ''
@@ -975,17 +1012,29 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             self.plan_t = el
             self.plan_scene_changed = False
             self.pending = (self._request_plan(info, el, refused), el, small.copy())
-        if plan_action:
+        restart = self._restart_key(el)
+        if restart:                                  # GGA_RESTART: the run is over and the player is stuck: press the key the brief names for restarting
+            self.mode, text = 'restart', f'tap {restart}'
+            print(f'restart at {el:.0f}s: tap {restart}', flush=True)
+        elif plan_action:
             self.mode, text = 'plan', plan_action
         else:
             self.mode = 'act'
             self.last_actor_text = self._lag_prompt(self._act_prompt(info, el, refused, skey))
-            text = MANAGER.generate(self._actor_system(), [aimg], self.last_actor_text, '',
+            older, note = self._multi_images(el)             # GGA_MULTI: earlier screenshots in a slow or turn-based game
+            if note and 'Screenshot: NOW' in self.last_actor_text:
+                i = self.last_actor_text.rfind('Screenshot: NOW')
+                self.last_actor_text = self.last_actor_text[:i] + note + ' ' + self.last_actor_text[i:]
+            self._act_images = older + [aimg]
+            text = MANAGER.generate(self._actor_system(), self._act_images, self.last_actor_text, '',
                                     T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
             if _nt.SELFCHECK and self.nt.pace in ('slow', 'turn') and self.frozen < 3:
                 text = self._self_check(text, info, el, aimg, skey)
+            self.zoom_box = None
+            if self._zoom_ok():                                  # GGA_ZOOM: the player asked for a closer look: a second call with the enlarged part
+                text = self._zoom_pass(text, aimg, plain, el)
 
-        ops = adapt_keys(parse_program(text), self.brief)
+        ops = [o for o in adapt_keys(parse_program(text), self.brief) if o['op'] != 'crop']     # a crop request is answered above, never played
         if self._turn_mode() and ops:
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game
         if not ops:                          # empty / unparseable reply: plays nothing new (the running program goes on)
@@ -1000,7 +1049,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         see = re.search(r'SEE:\s*(.*)', text or '') if self.mode.startswith('act') else None
         said = see.group(1) if see else (re.sub(r'^\s*ACT\s*:\s*', '', (text or '').split('=>')[0]) if '=>' in (text or '') and self.mode.startswith('act') else '')
         entry = {'t': el, 'land': el + _land_s(), 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': said[:140], 'mode': self.mode,
-                 'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None}
+                 'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None, 'zoom': getattr(self, 'zoom_box', None)}
         self.log.append(entry)
         if entry['brief']:
             self.trace.append(entry)                 # the same dict: the log fills in change / result when the next screenshot arrives

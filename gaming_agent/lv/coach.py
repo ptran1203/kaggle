@@ -3,6 +3,7 @@ NEXT / STRATEGY / START / AVOID / SCORE, plus EFFECTS and MOTION: what each kind
 
 Owns its prompts (`SYSTEM_COACH` and the rarely used ones), what it is shown (`_request_plan`), how its reply is read (`_read_plan`) and the
 block the actor gets from it (`_coach_for_actor`). `CoachMixin` is mixed into `Agent` (lv/core.py)."""
+import collections
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,10 @@ PLAN_WORKER = ThreadPoolExecutor(max_workers=1)
 EXAMPLES = os.environ.get('GGA_EXAMPLES', '0') == '1'          # the coach also writes a few worked examples (situation => command) that the actor sees as few-shot
 EXAMPLES_MAX = 3
 COACH_OVERLAY = os.environ.get('GGA_COACH_OVERLAY', '0') == '1'   # the coach's pictures show the player's own inputs drawn on the game (lv/draw_actions.py), like the replay video
+RESTART = os.environ.get('GGA_RESTART', '0') == '1'              # the coach says STATE: over/playing; when it says over and the player is stuck, the harness presses the restart key the brief names
+STATE_LINE = ('STATE: over when the latest screenshot shows that the run has ended (an end, game-over or results screen, a restart message in the game\'s own words, or the counters that end a run '
+              '(lives, health, battery, time) at 0), else playing; then the evidence in a few words\n')
+REFLECT = os.environ.get('GGA_REFLECT', '0') == '1'              # the coach is told when its own advice did not help (the player is still stuck) and must change its approach
 FIXES = os.environ.get('GGA_FIXES', '0') == '1'                  # the coach is shown the player's mistakes with what the player said, finds why they went wrong and writes the corrections
 FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 3, written to the player ("you"), each as: what you did (the exact input and where, in the player\'s words), what it did to the screen, '
               'why it is wrong, then "instead" with the exact input to use and one example of it from this screen (a command in the player\'s language aimed at a named thing you can see). Be concrete so the player knows how to play it right; '
@@ -99,7 +104,7 @@ NEXT: one input or idea you have not tried yet that the journal does not already
 STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
 START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
 AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
-{EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
+{EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}{STATE_LINE if RESTART else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
 
 JOURNAL_MAX = 30 if _nt.ON else 14                       # lessons kept in the journal (GGA_NOTES keeps more: the coach checks them against the decision strips)
 SYSTEM_PROMPT_REVIEW = ('You are the coach of a player in a browser game. Read the prompt the player gets and the game model you built. Say what is wrong, missing or misleading for THIS game, as at most 3 lines, nothing else: '
@@ -229,6 +234,10 @@ class CoachMixin:
             mistakes = self._mistakes_text(el)
             if mistakes:
                 text.append(mistakes)
+        if COACH and REFLECT:
+            stuck = self._stuck_text(el)
+            if stuck:
+                text.append(stuck)
         if COACH and COACH_STATE and (self.card_hist or self.score_all or self.input_stats):
             text.append(self._state_text(el))
         strips = []
@@ -338,7 +347,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|WIN|TEST)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -353,6 +362,8 @@ class CoachMixin:
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
                     self.game_model[k] = v[:450 if k == 'OBJECTS' else 300]
+            if RESTART and fields.get('STATE'):
+                self.run_over = (fields['STATE'].lower().lstrip().startswith('over'), el)          # (is the run over, game time of the screenshot the coach judged)
             ex = _examples(fields.get('EXAMPLES', '')) if EXAMPLES else ''
             if ex:
                 self.game_model['EXAMPLES'] = ex                    # replaces the old ones; an empty or invalid reply keeps them
@@ -552,6 +563,56 @@ class CoachMixin:
                 '(a) YOUR OWN MODEL is wrong: did the screen change where your OBJECTS say the player is, and does the player say it is going to something that is really there? If the change is somewhere else, or the player names the wrong thing, you misidentified the player or a target: correct OBJECTS (and GAME) first, in this card. '
                 '(b) A MESSAGE explains it: read every message on the latest screenshot (corners, a log strip, next to the pointer) and quote it; the game states the reason itself. '
                 '(c) The aim, timing or the choice of input was wrong. Then write the FIXES.' + chr(10) + chr(10).join(rows))
+
+    def _over_and_stuck(self):
+        """The coach's latest card says the run is over and the player's last 3 inputs changed nothing or almost nothing (a player that is still moving is not stuck)."""
+        if not (RESTART and self.run_over[0]):
+            return False
+        recent = [e for e in self.trace[-3:] if e.get('change') is not None]
+        return len(recent) == 3 and all(e.get('result') == 'no visible change' or str(e.get('result') or '').startswith('a tiny change') for e in recent)
+
+    def _restart_key(self, el):
+        """GGA_RESTART: the key to press now, or None: the run is over, the player is stuck and the brief itself names a restart key. One press per card that says over."""
+        keys = (self.brief or {}).get('restart_keys')
+        if not (keys and self._over_and_stuck()):
+            return None
+        self.run_over = (False, self.run_over[1])
+        return keys[0]
+
+    def _over_order(self):
+        """GGA_RESTART, for a game whose brief names no restart key: the last line of the player's prompt orders the restart, in the coach's own START words (a button, a key). Stays until the coach says playing or the screen moves."""
+        if not self._over_and_stuck():
+            return ''
+        how = self.game_model.get('START') or 'look for the restart, play or continue button or key on the screen'
+        return f'THE RUN IS OVER (your coach read an end screen or counters at 0). Restart it now: {how.rstrip(". ")}. Do nothing else until the screen shows a new run.'
+
+    def _stuck_text(self, el, window=60.0, need=10):
+        """GGA_REFLECT: the coach's own advice did not help. Over the last `window` s the player made `need`+ decisions and most of them (or one input, again and again) changed
+        little or nothing, although the coach wrote cards in that time: the advice is what failed, not only the player. The text says so with the numbers, quotes the advice in force
+        and tells the coach to change its approach (more detail, a worked example, another target or input, a doubt about its own model), not to rewrite the same advice."""
+        done = [e for e in self.trace if e.get('change') is not None and el - e['t'] <= window]
+        if len(done) < need:
+            return ''
+        dead = [e for e in done if e.get('result') == 'no visible change' or str(e.get('result') or '').startswith('a tiny change')]
+        norm = collections.Counter(re.sub('[0-9]+', 'N', e['cmd'])[:70] for e in done)
+        top, top_n = norm.most_common(1)[0]
+        top_dead = sum(1 for e in dead if re.sub('[0-9]+', 'N', e['cmd'])[:70] == top)
+        if len(dead) < 0.6 * len(done) and not (top_n >= 0.6 * len(done) and top_dead >= 0.5 * top_n):
+            return ''
+        cards = [t for t, _, _ in self.card_hist if el - t <= window + 30]
+        gm = self.game_model
+        advice = ' | '.join(x for x in (('STRATEGY: ' + self.strategy[:220]) if self.strategy else '', ('CORRECTIONS: ' + gm['FIXES'][:260]) if gm.get('FIXES') else '') if x)
+        sc = [s for t, s in self.score_all if el - t <= window]
+        score = f' The score readings in that time: {sc[0]} ... {sc[-1]}.' if len(sc) >= 2 else ''
+        return ('YOUR ADVICE DID NOT HELP. '
+                f'In the last {window:.0f} s the player made {len(done)} decisions: {len(dead)} changed nothing or almost nothing, and the input "{top}" was played {top_n} times ({top_dead} of them did nothing). '
+                f'You wrote {len(cards)} card(s) in that time and the player is still stuck.{score}' + chr(10)
+                + (f'The advice in force: {advice}' + chr(10) if advice else '')
+                + 'Do not write the same advice again in other words. Either the player could not use it or it is wrong. Change your approach: '
+                  '(1) doubt your own model first (is the player, the target or the goal what you say it is?); '
+                  '(2) if the advice was right but vague, make it concrete: the exact input, where to aim, by what the target looks like, with one worked example from this screen; '
+                  '(3) if the player followed it and it still failed, replace it with a different kind of target or input, or a small experiment to find out what works. '
+                  'Say in WORKS or FAILS what you changed and why.')
 
     def _plan_images(self, el):
         frames = list(self.frames)

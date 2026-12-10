@@ -71,18 +71,18 @@ def _why(grammar):
     return nl.join(g) + nl
 
 
-def _build(keys, mouse, turn=False, see_chars=None):
-    act, see = _build_plain(keys, mouse, turn, see_chars)
+def _build(keys, mouse, turn=False, see_chars=None, zoom=False):
+    act, see = _build_plain(keys, mouse, turn, see_chars, zoom)
     if WHY:
         act = _why(act)
         see = act.replace("root ::=", "program ::=", 1) + 'root ::= program\n'      # no SEE line: the prompt already ends with "ACT: "
     return act, see
 
 
-def _build_plain(keys, mouse, turn=False, see_chars=None):
+def _build_plain(keys, mouse, turn=False, see_chars=None, zoom=False):
     """Grammar limited to the keys (and the mouse, if used) this game uses; turn-based games: no hold / wait / continue, one command per reply.
     The full grammar when nothing is restricted."""
-    if not keys and mouse and not turn and see_chars in (None, SEE_LEVELS["med"][0]):
+    if not keys and mouse and not turn and not zoom and see_chars in (None, SEE_LEVELS["med"][0]):
         return ACTION_GRAMMAR, SEE_GRAMMAR
     alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys) if keys else None
     nl = chr(10)
@@ -97,6 +97,8 @@ def _build_plain(keys, mouse, turn=False, see_chars=None):
                 g[i] = 'command ::= "tap " key'
             elif not mouse:
                 g[i] = 'command ::= "tap " key (" " count)? | "hold " chord duration? | "wait" duration'
+        if l.startswith("command ::=") and zoom:                  # GGA_ZOOM: "crop X Y W H" (top-left corner and size, 0-999 units) asks for a closer look
+            g[i] += ' | "crop" point point'
         if l.startswith("button ::=") and not mouse:
             g[i] = "button ::= key"
         if l.startswith("root ::=") and turn:
@@ -111,16 +113,16 @@ _GRAMMARS = _build(None, True)
 _RESTRICT = [None]
 
 
-def restrict(keys=None, mouse=True, turn=False, effort="med"):
+def restrict(keys=None, mouse=True, turn=False, effort="med", zoom=False):
     """Limit the actor's commands to these keys for the current game (None = everything); mouse False = no mouse commands; turn = taps only."""
     global _GRAMMARS
-    args = (tuple(keys) if keys else None, bool(mouse), bool(turn), effort)
+    args = (tuple(keys) if keys else None, bool(mouse), bool(turn), effort, bool(zoom))
     if _RESTRICT[0] != args:
         _RESTRICT[0] = args
         _SEE_EXTRA[0] = SEE_LEVELS[effort][1]
         form = _see_forms.get(SEE_FORM)
         _LEAD[0] = "ACT: " if WHY else (form.lead if form and effort == "med" else "SEE: ")
-        _GRAMMARS = _build(keys, mouse, turn, SEE_LEVELS[effort][0])
+        _GRAMMARS = _build(keys, mouse, turn, SEE_LEVELS[effort][0], zoom)
 
 
 def server_json(path, body=None, timeout=60):
