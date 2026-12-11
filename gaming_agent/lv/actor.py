@@ -147,6 +147,10 @@ def actor_system(mouse, turn, keys, effort='med', zoom=False, markonly=False):
     marks, _, _, walk = nav.flags()
     if marks and mouse:
         rows.append('  mark N / rmark N        left / right click the object that carries number N in the screenshot (the small numbers beside things)' + ('. This is the only way to click: there is no click with coordinates' if markonly else ''))
+        rows += ['  hmark N [MS]            hover the object numbered N, then wait MS',
+                 '  cmark N COUNT           COUNT fast left clicks on the object numbered N',
+                 '  dmark N M               drag from the object numbered N to the object numbered M',
+                 'An object keeps its number while it stays on screen; new objects get a free number.']
     if walk and turn:
         rows.append('  goto N                  walk to the object numbered N along a path round walls (the game plays the steps for you)')
     out = [head] + rows

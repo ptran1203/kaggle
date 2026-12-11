@@ -105,7 +105,7 @@ def _clamp(v, lo, hi):
 
 
 # ---- command language: parse -> ops -----------------------------------------------------------------
-_VERBS = {'mark', 'rmark', 'goto', 'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
+_VERBS = {'mark', 'rmark', 'hmark', 'cmark', 'dmark', 'goto', 'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
           'drag', 'swipe', 'tap', 'press', 'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'type', 'skip', 'noop', 'continue'}
 
 
@@ -144,6 +144,12 @@ def parse_program(text):
                 ops.append({'op': 'crop', 'box': (_clamp(int(nums[0]), 0, 998), _clamp(int(nums[1]), 0, 998), _clamp(int(nums[2]), 1, 999), _clamp(int(nums[3]), 1, 999))})
             elif verb in ('mark', 'rmark') and nums:                   # GGA_MARKS: click the numbered object (resolved in _step from the blobs of the screenshot)
                 ops.append({'op': 'mark', 'id': int(nums[0]), 'b': 'left' if verb == 'mark' else 'right'})
+            elif verb == 'hmark' and nums:
+                ops.append({'op': 'hmark', 'id': int(nums[0]), 'ms': _clamp(int(nums[1]), 0, 3000) if len(nums) > 1 else 0})
+            elif verb == 'cmark' and nums:
+                ops.append({'op': 'cmark', 'id': int(nums[0]), 'n': _clamp(int(nums[1]), 1, 40) if len(nums) > 1 else 10})
+            elif verb == 'dmark' and len(nums) >= 2:
+                ops.append({'op': 'dmark', 'id': int(nums[0]), 'id2': int(nums[1])})
             elif verb == 'goto' and nums:                              # GGA_NAV: walk to the numbered object by a planned path (turn-based)
                 ops.append({'op': 'goto', 'id': int(nums[0])})
             elif verb in ('click', 'lclick') and len(nums) >= 2:
@@ -222,6 +228,12 @@ def fmt_program(ops):
             out.append(f"{'mark' if o['b'] == 'left' else 'rmark'} {o['id']}")
         elif k == 'goto':
             out.append(f"goto {o['id']}")
+        elif k == 'hmark':
+            out.append(f"hmark {o['id']}" + (f" {o['ms']}" if o['ms'] else ''))
+        elif k == 'cmark':
+            out.append(f"cmark {o['id']} {o['n']}")
+        elif k == 'dmark':
+            out.append(f"dmark {o['id']} {o['id2']}")
         elif k == 'clicks':
             out.append(f"clicks {o['xy'][0]} {o['xy'][1]} {o['n']}")
         elif k == 'move':
@@ -796,7 +808,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
     def _new_game(self):
         self.scout = Explorer()
         self.scout_step = -2
-        self.blobs, self.tracker, self.goto, self.nav_last_key = [], nav.PlayerTracker(), None, None   # GGA_MARKS / SNAP / TRACK / NAV
+        self.blobs, self.tracker, self.goto, self.nav_last_key, self.ids = [], nav.PlayerTracker(), None, None, nav.StableIds()   # GGA_MARKS / SNAP / TRACK / NAV
         self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
         self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
         self._tune_reset()                   # GGA_TUNER: the settings the tuning agent chose for this game (none yet)
@@ -975,7 +987,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             gf = grid_overlay3 if GRID_MODE == '3' else grid_overlay2 if GRID_MODE == '2' else grid_overlay
             img = aimg = gf(plain)
         if any(nav.flags()):                                     # numbered objects, click snapping, player tracking, path walking
-            self.blobs = nav.find_blobs(plain)
+            self.blobs = self.ids.assign(nav.find_blobs(plain))
             self.tracker.update(plain, self.blobs, self.nav_last_key)
             if nav.flags()[0] and self.blobs:
                 aimg = img = nav.draw_marks(aimg, self.blobs)
@@ -1117,6 +1129,17 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
                     print(f"nav: {'mark' if o['b'] == 'left' else 'rmark'} {o['id']} -> click {b['x']} {b['y']} ({b['colour']})", flush=True)
                 else:
                     print(f"nav: mark {o['id']} does not exist (marks 1-{len(self.blobs)}): nothing played", flush=True)
+                continue
+            if o['op'] in ('hmark', 'cmark', 'dmark'):
+                b, b2 = self._blob(o['id']), self._blob(o.get('id2', o['id']))
+                if b and b2:
+                    xy = (b['x'], b['y'])
+                    new = {'hmark': {'op': 'move', 'xy': xy, 'ms': o.get('ms', 0)}, 'cmark': {'op': 'clicks', 'xy': xy, 'n': o.get('n', 10)},
+                           'dmark': {'op': 'drag', 'xy': xy, 'xy2': (b2['x'], b2['y'])}}[o['op']]
+                    out.append(new)
+                    print(f"nav: {o['op']} {o['id']}" + (f" {o['id2']}" if 'id2' in o else '') + f" -> {new['op']} {xy[0]} {xy[1]}", flush=True)
+                else:
+                    print(f"nav: {o['op']} {o['id']} does not exist: nothing played", flush=True)
                 continue
             if o['op'] == 'goto':
                 b = self._blob(o['id'])

@@ -105,7 +105,7 @@ def _build_plain(keys, mouse, turn=False, see_chars=None, zoom=False, markonly=F
             for old in ('("click" | "rclick" | "dblclick") point | ', '("click" | "rclick") point | ', '"clicks" point " " count | '):
                 g[i] = g[i].replace(old, '')
         if l.startswith("command ::=") and (marks or walk):      # GGA_MARKS "mark N" / "rmark N" click the numbered object; GGA_NAV "goto N" walks to it
-            g[i] += (' | ("mark" | "rmark") " " [0-9] [0-9]?' if marks and mouse else '') + (' | "goto " [0-9] [0-9]?' if walk and turn else '')
+            g[i] += (' | ("mark" | "rmark") " " [0-9] [0-9]? | "hmark " [0-9] [0-9]? duration? | "cmark " [0-9] [0-9]? " " count | "dmark " [0-9] [0-9]? " " [0-9] [0-9]?' if marks and mouse else '') + (' | "goto " [0-9] [0-9]?' if walk and turn else '')
         if l.startswith("button ::=") and not mouse:
             g[i] = "button ::= key"
         if l.startswith("root ::=") and turn:

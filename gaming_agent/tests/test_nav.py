@@ -187,6 +187,44 @@ def test_markonly_removes_click_with_coordinates_from_grammar_and_prompt():
         del os.environ['GGA_MARKS']
 
 
+def test_numbers_stay_with_the_objects_when_others_appear_or_vanish():
+    w = World()
+    ids = nav.StableIds()
+    first = {(b['x'] // 10, b['y'] // 10): b['id'] for b in ids.assign(nav.find_blobs(w.image()))}
+    w.items = w.items[1:]                                                      # the first item is picked up: reading order would renumber the rest
+    w.p = (4, 2)                                                               # the player steps (close to where it was)
+    second = ids.assign(nav.find_blobs(w.image()))
+    assert len(second) == 2 and len({b['id'] for b in second}) == 2
+    item = [b for b in second if abs(b['colour'][0] - ITEM[0]) < 40][0]
+    ids2 = [i for (k, i) in first.items()]
+    assert item['id'] in ids2, (item['id'], first)
+    old = nav.find_blobs(World().image())
+    again = ids.assign(old)
+    assert sorted(b['id'] for b in again) == sorted(set(b['id'] for b in again))
+
+
+def test_hmark_cmark_dmark_parse_print_and_resolve_to_coordinates():
+    from lv import core
+    assert core.parse_program('ACT: hmark 4 300') == [{'op': 'hmark', 'id': 4, 'ms': 300}]
+    assert core.fmt_program(core.parse_program('ACT: cmark 2 15')) == 'cmark 2 15'
+    assert core.parse_program('ACT: dmark 1 6') == [{'op': 'dmark', 'id': 1, 'id2': 6}]
+    from lv import backend
+    os.environ['GGA_MARKS'] = '1'
+    try:
+        act, _ = backend._build_plain(None, True, False)
+        assert '"hmark "' in act and '"cmark "' in act and '"dmark "' in act
+        agent, model = test_loop.make_agent([test_loop.CARD_FAST])
+        try:
+            agent.blobs = [{'id': 1, 'x': 100, 'y': 200}, {'id': 2, 'x': 700, 'y': 800}]
+            from PIL import Image as I
+            out = agent._nav_ops([{'op': 'hmark', 'id': 1, 'ms': 0}, {'op': 'cmark', 'id': 2, 'n': 5}, {'op': 'dmark', 'id': 1, 'id2': 2}, {'op': 'hmark', 'id': 9, 'ms': 0}], I.new('RGB', (10, 10)))
+        finally:
+            test_loop.done(agent)
+        assert out == [{'op': 'move', 'xy': (100, 200), 'ms': 0}, {'op': 'clicks', 'xy': (700, 800), 'n': 5}, {'op': 'drag', 'xy': (100, 200), 'xy2': (700, 800)}], out
+    finally:
+        del os.environ['GGA_MARKS']
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

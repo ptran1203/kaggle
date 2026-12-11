@@ -104,6 +104,36 @@ def flags():
     return tuple(os.environ.get(k, '0') == '1' for k in ('GGA_MARKS', 'GGA_SNAP', 'GGA_TRACK', 'GGA_NAV'))
 
 
+class StableIds:
+    """Keeps a blob's number from one picture to the next: each new blob takes the number of the nearest earlier blob of a similar colour (within 40 units); the rest take free numbers (1-99)."""
+
+    def __init__(self):
+        self.prev = []
+
+    def assign(self, blobs):
+        pairs = []
+        for b in blobs:
+            for p in self.prev:
+                d = ((b['x'] - p['x']) ** 2 + (b['y'] - p['y']) ** 2) ** 0.5
+                c = sum(abs(int(u) - int(v)) for u, v in zip(b['colour'], p['colour']))
+                if d <= 40 and c <= 90:
+                    pairs.append((d + c / 3.0, id(b), id(p), b, p))
+        pairs.sort(key=lambda t: t[0])
+        taken_b, taken_p, used = set(), set(), set()
+        for _, ib, ip, b, p in pairs:
+            if ib in taken_b or ip in taken_p:
+                continue
+            taken_b.add(ib), taken_p.add(ip)
+            b['id'] = p['id']
+            used.add(p['id'])
+        free = (i for i in range(1, 100) if i not in used)
+        for b in blobs:
+            if id(b) not in taken_b:
+                b['id'] = next(free)
+        self.prev = [dict(x=b['x'], y=b['y'], colour=b['colour'], id=b['id']) for b in blobs]
+        return blobs
+
+
 def markonly():
     """GGA_MARKONLY=1 (with GGA_MARKS): clicks only by number while the picture has numbered objects."""
     import os
