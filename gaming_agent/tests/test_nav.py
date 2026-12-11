@@ -4,6 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import test_loop  # noqa: F401  (sets up the import paths and the fake harness package)
+import numpy as np
 from PIL import Image, ImageDraw
 
 from lv import nav
@@ -163,6 +164,29 @@ def test_clickinfo_tells_a_click_on_the_background_from_a_click_on_a_small_objec
     e = {'result': 'no visible change', 'change': 0.0, 'click': obj}
     assert common._result(e).startswith('no visible change | the spot you aimed at is orange')
     assert common._result({'result': 'x', 'change': 0.0}) == 'x'
+
+
+def test_player_track_follows_a_moving_sprite_and_is_verified_only_by_the_keys():
+    from lv import player
+    def frame(px, py, bg=0):
+        a = np.random.RandomState(bg).randint(20, 60, (300, 400, 3)).astype(np.uint8)
+        a[100:120, 300:320] = (200, 40, 40)                                     # a static object that is not the player
+        a[py:py + 20, px:px + 20] = (235, 225, 60)
+        return Image.fromarray(a)
+    tr = player.Track(frame(50, 50), (int(60 * 999 / 400), int(60 * 999 / 300)))
+    x = 50
+    for i in range(6):
+        x += 24
+        pos = tr.update(frame(x, 50, bg=0), 'ArrowRight')
+        assert pos is not None and abs(pos[0] - (x + 10)) < 6, (pos, x)
+    for i in range(3):
+        tr.update(frame(x, 50), None)
+    assert tr.verified and not tr.wrong, (tr.hits, tr.misses)
+    still = player.Track(frame(50, 50), (int(310 * 999 / 400), int(110 * 999 / 300)))     # pointed at the static object
+    for i in range(30):
+        still.update(frame(50 + (i % 5), 50), 'ArrowRight' if i % 3 == 0 else None)
+    assert not still.verified and still.wrong, (still.hits, still.misses)
+    assert player.parse('PLAYER: 412 530') == (412, 530) and player.parse('PLAYER: none') is None
 
 
 if __name__ == '__main__':

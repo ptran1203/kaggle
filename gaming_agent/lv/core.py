@@ -7,6 +7,8 @@ from lv import notes as _nt
 from lv import nav
 from lv import clickinfo
 from lv.tuner import TunerMixin
+from lv.player import PlayerMixin
+from lv import player as _pl
 from lv.actor import ActorMixin, GRID_FINE, GRID_MODE, GRID_OVERLAY, GRID_STYLE, SEE  # noqa: F401  (prompts and the actor's methods: lv/actor.py)
 from lv.coach import CoachMixin, REVIEW, SYSTEM_COACH  # noqa: F401  (prompts and the coach's methods: lv/coach.py)
 from lv.common import COACH, T, _screen_key
@@ -795,7 +797,7 @@ from lv.explorer import Explorer  # LOCAL: package import
 MAX_PLAN_AGE_S = float(__import__('os').environ.get('GGA_MAX_PLAN_AGE', 4.0))  # LOCAL: env override
 
 
-class Agent(ActorMixin, CoachMixin, TunerMixin):
+class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
     def __init__(self):
         self.last_elapsed = float('inf')
         self.table, self._tools_id = ToolTable([]), None
@@ -808,6 +810,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         self.blobs, self.ids = [], nav.StableIds()               # GGA_MARKS: the numbered objects of this picture, and their numbers kept from picture to picture
         self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
         self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
+        self._player_reset()                 # GGA_PLAYER: the CPU track of the player
         self._tune_reset()                   # GGA_TUNER: the settings the tuning agent chose for this game (none yet)
         self.pending = None
         self.last_plan_reply = ''
@@ -998,6 +1001,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         self._frame, self._skey = frame, skey
 
         self._tune_poll(el)
+        self._player_poll(el, plain)
         if not MANAGER.ready():
             return self._scout_action(obs, tools, el, skey)
 
@@ -1045,6 +1049,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         else:
             self.mode = 'act'
             self.last_actor_text = self._lag_prompt(self._act_prompt(info, el, refused, skey))
+            ptext = self._player_text()
+            if ptext and 'Screenshot: NOW' in self.last_actor_text:
+                i = self.last_actor_text.rfind('Screenshot: NOW')
+                self.last_actor_text = self.last_actor_text[:i] + ptext + ' ' + self.last_actor_text[i:]
             older, note = self._multi_images(el)             # GGA_MULTI: earlier screenshots in a slow or turn-based game
             prev, pnote = self._prev_image(el)               # GGA_PREV: the picture of the previous answer with that answer drawn on it
             if prev is not None:
@@ -1067,6 +1075,9 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game
         if not ops:                          # empty / unparseable reply: plays nothing new (the running program goes on)
             ops, self.mode = [{'op': 'continue'}], self.mode + '+empty'
+        if len(ops) == 1 and ops[0]['op'] in ('tap', 'hold'):         # GGA_PLAYER: the arrow key of this decision, for the check by input response
+            ks = [ops[0]['key']] if ops[0]['op'] == 'tap' else ops[0].get('keys') or []
+            self.pl_key = ks[0] if len(ks) == 1 and ks[0] in _pl.DIR else None
         click = ''
         if clickinfo.ON and self.mode.startswith(('act', 'plan')):          # GGA_CLICKINFO: what the first aimed spot of this reply is (read by the player and the coach with its result)
             at = next((o['xy'] for o in ops if o['op'] in ('click', 'clicks', 'move') and o.get('xy')), None)

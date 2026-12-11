@@ -237,6 +237,10 @@ class CoachMixin:
             mistakes = self._mistakes_text(el)
             if mistakes:
                 text.append(mistakes)
+        if COACH:
+            ptext = self._player_text()
+            if ptext:
+                text.append(ptext)
         if COACH and SELFREVIEW:
             review = self._review_text(el)
             if review:
