@@ -808,6 +808,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
     def _new_game(self):
         self.scout = Explorer()
         self.scout_step = -2
+        self.measured = None                                     # GGA_TRACK: (colour, place) of the object found to be the player
         self.blobs, self.tracker, self.goto, self.nav_last_key, self.ids = [], nav.PlayerTracker(), None, None, nav.StableIds()   # GGA_MARKS / SNAP / TRACK / NAV
         self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
         self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
@@ -989,6 +990,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         if any(nav.flags()):                                     # numbered objects, click snapping, player tracking, path walking
             self.blobs = self.ids.assign(nav.find_blobs(plain))
             self.tracker.update(plain, self.blobs, self.nav_last_key)
+            self._pic_size = plain.size
             if nav.flags()[0] and self.blobs:
                 aimg = img = nav.draw_marks(aimg, self.blobs)
         self.nav_last_key = None
@@ -1052,6 +1054,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         else:
             self.mode = 'act'
             self.last_actor_text = self._lag_prompt(self._act_prompt(info, el, refused, skey))
+            measured = self._measured_player()
+            if measured and 'Screenshot: NOW' in self.last_actor_text:
+                i = self.last_actor_text.rfind('Screenshot: NOW')
+                self.last_actor_text = self.last_actor_text[:i] + measured + ' ' + self.last_actor_text[i:]
             older, note = self._multi_images(el)             # GGA_MULTI: earlier screenshots in a slow or turn-based game
             prev, pnote = self._prev_image(el)               # GGA_PREV: the picture of the previous answer with that answer drawn on it
             if prev is not None:
@@ -1113,6 +1119,29 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         self.mode, self.last_tool, self.last_action, self.last_prog_s = 'scout', action.tool, cmd, None
         self.log.append({'t': el, 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey})
         return action
+
+    def _measured_player(self):
+        """GGA_TRACK: a sentence the harness measured itself (which object moves when the arrow keys are tapped), or ''. The models name objects by looks and get it wrong (kaggle_56)."""
+        if not nav.flags()[2]:
+            return ''
+        got = self.tracker.identified()
+        pic = getattr(self, '_pic_size', None) or self._frame.size
+        if got:
+            (px, py), col = got
+            x, y = int(px * 999 / pic[0]), int(py * 999 / pic[1])
+            self.measured = (col, (x, y))                        # kept: the tracker may lose the proof later (the player stands still), the object is still the player
+        elif getattr(self, 'measured', None):
+            col, (x, y) = self.measured
+            same = [b for b in self.blobs if sum(abs(float(u) - float(v)) for u, v in zip(b['colour'], col)) <= 60]
+            if not same:
+                return ''
+            x, y = same[0]['x'], same[0]['y']
+        else:
+            return ''
+        near = min(self.blobs, key=lambda b: (b['x'] - x) ** 2 + (b['y'] - y) ** 2) if self.blobs else None
+        tag = f" (number {near['id']})" if near and (near['x'] - x) ** 2 + (near['y'] - y) ** 2 < 60 ** 2 and nav.flags()[0] else ''
+        return (f"MEASURED BY THE GAME HARNESS, more reliable than names: the object that moves when you tap the arrow keys is the {nav.colour_name(col)} one near x={x} y={y}{tag}. "
+                'That is YOU, the player. Every other object, whatever its name or look, is not you: do not walk to it as if it were a goal and do not call it the player.')
 
     def _blob(self, i):
         return next((b for b in self.blobs if b['id'] == i), None)

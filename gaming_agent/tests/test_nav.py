@@ -225,6 +225,29 @@ def test_hmark_cmark_dmark_parse_print_and_resolve_to_coordinates():
         del os.environ['GGA_MARKS']
 
 
+def test_harness_tells_the_models_which_object_is_the_player_from_how_it_moves():
+    w = World()
+    tr = nav.PlayerTracker()
+    play(w, tr, ['ArrowRight', 'ArrowRight', 'ArrowDown', 'ArrowDown', 'ArrowLeft', 'ArrowLeft'])
+    got = tr.identified()
+    assert got is not None, tr.votes
+    (px, py), col = got
+    assert abs(px - w.px(w.p)[0]) < 15 and abs(py - w.px(w.p)[1]) < 15
+    assert nav.colour_name(col) == 'yellow' and nav.colour_name(ITEM) == 'orange'
+    os.environ['GGA_TRACK'] = '1'
+    try:
+        agent, model = test_loop.make_agent([test_loop.CARD_FAST])
+        try:
+            agent.tracker, agent.blobs = tr, []
+            agent._pic_size = (w.w * T + 40, w.h * T + 40)
+            s = agent._measured_player()
+        finally:
+            test_loop.done(agent)
+        assert 'yellow' in s and 'YOU' in s and 'MEASURED' in s, s
+    finally:
+        del os.environ['GGA_TRACK']
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

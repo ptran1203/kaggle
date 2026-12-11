@@ -134,6 +134,22 @@ class StableIds:
         return blobs
 
 
+def colour_name(rgb):
+    """A plain word for an RGB colour (red, orange, yellow, green, cyan, blue, purple, pink, white, grey, black)."""
+    import colorsys
+    r, g, b = (float(x) / 255 for x in rgb)
+    h, s, v = colorsys.rgb_to_hsv(r, g, b)
+    if v < 0.25:
+        return 'black'
+    if s < 0.18:
+        return 'white' if v > 0.75 else 'grey'
+    h *= 360
+    for top, name in ((15, 'red'), (45, 'orange'), (80, 'yellow'), (165, 'green'), (200, 'cyan'), (255, 'blue'), (290, 'purple'), (345, 'pink')):
+        if h < top:
+            return name
+    return 'red'
+
+
 def markonly():
     """GGA_MARKONLY=1 (with GGA_MARKS): clicks only by number while the picture has numbered objects."""
     import os
@@ -178,6 +194,8 @@ class PlayerTracker:
         self.origin = None                                       # pixel centre of the player when first seen: the tile grid hangs on it
         self.last_key, self.cell = None, None
         self.pend = None                                         # the last tap whose effect is not known yet
+        self.odd = {}                                            # class -> times it moved some other way than the key pointed (things that move on their own)
+        self.canon = {}                                          # colour class -> mean colour: classes whose colours are close are one object kind (the bins of one sprite flicker between frames)
 
     @property
     def tile(self):
@@ -194,6 +212,24 @@ class PlayerTracker:
         o = self.origin or pos
         return (round((pos[0] - o[0]) / t), round((pos[1] - o[1]) / t))
 
+    def _canon(self, b):
+        c = b['colour']
+        for k, v in self.canon.items():
+            if sum(abs(float(x) - float(y)) for x, y in zip(c, v)) <= 60:
+                return k
+        self.canon[b['cls']] = c
+        return b['cls']
+
+    def identified(self):
+        """(x, y in 0-999 units, mean colour) of the player once it is clear which object moves with the arrow keys (several moves, well ahead of any other kind), else None."""
+        if self.player_cls is None or self.pos is None or self.canon.get(self.player_cls) is None:
+            return None
+        v = self.votes.get(self.player_cls, 0)
+        rest = max([n for k, n in self.votes.items() if k != self.player_cls and self.odd.get(k, 0) <= 0.35 * n] or [0])
+        if v < 5 or v < 1.5 * rest or self.odd.get(self.player_cls, 0) > 0.15 * v:
+            return None
+        return self.pos, self.canon[self.player_cls]
+
     def _judge(self, cur, blobs):
         """Look for the pending tap's effect on this picture: 'moved' (the player's class shifted the way the key points), 'bumped' (twice looked, nothing), else None."""
         pd = self.pend
@@ -205,15 +241,19 @@ class PlayerTracker:
         for b in pd['blobs']:
             dx, dy, gain = _shift(pd['img'], cur, b['pbox'], 40)
             dist = (dx * dx + dy * dy) ** 0.5
+            if pd['n'] == 0 and gain >= 0.35 and dist >= 5 and (dx * ux + dy * uy) / dist < 0.8:      # (later looks may hold the next tap's move)
+                k = self._canon(b)
+                self.odd[k] = self.odd.get(k, 0) + 1
             if gain >= 0.35 and dist >= 5 and (dx * ux + dy * uy) / dist >= 0.8:
-                self.votes[b['cls']] = self.votes.get(b['cls'], 0) + 1
-                if b['cls'] == self.player_cls or self.player_cls is None:
+                k = self._canon(b)
+                self.votes[k] = self.votes.get(k, 0) + 1
+                if k == self.player_cls or self.player_cls is None:
                     self.steps.append(dist)
-                if b['cls'] == self.player_cls and pd['pos'] is not None and abs(b['pc'][0] - pd['pos'][0]) < 20 and abs(b['pc'][1] - pd['pos'][1]) < 20:
+                if k == self.player_cls and pd['pos'] is not None and abs(b['pc'][0] - pd['pos'][0]) < 20 and abs(b['pc'][1] - pd['pos'][1]) < 20:
                     hit = True
-        best = max(self.votes, key=self.votes.get) if self.votes else None
-        if best is not None and self.votes[best] >= 2:
-            self.player_cls = best
+        ok = {k: v for k, v in self.votes.items() if v >= 2 and self.odd.get(k, 0) <= 0.35 * v}       # the player only ever moves the way the key points
+        best = max(ok, key=ok.get) if ok else None
+        self.player_cls = best                                    # re-decided every time: an early guess is dropped once the object also moves on its own
         pd['n'] += 1
         out = 'moved' if hit else 'bumped' if pd['n'] >= 2 and self.player_cls is not None and pd['pos'] is not None else None
         if out and pd['cell'] is not None:
@@ -234,7 +274,7 @@ class PlayerTracker:
             self.pend = {'key': key, 'img': self.prev_img, 'blobs': self.prev_blobs, 'pos': self.pos, 'cell': self.cell, 'n': 0}
             outcome = self._judge(cur, blobs) or outcome                     # the effect may already be on this picture
         if self.player_cls is not None:
-            mine = [b for b in blobs if b['cls'] == self.player_cls]
+            mine = [b for b in blobs if self._canon(b) == self.player_cls]
             if mine:
                 ref = self.pos or mine[0]['pc']
                 near = min(mine, key=lambda b: (b['pc'][0] - ref[0]) ** 2 + (b['pc'][1] - ref[1]) ** 2)
