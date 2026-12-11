@@ -25,6 +25,7 @@ ON = os.environ.get('GGA_PLAYER', '0') == '1' and cv2 is not None
 WORKER = ThreadPoolExecutor(max_workers=1)
 DIR = {'ArrowLeft': (-1, 0), 'ArrowRight': (1, 0), 'ArrowUp': (0, -1), 'ArrowDown': (0, 1)}
 MAX_ASKS = 3
+MIN_SCORE = 0.6                                      # below this match score the player counts as lost
 
 SYSTEM_LOCATE = '''You find the PLAYER in a screenshot of a game: the one object the person playing controls, the thing that moves when an input is pressed. The numbers along the picture's margin are the 0-999 grid: x 0 = left edge, 999 = right edge; y 0 = top, 999 = bottom. Use the numbers on the margin to read positions.
 Reply with one line and nothing else:
@@ -83,7 +84,7 @@ class Track:
         if self.flat:                                                    # colour mask in the window: its centre, and its size against the sprite's
             m = np.abs(rgb[y0:y1, x0:x1].astype(np.float32) - self.col).sum(axis=2) <= 60
             n = int(m.sum())
-            if n < 0.3 * w * h:
+            if n < 0.3 * w * h or n > 2.5 * w * h:                      # too little of the sprite's colour, or so much of it that the colour is the background
                 return None, 0.0
             ys, xs = np.nonzero(m)
             return (x0 + float(xs.mean()) + 0.5, y0 + float(ys.mean()) + 0.5), float(min(1.0, n / (w * h)))
@@ -108,9 +109,9 @@ class Track:
             self.recent.append([key, old, 0])
         cx, cy = px + self.vel[0], py + self.vel[1]
         pos, sc = self._search(g, rgb, cx, cy, 3)
-        if pos is None or sc < 0.55:
+        if pos is None or sc < MIN_SCORE:
             pos, sc = self._search(g, rgb, cx, cy, 8)
-        if pos is None or sc < 0.55 and not self.flat:                  # last resort: the whole picture at half size
+        if pos is None or sc < MIN_SCORE and not self.flat:                  # last resort: the whole picture at half size
             small = cv2.resize(g, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
             t = cv2.resize(self.t0, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
             if small.shape[0] > t.shape[0] and small.shape[1] > t.shape[1] and min(t.shape) >= 3:
@@ -118,8 +119,10 @@ class Track:
                 _, s2, _, loc = cv2.minMaxLoc(res)
                 if s2 >= 0.75:
                     pos, sc = ((loc[0] + t.shape[1] / 2.0) * 2, (loc[1] + t.shape[0] / 2.0) * 2), float(s2)
+        if pos is not None and sc < 0.9 and ((pos[0] - cx) ** 2 + (pos[1] - cy) ** 2) ** 0.5 > 2.5 * max(self.t0.shape):
+            pos = None                                                  # a middling match far from where it should be is a look-alike, not the player
         self.score = sc if pos else 0.0
-        if pos is None or sc < 0.55:
+        if pos is None or sc < MIN_SCORE:
             self.lost += 1
             self.vel = (self.vel[0] * 0.5, self.vel[1] * 0.5)
             return None
