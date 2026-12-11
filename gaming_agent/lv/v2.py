@@ -72,6 +72,25 @@ PROGRESS: improving, flat or worse, then one reason from the numbers
 ADVICE: specific or too vague, then why
 NEXT: keep, raise (it works: set a bigger goal), sharpen (too vague or ignored) or replace (followed and still failing), then the one change that matters most'''
 
+PLAYER_TAIL = """How to play well:
+1. STATE first. Title, menu, pause, level-complete or game-over screen: get back into play with the button or key it shows (press a start key ONCE, then look again before repeating it). While playing, never press start or restart keys.
+2. FIND YOURSELF. The player is the object that moves when you press inputs, not the one the picture makes you expect. If you are not sure which it is, make one small input and see what moved (the list of your last inputs says what each one changed). Describe yourself by look: colour, shape, size.
+3. ONE GOAL. Pick the nearest thing that raises the score according to the brief and the notes, and go for it. Do not wander or collect everything on screen.
+4. ONE DANGER. Name the nearest thing that hurts you or blocks you, and keep away from it.
+5. TIMING. Your input lands 1-2 s after the picture: aim where moving things will be, not where they are. In a real-time game hold a key long enough to cover the distance; in a turn-based game one tap per reply.
+6. LEARN FROM YOUR LAST INPUTS. "no visible change" means that input did nothing: do NOT repeat it, change the kind of input (another key, another place, a click instead of a key, or wait for the game). An input that changed something useful: do more of it. The same input three times in a row without progress is a mistake.
+7. Obey the notes' AVOID and RULES, but where the notes disagree with the screenshot, the screenshot is right.
+Reply with exactly two lines.
+SEE: at most 25 words as: ME <how the player looks and where; "not found" if unsure>; GOAL <what and where, two grid numbers x y>; HURT <what and where, or none>; so <your move>, because <what it changes>.
+ACT: ONE line of commands that does exactly what SEE said."""
+
+
+def player_system(mouse, turn):
+    """The old command language (it must match the grammar and parser) with a new set of play rules and reply format."""
+    base = actor_system(mouse, turn, None, 'med')
+    cut = base.find('How to play well:')
+    return (base[:cut] if cut > 0 else base + chr(10)) + PLAYER_TAIL
+
 
 def _num(s):
     d = re.sub(r'[^0-9.]', '', s or '')
@@ -283,7 +302,7 @@ class Agent:
         self.mode = 'act'
         mouse, turn = self._mouse(), self._turn()
         restrict(None, mouse, turn, 'med')
-        text = MANAGER.generate(actor_system(mouse, turn, None, 'med'), [shown], prompt, '', 56, 'see')
+        text = MANAGER.generate(player_system(mouse, turn), [shown], prompt, '', 56, 'see')
         self.last_reply = text
         return text
 
