@@ -819,6 +819,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         self.steps = 0
         self.notes = ''
         self.notes_t = 0.0                   # game time of the screenshot the notes were written from
+        self.reviews = []                    # GGA_SELFREVIEW: [(game time, the coach's REVIEW line)]
         self.journal = []                    # coach mode: [(t, 'cause -> result -> why')]
         self.strategy = ''
         self.next_try = ''

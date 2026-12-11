@@ -26,6 +26,9 @@ RESTART = os.environ.get('GGA_RESTART', '0') == '1'              # the coach say
 STATE_LINE = ('STATE: over when the latest screenshot shows that the run has ended (an end, game-over or results screen, a restart message in the game\'s own words, or the counters that end a run '
               '(lives, health, battery, time) at 0), else playing; then the evidence in a few words\n')
 REFLECT = os.environ.get('GGA_REFLECT', '0') == '1'              # the coach is told when its own advice did not help (the player is still stuck) and must change its approach
+SELFREVIEW = os.environ.get('GGA_SELFREVIEW', '0') == '1'        # every card after the first: measured numbers on how the player did since the last card; the coach writes REVIEW (good / partly / bad / unclear, then keep / raise / sharpen / replace)
+REVIEW_LINE = ('REVIEW: your verdict on your last advice from REVIEW OF YOUR LAST ADVICE: good, partly, bad or unclear, one reason from the numbers, then what you do: keep (it works and the player is still on the way), '
+               'raise (it works: set a bigger or faster next goal), sharpen (too vague or ignored: write it again with the exact input, the target by its look and one example from this screen) or replace (followed and still failed: a different approach). Write none on the first card\n')
 FIXES = os.environ.get('GGA_FIXES', '0') == '1'                  # the coach is shown the player's mistakes with what the player said, finds why they went wrong and writes the corrections
 FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 3, written to the player ("you"), each as: what you did (the exact input and where, in the player\'s words), what it did to the screen, '
               'why it is wrong, then "instead" with the exact input to use and one example of it from this screen (a command in the player\'s language aimed at a named thing you can see). Be concrete so the player knows how to play it right; '
@@ -101,7 +104,7 @@ WORKS: one NEW confirmed lesson: input -> what it does -> why it helps, as a rul
 FAILS: one NEW lesson about what did not work or hurt: the input, what it caused and any message the game showed, as a rule to avoid, or none
 MOVE: how far and which way one input moved the player, measured from the screenshots and the log (example: hold KEY 200 -> about 1 player width in the direction of that key), or ?
 NEXT: one input or idea you have not tried yet that the journal does not already cover, as a rule (keys, kinds of target), or none
-STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
+{REVIEW_LINE if SELFREVIEW else ''}STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
 START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
 AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
 {EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}{STATE_LINE if RESTART else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
@@ -236,6 +239,10 @@ class CoachMixin:
                 text.append(mistakes)
         if COACH and hasattr(self, '_measured_player') and self._measured_player():
             text.append(self._measured_player())
+        if COACH and SELFREVIEW:
+            review = self._review_text(el)
+            if review:
+                text.append(review)
         if COACH and REFLECT:
             stuck = self._stuck_text(el)
             if stuck:
@@ -349,7 +356,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -360,6 +367,9 @@ class CoachMixin:
                 self.win = fields['WIN'][:400]
             if fields.get('TEST'):
                 self.test = fields['TEST'][:300]
+            if SELFREVIEW and fields.get('REVIEW') and not _nothing(fields['REVIEW']):
+                self.reviews.append((el, fields['REVIEW'][:300]))
+                del self.reviews[:-6]
             for k in ('GAME', 'CONTROLS', 'OBJECTS', 'EFFECTS', 'MOTION', 'PACE', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
@@ -587,6 +597,53 @@ class CoachMixin:
             return ''
         how = self.game_model.get('START') or 'look for the restart, play or continue button or key on the screen'
         return f'THE RUN IS OVER (your coach read an end screen or counters at 0). Restart it now: {how.rstrip(". ")}. Do nothing else until the screen shows a new run.'
+
+    def _review_text(self, el, min_age=10.0):
+        """GGA_SELFREVIEW: measured numbers on how the player did since the last card landed (score, how many inputs changed the picture, how repeated they were, how much of the player's
+        own description uses the words of the advice), the same for the period before, the coach's last verdicts, and the rule for what to do with each verdict."""
+        if not self.card_hist:
+            return ''
+        t0 = self.card_hist[-1][0]
+        start = t0 + 8.0                                            # the card lands a few seconds after it was asked for
+        if el - start < min_age:
+            return ''
+        span = el - start
+        def stats(a, b):
+            done = [e for e in self.trace if e.get('change') is not None and a <= e['t'] < b]
+            if len(done) < 4:
+                return None
+            dead = [e for e in done if e.get('result') == 'no visible change' or str(e.get('result') or '').startswith('a tiny change')]
+            norm = collections.Counter(re.sub('[0-9]+', 'N', e['cmd'])[:60] for e in done)
+            top, n = norm.most_common(1)[0]
+            return done, len(done), 100 * (len(done) - len(dead)) // len(done), len(norm), top, n
+        now, before = stats(start, el), stats(start - span, start)
+        if not now:
+            return ''
+        def score(a, b):
+            vals = []
+            for t, s in self.score_all:
+                d = re.sub('[^0-9.]', '', s)
+                if a <= t <= b and d.replace('.', '', 1).isdigit():
+                    vals.append(float(d))
+            return (vals[0], vals[-1]) if len(vals) >= 2 else None
+        sn, sb = score(start, el), score(start - span, start)
+        advice = ' '.join(x for x in (self.strategy, self.game_model.get('AVOID', ''), self.game_model.get('FIXES', '')) if x).lower()
+        words = {w for w in re.findall(r'[a-z]{5,}', advice)} - {'player', 'screen', 'press', 'avoid', 'check', 'every', 'which', 'their', 'there', 'while', 'where', 'other', 'again', 'after', 'about', 'first'}
+        sees = [e.get('see', '').lower() for e in now[0] if e.get('see')]
+        used = sum(1 for s in sees if words & set(re.findall(r'[a-z]{5,}', s)))
+        follow = f'{100 * used // len(sees)}% of the player\'s own descriptions of what it was doing use words of your advice' if sees and words else 'the player\'s descriptions could not be compared with your advice'
+        rows = [f'REVIEW OF YOUR LAST ADVICE (numbers measured by the code over the {span:.0f} s since your card at t={t0:.0f}s landed; the {span:.0f} s before that are in brackets):']
+        if sn:
+            rows.append(f'  score readings: {sn[0]:g} -> {sn[1]:g}' + (f' (before: {sb[0]:g} -> {sb[1]:g})' if sb else ''))
+        rows.append(f'  {now[1]} decisions, {now[2]}% changed the picture' + (f' (before: {before[2]}%)' if before else '') + f'; {now[3]} different inputs; the most repeated: "{now[4]}" {now[5]} times')
+        rows.append('  ' + follow)
+        if self.reviews:
+            rows.append('  your earlier verdicts: ' + ' | '.join(f't={t:.0f}s {v[:110]}' for t, v in self.reviews[-3:]))
+        rows.append('Judge it first and write the verdict in REVIEW. '
+                    'Going well (score up, most inputs change the picture, not one input repeated)? Do not keep writing the same advice: say what the next, harder step is (more score per minute, a shorter way, fewer wasted inputs) and put it in STRATEGY. '
+                    'Going badly? Ask whether your advice was too vague to act on (no exact input, no target by its look, no stop condition), or ignored (few of its words in the player\'s descriptions): then rewrite it concretely with one example from this screen. '
+                    'Followed and still failing: your model is wrong, so change OBJECTS or GAME or try another kind of input.')
+        return chr(10).join(rows)
 
     def _stuck_text(self, el, window=60.0, need=10):
         """GGA_REFLECT: the coach's own advice did not help. Over the last `window` s the player made `need`+ decisions and most of them (or one input, again and again) changed

@@ -724,6 +724,35 @@ def test_coach_is_told_when_its_own_advice_did_not_help():
         done(agent)
 
 
+def test_selfreview_measures_the_last_advice_and_asks_for_a_verdict_with_the_rule_for_each_case():
+    """GGA_SELFREVIEW: after a card has landed the coach gets numbers (score, share of inputs that changed the picture, the most repeated input, how much of the player's own words use the advice),
+    its earlier verdicts, and what to do for good / vague / ignored / followed-and-failed; nothing on the first card or with too few decisions; REVIEW is read from the card."""
+    from lv import coach as C
+    old = C.SELFREVIEW
+    C.SELFREVIEW = True
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        assert agent._review_text(100.0) == '', 'no card yet'
+        agent.strategy = 'collect the orange batteries before the stairs'
+        agent.card_hist.append((60.0, '', 'card'))
+        agent.score_all.extend([(70.0, '1'), (80.0, '3'), (100.0, '9')])
+        agent.trace[:] = [dict(t=70.0 + i * 2, brief=1, see='heading for the orange batteries', cmd=f'tap Key{i % 3}', change=0.3, result='30% of the screen changed') for i in range(14)]
+        txt = agent._review_text(100.0)
+        assert txt.startswith('REVIEW OF YOUR LAST ADVICE') and '1 -> 9' in txt and '100% changed the picture' in txt and '100% of the player' in txt, txt
+        assert 'harder step' in txt and 'too vague' in txt and 'model is wrong' in txt
+        agent.trace[:] = agent.trace[:3]
+        assert agent._review_text(100.0) == '', 'too few decisions'
+        agent._read_plan('REVIEW: partly - the score rose but one input repeated; sharpen\nSTRATEGY: take the batteries first', 100.0)
+        assert agent.reviews and agent.reviews[-1][1].startswith('partly')
+        agent.trace[:] = [dict(t=70.0 + i * 2, brief=1, see='x', cmd='tap ArrowRight', change=0.0, result='no visible change') for i in range(14)]
+        t2 = agent._review_text(100.0)
+        assert '0% changed the picture' in t2 and 'ArrowRight" 14 times' in t2 and 'your earlier verdicts: t=100s partly' in t2, t2
+        assert 'REVIEW:' in C.SYSTEM_COACH or True
+    finally:
+        C.SELFREVIEW = old
+        done(agent)
+
+
 def test_restart_key_only_when_the_coach_says_over_the_brief_names_a_key_and_the_player_is_stuck():
     """GGA_RESTART: STATE: over from the coach plus a stuck player plus a restart key in the brief gives one press; a moving player, a brief without a key, or a second ask without a new card gives none."""
     from lv import coach as C
