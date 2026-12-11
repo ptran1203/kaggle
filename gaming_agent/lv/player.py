@@ -191,6 +191,20 @@ class PlayerMixin:
         x, y = self.track.pos
         return int(x * 999 / self.pl_size[0]), int(y * 999 / self.pl_size[1])
 
+    def _player_mark(self, img):
+        """Draw a cyan ring and the word YOU on the tracked player (in place, on the picture the models get); only once the track is verified and not lost."""
+        tr = getattr(self, 'track', None)
+        if not ON or tr is None or not tr.verified or tr.lost > 2:
+            return
+        from PIL import ImageDraw
+        box = getattr(img, 'pic_box', None) or (0, 0, img.width, img.height)
+        x = box[0] + tr.pos[0] * box[2] / self.pl_size[0]
+        y = box[1] + tr.pos[1] * box[3] / self.pl_size[1]
+        r = max(10.0, 0.75 * max(tr.t0.shape) * box[2] / self.pl_size[0])
+        d = ImageDraw.Draw(img)
+        d.ellipse([x - r, y - r, x + r, y + r], outline=(0, 255, 255), width=3)
+        d.text((x + r + 3, y - r - 2), 'YOU', fill=(0, 255, 255), stroke_width=2, stroke_fill=(0, 0, 0))
+
     def _player_text(self):
         """A sentence for the player and the coach, only once the tracked object moved with the arrow keys."""
         tr = getattr(self, 'track', None)
@@ -202,4 +216,4 @@ class PlayerMixin:
         if max(abs(vx), abs(vy)) >= 3:
             move = ', moving ' + ('right' if vx > 0 else 'left') if abs(vx) >= abs(vy) else ', moving ' + ('down' if vy > 0 else 'up')
         return (f'TRACKED BY THE GAME HARNESS (it moved when the arrow keys were pressed, so it is reliable): the player is at x={x} y={y}{move}. '
-                'That object is YOU; the other objects are not.')
+                'It is circled in cyan and labelled YOU in the picture. That object is YOU; the other objects are not.')

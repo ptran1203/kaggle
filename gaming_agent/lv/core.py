@@ -1002,6 +1002,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
 
         self._tune_poll(el)
         self._player_poll(el, plain)
+        self._player_mark(img)                                   # GGA_PLAYER: a ring labelled YOU on the verified player, drawn into the picture the player and the coach get
         if not MANAGER.ready():
             return self._scout_action(obs, tools, el, skey)
 

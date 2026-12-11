@@ -189,6 +189,30 @@ def test_player_track_follows_a_moving_sprite_and_is_verified_only_by_the_keys()
     assert player.parse('PLAYER: 412 530') == (412, 530) and player.parse('PLAYER: none') is None
 
 
+def test_verified_player_is_ringed_and_labelled_in_the_picture_the_models_get():
+    from lv import player
+    agent, model = test_loop.make_agent([test_loop.CARD_FAST])
+    old = player.ON
+    player.ON = True
+    try:
+        base = Image.new('RGB', (300, 200), (30, 40, 70))
+        ImageDraw.Draw(base).rectangle([100, 80, 120, 100], fill=(235, 225, 60))
+        tr = player.Track(base, (int(110 * 999 / 300), int(90 * 999 / 200)))
+        agent.track, agent.pl_size = tr, (300, 200)
+        pic = Image.new('RGB', (340, 240), (0, 0, 0))
+        pic.pic_box = (20, 20, 300, 200)
+        before = pic.tobytes()
+        agent._player_mark(pic)
+        assert pic.tobytes() == before, 'an unverified track draws nothing'
+        tr.hits = 3
+        agent._player_mark(pic)
+        assert pic.tobytes() != before and (0, 255, 255) in [c for _, c in pic.getcolors(1 << 20)], 'a verified track is ringed in cyan'
+        assert 'circled in cyan' in agent._player_text()
+    finally:
+        player.ON = old
+        test_loop.done(agent)
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):
