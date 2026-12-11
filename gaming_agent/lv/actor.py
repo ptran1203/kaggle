@@ -118,17 +118,14 @@ COACH_BRIEF = os.environ.get('GGA_COACH_BRIEF', '1') == '1'  # once the coach ha
 _SYSTEMS = {}
 
 
-def actor_system(mouse, turn, keys, effort='med', zoom=False, markonly=False):
+def actor_system(mouse, turn, keys, effort='med', zoom=False):
     """SYSTEM_ACT_SEE cut down to this game: no mouse commands and no click-aiming text for keyboard-only games, taps only when turn-based."""
-    key = (bool(mouse), bool(turn), tuple(keys or ()), effort, bool(zoom), nav.flags(), bool(markonly))
+    key = (bool(mouse), bool(turn), tuple(keys or ()), effort, bool(zoom), nav.on())
     if key in _SYSTEMS:
         return _SYSTEMS[key]
     head = COMMANDS.split(chr(10))[0] if mouse else 'Commands (MS = milliseconds):'
     rows = []
-    if mouse and markonly:
-        rows += ['  hover X Y [MS]          put the pointer there without clicking (hover, or aim), then wait MS',
-                 '  drag X1 Y1 X2 Y2        press at X1 Y1, drag to X2 Y2, release']
-    elif mouse:
+    if mouse:
         rows += ['  click X Y               left click', '  rclick X Y              right click',
                  '  clicks X Y N            N fast left clicks on one spot (N up to 40, about 16 per second)',
                  '  hover X Y [MS]          put the pointer there without clicking (hover, or aim), then wait MS',
@@ -144,15 +141,12 @@ def actor_system(mouse, turn, keys, effort='med', zoom=False, markonly=False):
         rows.append('  type TEXT               type letters')
     if zoom:
         rows.append('  crop X Y W H            look closer instead of acting: X Y = top-left corner of the part of the screenshot, W H = its size (0-999 units); you get that part enlarged and then answer again. Use it only when you cannot read or tell apart what you need')
-    marks, _, _, walk = nav.flags()
-    if marks and mouse:
-        rows.append('  mark N / rmark N        left / right click the object that carries number N in the screenshot (the small numbers beside things)' + ('. This is the only way to click: there is no click with coordinates' if markonly else ''))
+    if nav.on() and mouse:
+        rows.append('  mark N / rmark N        left / right click the object that carries number N in the screenshot (the small numbers beside things)')
         rows += ['  hmark N [MS]            hover the object numbered N, then wait MS',
                  '  cmark N COUNT           COUNT fast left clicks on the object numbered N',
                  '  dmark N M               drag from the object numbered N to the object numbered M',
                  'An object keeps its number while it stays on screen; new objects get a free number.']
-    if walk and turn:
-        rows.append('  goto N                  walk to the object numbered N along a path round walls (the game plays the steps for you)')
     out = [head] + rows
     if keys:
         out.append('Keys this game uses: ' + ' '.join(keys) + '. KEY stands for one of them' + ('; use only these.' if not turn else '.'))
@@ -272,9 +266,8 @@ class ActorMixin:
         keys = card.get('keys')
         eff = self._actor_effort(turn)
         zoom = self._zoom_ok() if zoom is None else zoom
-        markonly = nav.markonly() and bool(self.blobs) and mouse     # numbered objects on this picture: clicks only by number
-        restrict(keys, mouse, turn, eff, zoom, markonly)
-        return actor_system(mouse, turn, keys, eff, zoom, markonly)
+        restrict(keys, mouse, turn, eff, zoom)
+        return actor_system(mouse, turn, keys, eff, zoom)
 
     def _actor_effort(self, turn):
         """low / med / high for the actor's SEE line. The automatic choice never goes above med (a long 'high' SEE in slow and turn-based games made it overthink: kaggle_43 cavebots);

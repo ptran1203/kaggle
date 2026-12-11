@@ -105,7 +105,7 @@ def _clamp(v, lo, hi):
 
 
 # ---- command language: parse -> ops -----------------------------------------------------------------
-_VERBS = {'mark', 'rmark', 'hmark', 'cmark', 'dmark', 'goto', 'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
+_VERBS = {'mark', 'rmark', 'hmark', 'cmark', 'dmark', 'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
           'drag', 'swipe', 'tap', 'press', 'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'type', 'skip', 'noop', 'continue'}
 
 
@@ -150,8 +150,6 @@ def parse_program(text):
                 ops.append({'op': 'cmark', 'id': int(nums[0]), 'n': _clamp(int(nums[1]), 1, 40) if len(nums) > 1 else 10})
             elif verb == 'dmark' and len(nums) >= 2:
                 ops.append({'op': 'dmark', 'id': int(nums[0]), 'id2': int(nums[1])})
-            elif verb == 'goto' and nums:                              # GGA_NAV: walk to the numbered object by a planned path (turn-based)
-                ops.append({'op': 'goto', 'id': int(nums[0])})
             elif verb in ('click', 'lclick') and len(nums) >= 2:
                 ops.append({'op': 'click', 'xy': xy(), 'b': 'left'})
             elif verb in ('rclick', 'rightclick') and len(nums) >= 2:
@@ -226,8 +224,6 @@ def fmt_program(ops):
             out.append(f"{'click' if o['b'] == 'left' else 'rclick'} {o['xy'][0]} {o['xy'][1]}")
         elif k == 'mark':
             out.append(f"{'mark' if o['b'] == 'left' else 'rmark'} {o['id']}")
-        elif k == 'goto':
-            out.append(f"goto {o['id']}")
         elif k == 'hmark':
             out.append(f"hmark {o['id']}" + (f" {o['ms']}" if o['ms'] else ''))
         elif k == 'cmark':
@@ -808,8 +804,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
     def _new_game(self):
         self.scout = Explorer()
         self.scout_step = -2
-        self.measured = None                                     # GGA_TRACK: (colour, place) of the object found to be the player
-        self.blobs, self.tracker, self.goto, self.nav_last_key, self.ids = [], nav.PlayerTracker(), None, None, nav.StableIds()   # GGA_MARKS / SNAP / TRACK / NAV
+        self.blobs, self.ids = [], nav.StableIds()               # GGA_MARKS: the numbered objects of this picture, and their numbers kept from picture to picture
         self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
         self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
         self._tune_reset()                   # GGA_TUNER: the settings the tuning agent chose for this game (none yet)
@@ -988,13 +983,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         if GRID_OVERLAY:
             gf = grid_overlay3 if GRID_MODE == '3' else grid_overlay2 if GRID_MODE == '2' else grid_overlay
             img = aimg = gf(plain)
-        if any(nav.flags()):                                     # numbered objects, click snapping, player tracking, path walking
+        if nav.on():                                             # GGA_MARKS: numbers on the objects that stand out
             self.blobs = self.ids.assign(nav.find_blobs(plain))
-            self.tracker.update(plain, self.blobs, self.nav_last_key)
-            self._pic_size = plain.size
-            if nav.flags()[0] and self.blobs:
+            if self.blobs:
                 aimg = img = nav.draw_marks(aimg, self.blobs)
-        self.nav_last_key = None
         self.frames.append((el, img))
         if _nt.ON:
             self.nt.tick(el, view)
@@ -1044,10 +1036,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             self.plan_scene_changed = False
             self.pending = (self._request_plan(info, el, refused), el, small.copy())
         restart = self._restart_key(el)
-        step_key = self._goto_key(plain)                         # GGA_NAV: a walk the player asked for goes on without a model call
-        if step_key:
-            self.mode, text = 'nav', f'tap {step_key}'
-        elif restart:                                  # GGA_RESTART: the run is over and the player is stuck: press the key the brief names for restarting
+        if restart:                                  # GGA_RESTART: the run is over and the player is stuck: press the key the brief names for restarting
             self.mode, text = 'restart', f'tap {restart}'
             print(f'restart at {el:.0f}s: tap {restart}', flush=True)
         elif plan_action:
@@ -1055,10 +1044,6 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         else:
             self.mode = 'act'
             self.last_actor_text = self._lag_prompt(self._act_prompt(info, el, refused, skey))
-            measured = self._measured_player()
-            if measured and 'Screenshot: NOW' in self.last_actor_text:
-                i = self.last_actor_text.rfind('Screenshot: NOW')
-                self.last_actor_text = self.last_actor_text[:i] + measured + ' ' + self.last_actor_text[i:]
             older, note = self._multi_images(el)             # GGA_MULTI: earlier screenshots in a slow or turn-based game
             prev, pnote = self._prev_image(el)               # GGA_PREV: the picture of the previous answer with that answer drawn on it
             if prev is not None:
@@ -1081,8 +1066,6 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game
         if not ops:                          # empty / unparseable reply: plays nothing new (the running program goes on)
             ops, self.mode = [{'op': 'continue'}], self.mode + '+empty'
-        if len(ops) == 1 and ops[0]['op'] == 'tap' and ops[0]['n'] == 1 and ops[0]['key'] in nav.DIR:
-            self.nav_last_key = ops[0]['key']
         comp = Compiler(W, H, self.table, self.pointer, self.crop)
         action = comp.compile(ops, self.use_sequence)
         self.pointer = (comp.px, comp.py)
@@ -1121,88 +1104,26 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         self.log.append({'t': el, 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey})
         return action
 
-    def _measured_player(self):
-        """GGA_TRACK: a sentence the harness measured itself (which object moves when the arrow keys are tapped), or ''. The models name objects by looks and get it wrong (kaggle_56)."""
-        if not nav.flags()[2]:
-            return ''
-        got = self.tracker.identified()
-        pic = getattr(self, '_pic_size', None) or self._frame.size
-        if got:
-            (px, py), col = got
-            x, y = int(px * 999 / pic[0]), int(py * 999 / pic[1])
-            self.measured = (col, (x, y))                        # kept: the tracker may lose the proof later (the player stands still), the object is still the player
-        elif getattr(self, 'measured', None):
-            col, (x, y) = self.measured
-            same = [b for b in self.blobs if sum(abs(float(u) - float(v)) for u, v in zip(b['colour'], col)) <= 60]
-            if not same:
-                return ''
-            x, y = same[0]['x'], same[0]['y']
-        else:
-            return ''
-        near = min(self.blobs, key=lambda b: (b['x'] - x) ** 2 + (b['y'] - y) ** 2) if self.blobs else None
-        tag = f" (number {near['id']})" if near and (near['x'] - x) ** 2 + (near['y'] - y) ** 2 < 60 ** 2 and nav.flags()[0] else ''
-        return (f"MEASURED BY THE GAME HARNESS, more reliable than names: the object that moves when you tap the arrow keys is the {nav.colour_name(col)} one near x={x} y={y}{tag}. "
-                'That is YOU, the player. Every other object, whatever its name or look, is not you: do not walk to it as if it were a goal and do not call it the player.')
-
     def _blob(self, i):
         return next((b for b in self.blobs if b['id'] == i), None)
 
     def _nav_ops(self, ops, plain):
-        """mark / goto resolved, clicks snapped onto the nearest object (GGA_SNAP), a tap the tracker knows is blocked here swapped for another direction (GGA_TRACK)."""
-        marks, snap_on, track, _ = nav.flags()
+        """mark / rmark / hmark / cmark / dmark resolved to the centre of the numbered object (GGA_MARKS); a number that is not on the picture plays nothing."""
         out = []
         for o in ops:
-            if o['op'] == 'mark':
-                b = self._blob(o['id'])
-                if b:
-                    out.append({'op': 'click', 'xy': (b['x'], b['y']), 'b': o['b']})
-                    print(f"nav: {'mark' if o['b'] == 'left' else 'rmark'} {o['id']} -> click {b['x']} {b['y']} ({b['colour']})", flush=True)
-                else:
-                    print(f"nav: mark {o['id']} does not exist (marks 1-{len(self.blobs)}): nothing played", flush=True)
-                continue
-            if o['op'] in ('hmark', 'cmark', 'dmark'):
+            if o['op'] in ('mark', 'hmark', 'cmark', 'dmark'):
                 b, b2 = self._blob(o['id']), self._blob(o.get('id2', o['id']))
                 if b and b2:
                     xy = (b['x'], b['y'])
-                    new = {'hmark': {'op': 'move', 'xy': xy, 'ms': o.get('ms', 0)}, 'cmark': {'op': 'clicks', 'xy': xy, 'n': o.get('n', 10)},
-                           'dmark': {'op': 'drag', 'xy': xy, 'xy2': (b2['x'], b2['y'])}}[o['op']]
+                    new = {'mark': {'op': 'click', 'xy': xy, 'b': o.get('b', 'left')}, 'hmark': {'op': 'move', 'xy': xy, 'ms': o.get('ms', 0)},
+                           'cmark': {'op': 'clicks', 'xy': xy, 'n': o.get('n', 10)}, 'dmark': {'op': 'drag', 'xy': xy, 'xy2': (b2['x'], b2['y'])}}[o['op']]
                     out.append(new)
                     print(f"nav: {o['op']} {o['id']}" + (f" {o['id2']}" if 'id2' in o else '') + f" -> {new['op']} {xy[0]} {xy[1]}", flush=True)
                 else:
-                    print(f"nav: {o['op']} {o['id']} does not exist: nothing played", flush=True)
+                    print(f"nav: {o['op']} {o['id']} does not exist (marks 1-{len(self.blobs)}): nothing played", flush=True)
                 continue
-            if o['op'] == 'goto':
-                b = self._blob(o['id'])
-                if b and nav.flags()[3]:
-                    w, h = plain.size
-                    print(f"nav: goto {o['id']} from {self.tracker.pos}, tile {self.tracker.tile}", flush=True)
-                    self.goto = {'target': (b['x'] * w / 999.0, b['y'] * h / 999.0), 'left': 40, 'nav': nav.GridNav(self.tracker)}
-                continue
-            if snap_on and o['op'] in ('click', 'clicks', 'move') and self.blobs:
-                xy, hit = nav.snap(o['xy'], self.blobs, 40)
-                if hit:
-                    print(f"nav: snap {o['xy']} -> {(int(xy[0]), int(xy[1]))} (mark {hit['id']})", flush=True)
-                    o = dict(o, xy=(int(xy[0]), int(xy[1])), snapped=True)
-            if track and o['op'] == 'tap' and o['n'] == 1 and len(ops) == 1 and self.tracker.blocked(o['key']):
-                alt = self.tracker.alternative(o['key'])
-                if alt:
-                    print(f"nav: {o['key']} bumped here before -> {alt}", flush=True)
-                    o = dict(o, key=alt)
-                    self.mode += '+unblock'
             out.append(o)
         return out
-
-    def _goto_key(self, plain):
-        g = self.goto
-        if not g:
-            return None
-        g['left'] -= 1
-        k = g['nav'].next_key(plain, g['target']) if g['left'] >= 0 else None
-        if k not in nav.DIR:
-            print(f"nav: goto ends ({'arrived' if k == 'arrived' else 'no path' if g['left'] >= 0 else 'step limit'})", flush=True)
-            self.goto = None
-            return None
-        return k
 
     def _turn_mode(self):
         """True when the coach has judged (PACE line) that nothing moves until a key is pressed."""

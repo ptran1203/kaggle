@@ -237,8 +237,6 @@ class CoachMixin:
             mistakes = self._mistakes_text(el)
             if mistakes:
                 text.append(mistakes)
-        if COACH and hasattr(self, '_measured_player') and self._measured_player():
-            text.append(self._measured_player())
         if COACH and SELFREVIEW:
             review = self._review_text(el)
             if review:

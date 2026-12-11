@@ -140,6 +140,58 @@ if video.exists():
 elif not zf:
     st.caption("no frames.zip in this run (run with frames=True to get a video)")
 
+def pic_box_of(size):
+    """Where the game picture sits inside the grid margin of a saved call image (the margin is int(1.5 * font) + 4 on every side, font = shorter picture side // 45, at least 10)."""
+    W, H = size
+    for m in range(4, min(W, H) // 4):
+        w, h = W - 2 * m, H - 2 * m
+        if w > 0 and h > 0 and m == int(max(10, min(w, h) // 45) * 1.5) + 4:
+            return (m, m, w, h)
+    return (0, 0, W, H)
+
+
+def played_ops(reply):
+    try:
+        from lv.core import parse_program
+        return parse_program(reply or "")
+    except Exception:
+        return []
+
+
+cimg_path = run / "callimgs.zip"
+calls = json.loads(calls_file.read_text(errors="replace")).get("calls", []) if calls_file.exists() else []
+if cimg_path.exists() and calls:
+    with st.expander("What the agent saw (every call: its pictures, the prompt, the reply, and the command drawn on the last picture)", expanded=True):
+        czf = frames_zip(str(cimg_path))
+        who = st.radio("calls of", ["actor", "coach"], horizontal=True)
+        idx = [i for i, c in enumerate(calls) if (c.get("mode") == "see") == (who == "actor") and c.get("files")]
+        if not idx:
+            st.caption("no calls with pictures")
+        else:
+            pos = st.slider("call (by game time)", 0, len(idx) - 1, len(idx) - 1)
+            ci = idx[pos]
+            c = calls[ci]
+            files = c.get("files") or []
+            st.caption(f"call {ci} | {c.get('who')} {c.get('mode')} | game time {c.get('t0', 0):.1f}-{c.get('t1', 0):.1f} s | {len(files)} picture(s)")
+            cols = st.columns(max(1, len(files)))
+            for k, (col, fn) in enumerate(zip(cols, files)):
+                try:
+                    im = Image.open(io.BytesIO(czf.read(fn))).convert("RGB")
+                except KeyError:
+                    continue
+                last = k == len(files) - 1
+                if last and who == "actor":
+                    ops = played_ops(c.get("reply"))
+                    if ops:
+                        from lv.draw_actions import draw_ops
+                        im.pic_box = pic_box_of(im.size)
+                        draw_ops(im, ops)
+                col.image(im, caption=("LAST = NOW, the played command drawn on it" if last and who == "actor" else f"picture {k + 1}"), use_container_width=True)
+            st.markdown("**reply**")
+            st.code(c.get("reply") or "", language=None)
+            with st.expander("prompt text the model got"):
+                st.code(c.get("text") or "", language=None)
+
 with st.expander("decision table (one row per decision)", expanded=False):
     modes = sorted(df["mode"].unique())
     default = [m for m in modes if m not in ("code", "idle", "scout")]
