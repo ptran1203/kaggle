@@ -93,7 +93,7 @@ def main(code: Path, show=False, frames=False, **override):
     submit = submit_name(cfg)
     sub = dict(cfg["configs"].get(submit, {}))              # the rerun plays THAT config (its env vars, agent, planner): submit="<name>", else this run's config
     if rerun:
-        agent = sub.pop("_agent", cfg.get("submit_agent", "agent_lv.py"))
+        agent = sub.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))
         sub.pop("_model", None)
         planner = sub.pop("_planner", None)
         if planner == "flashnext":                            # Flash-Next first (it claims its GPU share at start), then the actor's llama-server next to it
@@ -112,12 +112,12 @@ def main(code: Path, show=False, frames=False, **override):
     print("code version:", version, "| config:", json.dumps(cfg), flush=True)
     if not cfg["games"]:                                      # quick save for a submission: play nothing, just write the placeholder
         print("games=[]: no games played; this version only makes the submission (rerun config:", submit, sub, ")", flush=True)
-        return serve(code, cfg.get("submit_agent", "agent_lv.py"))
+        return serve(code, cfg.get("submit_agent", "agent_v2.py"))
     out_root = Path("/kaggle/working/runs"); out_root.mkdir(exist_ok=True)
     results = []
     for name, extra in cfg["configs"].items():
         extra = dict(extra)
-        agent = extra.pop("_agent", "agent_lv.py")        # which agent file plays this config (the rest are env vars)
+        agent = extra.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))        # which agent file plays this config (the rest are env vars)
         model = extra.pop("_model", "inkling")             # which llama-server model serves this config (lv/kserver.py MODELS)
         planner = extra.pop("_planner", None)              # optional second llama-server that only writes the coach's plans (thinking on)
         if str(code) not in sys.path:
@@ -157,7 +157,7 @@ def main(code: Path, show=False, frames=False, **override):
     report(results, out_root, show)
     pack(results, out_root)
     speed_table(results, out_root)
-    serve(code, cfg.get("submit_agent", "agent_lv.py"))      # off a rerun this only writes the placeholder submission.parquet that makes this version submittable
+    serve(code, cfg.get("submit_agent", "agent_v2.py"))      # off a rerun this only writes the placeholder submission.parquet that makes this version submittable
 
 
 def pack(results, out_root):

@@ -28,7 +28,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     msg = args[0] if args else f"code upload {time.strftime('%Y-%m-%d %H:%M')}"
     if "--no-tests" not in sys.argv:
-        for t in ("test_loop.py", "test_notes.py", "test_draw_actions.py", "test_replay.py", "test_nav.py"):
+        for t in ("test_loop.py", "test_notes.py", "test_draw_actions.py", "test_replay.py", "test_nav.py", "test_v2.py"):
             if run([sys.executable, "-W", "ignore", str(PROJECT / "tests" / t)], PROJECT, check=False):
                 sys.exit(f"{t} failed: nothing committed or uploaded (fix it, or pass --no-tests)")
     run(["git", "add", "-A", "gaming_agent"], REPO)
