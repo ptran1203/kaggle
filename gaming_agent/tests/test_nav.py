@@ -172,6 +172,21 @@ def test_prev_gives_the_picture_of_the_previous_answer_with_it_drawn_on():
         test_loop.done(agent)
 
 
+def test_markonly_removes_click_with_coordinates_from_grammar_and_prompt():
+    from lv import backend, actor
+    os.environ['GGA_MARKS'] = '1'
+    try:
+        act, _ = backend._build_plain(None, True, False, None, False, True)
+        cmd = [l for l in act.split(chr(10)) if l.startswith('command ::=')][0]
+        assert '"click"' not in cmd and '"clicks"' not in cmd and '"rmark"' in cmd and '"hover"' in cmd, cmd
+        s = actor.actor_system(True, False, None, 'med', False, True)
+        assert 'click X Y' not in s and 'only way to click' in s
+        act2, _ = backend._build_plain(None, True, False, None, False, False)
+        assert '"click"' in act2
+    finally:
+        del os.environ['GGA_MARKS']
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

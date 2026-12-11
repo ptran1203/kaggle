@@ -104,6 +104,12 @@ def flags():
     return tuple(os.environ.get(k, '0') == '1' for k in ('GGA_MARKS', 'GGA_SNAP', 'GGA_TRACK', 'GGA_NAV'))
 
 
+def markonly():
+    """GGA_MARKONLY=1 (with GGA_MARKS): clicks only by number while the picture has numbered objects."""
+    import os
+    return os.environ.get('GGA_MARKONLY', '0') == '1' and flags()[0]
+
+
 def _gray(img, side=720):
     im = img.convert('RGB')
     k = min(1.0, side / max(im.size))

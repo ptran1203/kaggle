@@ -1114,20 +1114,26 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
                 b = self._blob(o['id'])
                 if b:
                     out.append({'op': 'click', 'xy': (b['x'], b['y']), 'b': o['b']})
+                    print(f"nav: {'mark' if o['b'] == 'left' else 'rmark'} {o['id']} -> click {b['x']} {b['y']} ({b['colour']})", flush=True)
+                else:
+                    print(f"nav: mark {o['id']} does not exist (marks 1-{len(self.blobs)}): nothing played", flush=True)
                 continue
             if o['op'] == 'goto':
                 b = self._blob(o['id'])
                 if b and nav.flags()[3]:
                     w, h = plain.size
+                    print(f"nav: goto {o['id']} from {self.tracker.pos}, tile {self.tracker.tile}", flush=True)
                     self.goto = {'target': (b['x'] * w / 999.0, b['y'] * h / 999.0), 'left': 40, 'nav': nav.GridNav(self.tracker)}
                 continue
             if snap_on and o['op'] in ('click', 'clicks', 'move') and self.blobs:
                 xy, hit = nav.snap(o['xy'], self.blobs, 40)
                 if hit:
+                    print(f"nav: snap {o['xy']} -> {(int(xy[0]), int(xy[1]))} (mark {hit['id']})", flush=True)
                     o = dict(o, xy=(int(xy[0]), int(xy[1])), snapped=True)
             if track and o['op'] == 'tap' and o['n'] == 1 and len(ops) == 1 and self.tracker.blocked(o['key']):
                 alt = self.tracker.alternative(o['key'])
                 if alt:
+                    print(f"nav: {o['key']} bumped here before -> {alt}", flush=True)
                     o = dict(o, key=alt)
                     self.mode += '+unblock'
             out.append(o)
@@ -1140,6 +1146,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         g['left'] -= 1
         k = g['nav'].next_key(plain, g['target']) if g['left'] >= 0 else None
         if k not in nav.DIR:
+            print(f"nav: goto ends ({'arrived' if k == 'arrived' else 'no path' if g['left'] >= 0 else 'step limit'})", flush=True)
             self.goto = None
             return None
         return k
