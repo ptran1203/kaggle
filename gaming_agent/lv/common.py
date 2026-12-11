@@ -14,7 +14,8 @@ def T(key):
 
 
 def _result(e):
-    return e.get('result') or ('?' if e['change'] is None else f"{100 * e['change']:.1f}% of the screen changed")
+    base = e.get('result') or ('?' if e['change'] is None else f"{100 * e['change']:.1f}% of the screen changed")
+    return base + (' | ' + e['click'] if e.get('click') else '')            # GGA_CLICKINFO: what the clicked spot was
 
 
 def _screen_key(small):

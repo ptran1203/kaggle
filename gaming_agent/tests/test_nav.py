@@ -152,6 +152,19 @@ def test_hmark_cmark_dmark_parse_print_and_resolve_to_coordinates():
 
 
 
+def test_clickinfo_tells_a_click_on_the_background_from_a_click_on_a_small_object():
+    from lv import clickinfo, common
+    im = Image.new('RGB', (400, 250), (40, 50, 90))
+    ImageDraw.Draw(im).rectangle([200, 100, 230, 125], fill=(235, 120, 40))
+    bg = clickinfo.report(im, (100, 100))
+    obj = clickinfo.report(im, (545, 450))
+    assert 'background or a large area' in bg and '9' in bg.split('covers')[1][:5], bg
+    assert 'orange' in obj and 'small object' in obj, obj
+    e = {'result': 'no visible change', 'change': 0.0, 'click': obj}
+    assert common._result(e).startswith('no visible change | the spot you aimed at is orange')
+    assert common._result({'result': 'x', 'change': 0.0}) == 'x'
+
+
 if __name__ == '__main__':
     bad = 0
     for name, fn in list(globals().items()):

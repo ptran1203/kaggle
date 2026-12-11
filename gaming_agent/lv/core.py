@@ -5,6 +5,7 @@ import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 from lv import notes as _nt
 from lv import nav
+from lv import clickinfo
 from lv.tuner import TunerMixin
 from lv.actor import ActorMixin, GRID_FINE, GRID_MODE, GRID_OVERLAY, GRID_STYLE, SEE  # noqa: F401  (prompts and the actor's methods: lv/actor.py)
 from lv.coach import CoachMixin, REVIEW, SYSTEM_COACH  # noqa: F401  (prompts and the coach's methods: lv/coach.py)
@@ -1066,6 +1067,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game
         if not ops:                          # empty / unparseable reply: plays nothing new (the running program goes on)
             ops, self.mode = [{'op': 'continue'}], self.mode + '+empty'
+        click = ''
+        if clickinfo.ON and self.mode.startswith(('act', 'plan')):          # GGA_CLICKINFO: what the first aimed spot of this reply is (read by the player and the coach with its result)
+            at = next((o['xy'] for o in ops if o['op'] in ('click', 'clicks', 'move') and o.get('xy')), None)
+            click = clickinfo.report(plain, at) if at else ''
         comp = Compiler(W, H, self.table, self.pointer, self.crop)
         action = comp.compile(ops, self.use_sequence)
         self.pointer = (comp.px, comp.py)
@@ -1076,7 +1081,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin):
         see = re.search(r'SEE:\s*(.*)', text or '') if self.mode.startswith('act') else None
         said = see.group(1) if see else (re.sub(r'^\s*ACT\s*:\s*', '', (text or '').split('=>')[0]) if '=>' in (text or '') and self.mode.startswith('act') else '')
         entry = {'t': el, 'land': el + _land_s(), 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': said[:140], 'mode': self.mode,
-                 'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None, 'zoom': getattr(self, 'zoom_box', None)}
+                 'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None, 'zoom': getattr(self, 'zoom_box', None), 'click': click}
         self.log.append(entry)
         if entry['brief']:
             self.trace.append(entry)                 # the same dict: the log fills in change / result when the next screenshot arrives
