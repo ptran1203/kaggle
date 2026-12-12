@@ -112,5 +112,22 @@ def test_slow_reply_and_gpu():
     print('slow/gpu ok')
 
 
+def test_calls_are_logged_except_in_the_submission_rerun():
+    import os
+    from PIL import Image
+    from lv import backend as B
+    n0, k0 = len(B.CALLS), len(B.CALL_IMGS)
+    B.log_call(0.0, 'see', 'sys', [Image.new('RGB', (32, 32))], 'text', 'reply')
+    assert len(B.CALLS) == n0 + 1 and len(B.CALL_IMGS) == k0 + 1
+    os.environ['KAGGLE_IS_COMPETITION_RERUN'] = '1'
+    try:
+        B.log_call(0.0, 'see', 'sys', [Image.new('RGB', (32, 32))], 'text', 'reply')
+    finally:
+        del os.environ['KAGGLE_IS_COMPETITION_RERUN']
+    assert len(B.CALLS) == n0 + 1 and len(B.CALL_IMGS) == k0 + 1, 'a rerun keeps no call log and encodes no images'
+    print('call log ok')
+
+
 if __name__ == '__main__':
     test_slow_reply_and_gpu()
+    test_calls_are_logged_except_in_the_submission_rerun()

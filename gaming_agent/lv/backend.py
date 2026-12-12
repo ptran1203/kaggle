@@ -216,6 +216,8 @@ CALLS, SYSTEMS, CALL_IMGS = [], {}, {}                            # every model 
 
 
 def log_call(t0, mode, system, images, text, reply, who="actor"):
+    if "KAGGLE_IS_COMPETITION_RERUN" in os.environ:      # the submission rerun: nobody reads these logs (play.py writes them), so no JPEG encoding and no growth over 12 games
+        return
     sid = str(abs(hash(system)) % 10**8)
     SYSTEMS.setdefault(sid, system)
     files = []
