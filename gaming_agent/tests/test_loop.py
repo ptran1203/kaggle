@@ -591,6 +591,7 @@ def test_see_forms_grammar_prompt_lead_and_reply_parse():
               'locate': 'ME: x 600-660, y 730-760 | GOAL: the stairs at x 470-510, y 590-630 | MOVE: up 140 and left 130' + chr(10) + 'ACT: tap ArrowLeft',
               'screen_first': 'the green block left of the tunnel at 250 515, a wall on the right' + chr(10) + 'ACT: click 250 515',
               'plan2': 'tunnel end at 250 515 | PLAN: first dig the block, then build' + chr(10) + 'ACT: click 250 515',
+              'v2fields': 'SCREEN play; ME green figure at x 630 y 745; GOAL battery at x 710 y 660, up-right about 110; HURT none; SO tap ArrowUp; EXPECT GOAL distance shrinks' + chr(10) + 'ACT: tap ArrowUp',
               'rule_first': 'RULE: dig toward the east | NOW: the block at x 250 y 515, dig it' + chr(10) + 'ACT: click 250 515'}
     assert set(sample) == set(F.FORMS)
     for name, reply in sample.items():

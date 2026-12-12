@@ -23,6 +23,8 @@ import numpy as np
 from PIL import Image
 
 from gga.protocol import Action
+os.environ.setdefault('GGA_SEE_FORM', 'v2fields')     # before lv.backend is imported (agent_v2.py sets it too)
+from lv import see_forms as _see_forms
 from lv.backend import MANAGER, TIMINGS, restrict
 from lv.actor import actor_system
 from lv.coach2 import SYSTEM_COACH, Knowledge, period_stats, score_changes, _num
@@ -44,10 +46,7 @@ PLAYER_TAIL = """How to play well:
 5. TIMING. Your input lands 1-2 s after the picture: aim where moving things will be, not where they are. In a real-time game hold a key long enough to cover the distance; in a turn-based game one tap per reply.
 6. LEARN FROM YOUR LAST INPUTS. "no visible change" means that input did nothing: do NOT repeat it, change the kind of input (another key, another place, a click instead of a key, or wait for the game). An input that changed something useful: do more of it. The same input three times in a row without progress is a mistake.
 7. Obey the notes' AVOID and RULES, but where the notes disagree with the screenshot, the screenshot is right.
-Reply with exactly two lines.
-SEE: SCREEN <play|menu|over|stuck>; ME <look @x,y | not found>; GOAL <what @x,y, direction and distance from ME, e.g. up-right ~110>; HURT <what @x,y, direction and distance, closing|static | none>; SO <your move toward GOAL or away from HURT>, EXPECT <what should change in the next screenshot, e.g. GOAL distance shrinks>.
-Use ~ for a direction or distance you are guessing. If SCREEN is not play, ACT is the input that restarts or advances (the brief or notes name it). If ME is not found, ACT is a probe (one small key or a short wait), not a normal move. One item each in GOAL and HURT. At most 40 words.
-ACT: ONE line of commands that does exactly what SO said."""
+""" + _see_forms.get("v2fields").instruction
 
 
 def player_system(mouse, turn):
@@ -241,6 +240,9 @@ class Agent:
         dead = [e for e in list(self.record)[-8:] if e['change'] is not None and (e['result'] or '').startswith(('no visible', 'a tiny'))]
         if len(dead) >= 4:
             parts.append(f'WARNING: {len(dead)} of your last 8 inputs changed almost nothing. Do not repeat them: read the message near the pointer or choose another kind of input.')
+        last3 = [e['cmd'] for e in list(self.record)[-3:]]
+        if len(last3) == 3 and len(set(last3)) == 1:
+            parts.append(f'WARNING: your last 3 commands were the same ("{last3[0][:60]}"). Look at the screenshot again: fill in ME, GOAL and HURT from what is on it now, and choose the command for that, not the one you played before.')
         if self.ws.state[0] and el - self.ws.state[1] < 40 and self.ws.f.get('START'):
             parts.append(f"THE RUN IS OVER. Restart it now: {self.ws.f['START'].rstrip('. ')}. Do nothing else until the screen shows a new run.")
         parts.append(f'Screenshot: NOW, but your inputs land about {lag + 0.2:.1f} s later: aim where moving things will be. Your commands:')

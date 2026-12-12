@@ -69,6 +69,14 @@ FORMS = {
         'NOW: <the ONE thing on the screen you act on, where it is (for what you will aim at, two numbers from the grid), and the move>". ' + GRID + ' '
         'Line 2: "ACT: <ONE line of commands that does exactly that move>".',
         _tail('root ::= "RULE: " rule " | NOW: " now "\\n" "ACT: " program', "rule ::= " + TEXT + "{1,80}", "now ::= " + TEXT + "{1,150}"), 100),
+    'v2fields': Form(
+        'Reply with exactly two lines. Line 1 (the reply starts right after "SEE: ", do not write SEE again) has six fields in this order, separated by "; ": '
+        'SCREEN <play, menu, over or stuck>; ME <how the player looks and where it is, as x and y from the grid, or not found>; GOAL <the ONE thing you go for, where (x and y), and the direction and distance from ME, for example up-right about 110>; '
+        'HURT <the ONE thing that hurts or blocks you, where (x and y), closing or static, or none>; SO <your move>; EXPECT <what should change in the next screenshot, for example GOAL distance shrinks>. '
+        'Use ~ for a direction or distance you are guessing. ' + GRID + ' If SCREEN is not play, ACT is the input that restarts or advances. If ME is not found, ACT is a small probe, not a normal move. '
+        'Line 2: "ACT: <ONE line of commands that does exactly what SO said>".',
+        _tail('root ::= "SCREEN " scr "; ME " ft "; GOAL " ft "; HURT " ft "; SO " ft "; EXPECT " ft "\\n" "ACT: " program', 'scr ::= "play" | "menu" | "over" | "stuck"',
+              "ft ::= [a-zA-Z0-9 ,.:'()/%+@~-]{1,70}"), 170),
 }
 
 
