@@ -19,7 +19,8 @@ CODE_SLUG = "gga-agent-code"
 CODE_FILES = ["agent_lv.py", "agent_v2.py", "agent_code.py", "agent_uitars.py", "play.py", "scorer.py", "rescore.py", "viewer.html"]
 SOURCES = {
     "competition_sources": ["generalist-gaming-agent"],
-    "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0", "dfranzen/pennyroyal-v253"],
+    "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0", "dfranzen/pennyroyal-v253",
+                       f"{USER}/llama-cpp-b13077-cuda128", f"{USER}/qwen4-35b-a3b-gguf"],
     "model_sources": ["paulter/inkling-2-mini-mirror/Gguf/ud-q4-k-xl/1",
                       "dfranzen/intel-qwen3.8-flash-next-w4a16-autoround/Transformers/default/1",
                       "dfranzen/albucino-qwen3-8-flash-next-drafter/Transformers/default/1",
@@ -67,7 +68,7 @@ if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # submis
     sys.path.insert(0, str(harness))
 else:                                                                   # interactive / Save & Run All: we play the public games ourselves
     harness = kserver.install_kit()
-server = kserver.start_server()                                      # Inkling-2-Mini on llama.cpp (the default model)
+# no model is started here: exp_run starts the one each config names ("_model", default qwen4); starting Inkling first only cost minutes before switching
 ''', '''
 import exp_run                      # from the code dataset: submission rerun -> serves the agent; otherwise plays exp_config.json and reports
 exp_run.main(

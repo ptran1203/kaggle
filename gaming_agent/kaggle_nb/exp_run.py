@@ -94,14 +94,17 @@ def main(code: Path, show=False, frames=False, **override):
     sub = dict(cfg["configs"].get(submit, {}))              # the rerun plays THAT config (its env vars, agent, planner): submit="<name>", else this run's config
     if rerun:
         agent = sub.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))
-        sub.pop("_model", None)
+        model = sub.pop("_model", "qwen4")                    # the rerun serves the submitted config's model (default Qwen4)
         planner = sub.pop("_planner", None)
         if planner == "flashnext":                            # Flash-Next first (it claims its GPU share at start), then the actor's llama-server next to it
             sub["GGA_PLANNER_URL"], sub["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
             planner = None
-        if sub.get("GGA_CONCURRENT", "1") == "1":                  # 2 slots so the actor plays while a plan is written
+        if model == "flashnext":
+            sub["GGA_BACKEND"] = "flashnext"
+            wait_flash()
+        elif sub.get("GGA_CONCURRENT", "1") == "1":                  # 2 slots so the actor plays while a plan is written
             from lv import kserver
-            kserver.start_server(ctx=int(sub.get("GGA_CTX") or (16384 if sub.get("GGA_COACH_THINK", "0.7") else 8192)), parallel=2)   # actor and coach
+            kserver.start_server(ctx=int(sub.get("GGA_CTX") or (16384 if sub.get("GGA_COACH_THINK", "0.7") else 8192)), model=model, parallel=2)   # actor and coach
         if planner:
             from lv import kserver
             sub["GGA_PLANNER_URL"] = kserver.start_planner(planner)
@@ -119,7 +122,7 @@ def main(code: Path, show=False, frames=False, **override):
     for name, extra in cfg["configs"].items():
         extra = dict(extra)
         agent = extra.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))        # which agent file plays this config (the rest are env vars)
-        model = extra.pop("_model", "inkling")             # which llama-server model serves this config (lv/kserver.py MODELS)
+        model = extra.pop("_model", "qwen4")             # which llama-server model serves this config (lv/kserver.py MODELS)
         planner = extra.pop("_planner", None)              # optional second llama-server that only writes the coach's plans (thinking on)
         if str(code) not in sys.path:
             sys.path.insert(0, str(code))
