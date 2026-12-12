@@ -509,8 +509,15 @@ class CoachMixin:
             if len(es) < 3:
                 continue
             nochange = sum(1 for e in es if e.get('result') == 'no visible change')
-            repeats = sum(1 for a, b in zip(es, es[1:]) if a['cmd'] == b['cmd'])
-            out.append(f"  brief v{v} (in force from {es[0]['t']:.0f}s): {len(es)} decisions, {100 * nochange // len(es)}% changed nothing, {100 * repeats // len(es)}% repeated the previous input")
+            kinds = {}
+            for e in es:
+                k = re.sub('[0-9]+', 'N', e['cmd'])[:50]
+                kinds[k] = kinds.get(k, 0) + 1
+            top, top_n = max(kinds.items(), key=lambda kv: kv[1])
+            t0, t1 = es[0]['t'], es[-1]['t']
+            marks = [(t, str(sc)) for t, sc in (self.score_all or list(self.scores)) if t0 - 20 <= t <= t1 + 5]
+            score = f"; score {marks[0][1]} -> {marks[-1][1]} (readings at {marks[0][0]:.0f}s and {marks[-1][0]:.0f}s)" if len(marks) >= 2 else '; no score change read'
+            out.append(f"  brief v{v}, in force {t0:.0f}-{t1:.0f}s: {len(es)} decisions, {100 - 100 * nochange // len(es)}% changed the picture, {len(kinds)} different inputs, the most repeated \"{top}\" {top_n} times ({100 * top_n // len(es)}%){score}")
         es = [e for e in done if e['brief'] == versions[-1]]
         samples = [e for e in es if e.get('result') == 'no visible change'][-2:] + sorted(es, key=lambda e: -(e.get('change') or 0))[:1]
         for e in sorted({id(e): e for e in samples}.values(), key=lambda e: e['t']):
