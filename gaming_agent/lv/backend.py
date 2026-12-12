@@ -138,10 +138,11 @@ class ModelTooSlow(RuntimeError):
     pass
 
 
-def _slow(mode, seconds):
+def _slow(mode, seconds, timed_out=False):
     limit = MAX_REPLY_S * (4 if mode in ("plan", "tune") else 1)
-    if MAX_REPLY_S > 0 and seconds > limit:
-        msg = f"ModelTooSlow: a {mode} reply took {seconds:.1f} s (limit {limit:.0f} s, GGA_MAX_REPLY_S={MAX_REPLY_S:g})"
+    if MAX_REPLY_S > 0 and (seconds > limit or timed_out):
+        msg = (f"ModelTooSlow: a {mode} request got no reply in {seconds:.0f} s (the request timed out; limit {limit:.0f} s)" if timed_out
+               else f"ModelTooSlow: a {mode} reply took {seconds:.1f} s (limit {limit:.0f} s, GGA_MAX_REPLY_S={MAX_REPLY_S:g})")
         ABORT.append(msg)
         print(msg, flush=True)
         raise ModelTooSlow(msg)
@@ -271,6 +272,12 @@ COACH_THINK = os.environ.get("GGA_COACH_THINK", "5")   # Inkling coach thinking:
 COACH_THINK_TOKENS = int(os.environ.get("GGA_COACH_THINK_TOKENS", 768))
 
 
+def _b64(image):
+    buf = io.BytesIO()
+    image.save(buf, format="JPEG", quality=90)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
 class VisualBackend:
     concurrent = os.environ.get("GGA_CONCURRENT", "1") == "1"   # server has 2 slots: the actor keeps playing while a plan is written (no explorer fill-in)
     timing = dict(PLAN_EVERY_S=float(os.environ.get("GGA_PLAN_EVERY", 30.0 if os.environ.get("GGA_COACH", "1") == "1" else 20.0)), PLAN_MIN_GAP_S=6.0, ACT_MAX_TOKENS=int(os.environ.get("GGA_ACT_TOKENS", 56)),
@@ -308,6 +315,20 @@ class VisualBackend:
         if "GGA_PROMPT" not in os.environ:
             PROMPT = detect_prompt_format(props)
         print("llama-server ready", ADDRESS, "| prompt format:", PROMPT, flush=True)
+        if os.environ.get("GGA_WARMUP", "1") == "1":
+            self._warm()
+
+    def _warm(self):
+        """One throw-away request with a picture before the game: the first request after a start is far slower (kernels, vision tower, grammar); it must not be charged to the game's first move."""
+        from PIL import Image
+        t0 = time.time()
+        try:
+            prefix = action_prefix("You play a game.", "Say OK.", self.marker, 1, lead="SEE: ")
+            server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[_b64(Image.new("RGB", (640, 400), (90, 90, 90)))]),
+                                            grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=8, cache_prompt=False), timeout=900)
+            print(f"warm-up request took {time.time() - t0:.1f} s", flush=True)
+        except Exception as e:
+            print(f"warm-up failed after {time.time() - t0:.1f} s: {e!r}"[:200], flush=True)
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:
@@ -324,7 +345,7 @@ class VisualBackend:
             _slow(mode, time.time() - t0)
             return reply
         except (socket.timeout, TimeoutError):
-            _slow(mode, 1e9)
+            _slow(mode, time.time() - t0, timed_out=True)
             raise
         finally:
             TIMINGS[mode].append(time.time() - t0)       # seconds per model call, by mode (line / see / plan); written to timings.json by play.py

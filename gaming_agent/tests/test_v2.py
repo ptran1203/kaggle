@@ -72,7 +72,7 @@ def test_slow_reply_and_gpu():
         B._slow('see', 0.01)
         assert not B.ABORT
         try:
-            B._slow('see', 0.2)
+            B._slow("see", 0.2)
             assert False
         except B.ModelTooSlow:
             pass
