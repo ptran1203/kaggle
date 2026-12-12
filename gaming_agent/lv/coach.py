@@ -71,6 +71,13 @@ NOTES_PARA = ('You also get NOTES kept by the harness from the first second of t
               'right = a few seconds later). You do not need to copy any of it into your reply. Use it as a reviewer: check each lesson of your JOURNAL against the strips and the log, write a new lesson only when they show '
               'something the JOURNAL does not already say, and when a strip contradicts a lesson write the corrected lesson as WORKS or FAILS. A strategy that did not raise the score must change; an idea the player already tried is not NEXT any more.' + chr(10) + chr(10))
 COORDS = 'Coordinates are on a 0-999 grid over the game picture: x 0=left..999=right, y 0=top..999=bottom.' + (GRID_HELP if GRID_OVERLAY else '')
+EVIDENCE = os.environ.get('GGA_EVIDENCE', '0') == '1'            # every STRATEGY rule must come with a reason (evidence seen, or a labelled guess written as an experiment); the reason is shown back on the next card
+EVIDENCE_RULE = ("- Every rule in STRATEGY and AVOID needs a reason you can point to: a score reading, an input and what the screen did after it, a message on the screen, or the brief's own words. "
+                 "A rule that comes only from the brief's wording (for example 'go toward the enemies' because the brief says to defeat them) is a GUESS. Before you keep a guess, compare it with the score readings and with "
+                 "what the game counts (lives, health, energy): if those fell while the rule was in force, the guess is refuted: say so in FAILS and change the rule. With no evidence yet, write the rule as an experiment "
+                 "(try X for about N seconds, expect Y) and say what you will look at to judge it, instead of an order.\n")
+EVIDENCE_LINE = ("BECAUSE: your own note, not shown to the player: for each rule of your STRATEGY and AVOID one short reason, as 'rule -> evidence (what you SAW: the number, the input and what the screen did after it, or the words on screen) "
+                 "or GUESS (from the brief only, or from a picture) -> how you will check it'; a rule you cannot support is one you write as an experiment\n")
 SYSTEM_COACH = f'''You are the coach of a player in a real-time browser game that neither of you has seen. You do not play. The player is a smaller, faster model that sees one screenshot at a time and types inputs. You work in the background and write the notes that make it play better. Your card reaches the player 10-30 s after the latest screenshot you see, so write rules that stay true, not what is on the screen now.
 
 You get: the brief, your GAME MODEL and JOURNAL from earlier cards (correct them when the evidence says they are wrong, leave them alone when it does not), a log of the player's inputs with how much the screen changed after each, the score readings, what the player can do (THE PLAYER CAN ONLY), how the player used your last briefs (HOW YOUR BRIEF WAS USED) and which inputs it used most (MOST USED INPUTS), and screenshots oldest first. The last screenshot is the latest, and it is already old when the player reads your card.
@@ -80,7 +87,7 @@ You get: the brief, your GAME MODEL and JOURNAL from earlier cards (correct them
 - Work out the stakes: for every kind of object or input that changes something the game counts (score, lives, health, time, money, energy, moves left, resources, progress), compare the numbers and bars before and after and write how much it costs or gives (dies at once, loses 1 of N lives, gains 100 health, +50 score, costs 20 energy, uses up a move, blocks the way, does nothing). Say which ones you saw happen and which you only guess. In a game of rules (cards, boards, puzzles, building), also work out what is allowed and what each move changes, and use the usual rules of that kind of game when you recognise it.
 - Work out the motion: for every kind of object that moves by itself, read from the screenshots where it comes from (which edge or place it appears at), which way it travels, how fast it is (how far it moves between two screenshots and how many seconds apart they are) and whether it aims at the player or follows a pattern. If nothing moves until the player acts, say so.
 - Read every number and every message on the screen (score, resources, health, timer, errors, hints, tooltips). A message that appears after an input says why it worked or failed: put its meaning into FAILS or WORKS, and never keep a step that a message says is not allowed.
-- Check the STRATEGY against how the brief defines the score: never plan what would make it smaller. The brief lists screens the game MAY show; treat a screen as shown only when a screenshot shows it.
+{EVIDENCE_RULE if EVIDENCE else ''}- Check the STRATEGY against how the brief defines the score: never plan what would make it smaller. The brief lists screens the game MAY show; treat a screen as shown only when a screenshot shows it.
 - Check your own rules against HOW YOUR BRIEF WAS USED and MOST USED INPUTS: a rule the player does not follow (the inputs it uses most do not match the rule), or whose inputs changed nothing, is not working. Rewrite it as something the player can do with its commands, or drop it.
 - If WORKS has been empty for two cards, the STRATEGY must name one experiment that changes the KIND of target (not only its position) and what to look at to judge it.
 - Find the PLAYER from the log: after an input the log says where the screen changed ("mostly around (x,y)"). The player is the object that moves there: look at that spot on the screenshots before you describe the player, and never swap it with a fixed object (stairs, door, exit, pickup). Write "player: unsure" when you cannot tell.
@@ -109,7 +116,7 @@ FAILS: one NEW lesson about what did not work or hurt: the input, what it caused
 MOVE: how far and which way one input moved the player, measured from the screenshots and the log (example: hold KEY 200 -> about 1 player width in the direction of that key), or ?
 NEXT: one input or idea you have not tried yet that the journal does not already cover, as a rule (keys, kinds of target), or none
 {REVIEW_LINE if SELFREVIEW else ''}STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
-START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
+{EVIDENCE_LINE if EVIDENCE else ''}START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
 AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
 {EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}{STATE_LINE if RESTART else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
 
@@ -266,6 +273,9 @@ class CoachMixin:
                         + chr(10).join(f'--- written at game time {t:.0f} s ---' + chr(10) + r[:1500] for t, r in self.coach_replies))
         if self._memory():
             text.append(self._memory())
+        if COACH and EVIDENCE and self.strategy:             # the reasons that went with the strategy now in force, to be judged by what happened since
+            text.append(f'WHY YOU WROTE YOUR LAST STRATEGY ({el - self.notes_t:.0f} s ago): ' + (getattr(self, 'because', '') or 'you gave no reason')
+                        + ' (judge these reasons by the score readings and the counters: a rule whose reason was a guess, with the score or lives falling while it was in force, is refuted)')
         if self.scores:
             text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
         text.append(self._time(info, el))
@@ -374,7 +384,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -420,6 +430,8 @@ class CoachMixin:
             if strat and not _nothing(strat):
                 self.strategy, self.notes_t = strat[:600], el
                 self.nt.note_strategy(el, self.strategy)
+            if EVIDENCE and fields.get('BECAUSE') and not _nothing(fields['BECAUSE']):
+                self.because = fields['BECAUSE'][:500]            # the reasons that went with the strategy (its own line: it can finish after the STRATEGY line)
             if nxt and not _nothing(nxt):
                 self.next_try = nxt[:240]
                 self.nt.note_idea(el, self.next_try)

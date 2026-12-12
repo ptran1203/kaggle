@@ -3,6 +3,8 @@
     python fetch_run.py            # -> runs/kaggle_<n> (next free number), prints table + per-arm summary
     python fetch_run.py exp7       # custom folder name runs/kaggle_exp7
     python fetch_run.py --all      # also download viewer.html (about 1 GB)
+    python fetch_run.py results_qwen4.zip     # unpack a saved zip -> runs/kaggle_qwen4 (name taken from the file name)
+    python fetch_run.py results.zip qwen4     # same, with a name you choose
     python fetch_run.py --zip      # no download: unpack the newest runs/results*.zip (saved from the Kaggle Output tab) into runs/kaggle_<n>, then report
     python fetch_run.py results_3.zip   # same for a named zip (a name in runs/ or a full path)
 
@@ -88,16 +90,18 @@ def local_zip(runs):
     return None
 
 
-def unpack(zip_path, runs):
-    """Extract into the next free runs/kaggle_<n>; a zip that was unpacked before is reused (marker file .from_zip)."""
+def unpack(zip_path, runs, name=None):
+    """Extract into runs/kaggle_<name> (name given, else the part after "results_" in the zip's file name, else the next free number);
+    a zip that was unpacked before is reused (marker file .from_zip)."""
     import zipfile
     for old in runs.glob("kaggle_*/.from_zip"):
         if old.read_text(encoding="utf8").strip() == zip_path.name:
             print(f"{zip_path.name} was already unpacked into {old.parent.name}; reporting on that")
             return old.parent
-    n = 1
+    name = name or (zip_path.stem[len("results_"):] if zip_path.stem.lower().startswith("results_") else "")
+    n = name or 1
     while (runs / f"kaggle_{n}").exists():
-        n += 1
+        n = f"{name}_{2 if n == name else int(str(n).rsplit('_', 1)[1]) + 1}" if name else n + 1
     out = runs / f"kaggle_{n}"
     out.mkdir(parents=True)
     with zipfile.ZipFile(zip_path) as z:
@@ -241,7 +245,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--") and not a.lower().endswith(".zip")]
     zp = local_zip(runs)
     if zp is not None:
-        out = unpack(zp, runs)
+        out = unpack(zp, runs, args[0] if args else None)
     elif args:
         out = runs / f"kaggle_{args[0]}"
     else:
