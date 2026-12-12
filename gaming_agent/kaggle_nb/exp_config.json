@@ -1,7 +1,7 @@
 {
   "games": ["off_line", "asteroid_capitalist", "blarglike", "cavebots"],
   "minutes": 10,
-  "submit_agent": "agent_v2.py",
+  "submit_agent": "agent_lv.py",
   "configs": {
     "general": {},
     "arms": {"_agent": "agent_code.py", "GGA_ARMS": "plain,see,code,idle"}
