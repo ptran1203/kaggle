@@ -1,16 +1,14 @@
-"""Agent v2: a clean rebuild around three roles that never block each other.
+"""Agent v2: a clean rebuild around two roles that never block each other.
 
-    PLAYER    (fast, every step)   screenshot + the workspace notes + its last inputs and what they did -> ONE command.
-    ANALYST   (slow, background)   reads the evidence (inputs with their measured effect, frames, score readings), writes the WORKSPACE NOTES
-                                   (game, controls, objects, pace, start, rules, strategy, avoid).
-    REVIEWER  (slow, background)   independent: never plays and never writes the notes. Checks the notes' beliefs against the evidence and the
-                                   player's progress against the advice; its findings reach the player and the analyst on their next prompt.
+    PLAYER  (fast, every step)   screenshot + the coach's brief + its last inputs and what they did -> ONE command.
+    COACH   (slow, background)   a loop of turns (lv/coach2.py): reviews its own last cards against what the player did under them (measured by code),
+                                 updates a structured knowledge base (facts SEEN / GUESS, tests, layout, a short memo to itself) and writes the brief.
 
-    ENVIRONMENT RECORD  append-only: every input with its result, a frame every second, every score reading. Nothing edits it.
-    WORKSPACE           notes.md / workspace.json (and review/Rnn.md) in GGA_LOGDIR; reloaded when the same game starts again in this process or run folder.
+    ENVIRONMENT RECORD  append-only: every input with its result, a picture every step, every score reading. Nothing edits it.
+    KNOWLEDGE           knowledge.json / notes.md / cards/Cnn.md in GGA_LOGDIR; reloaded when the same game starts again in this process.
 
 The plumbing (command language, tool compiler, change measurement, model server client) is shared with lv/: lv.core and lv.backend.
-Flags (all optional): GGA_ANALYST_EVERY (s, 25), GGA_REVIEW_EVERY (s, 50; 0 = no reviewer), GGA_V2_SIDE (picture long side, 720)."""
+Flags (all optional): GGA_COACH_EVERY (s between coach turns, 25), GGA_V2_SIDE (picture long side, 720)."""
 import copy
 import io
 import json
@@ -27,50 +25,16 @@ from PIL import Image
 from gga.protocol import Action
 from lv.backend import MANAGER, TIMINGS, restrict
 from lv.actor import actor_system
+from lv.coach2 import SYSTEM_COACH, Knowledge, period_stats, score_changes, _num
 from lv.core import (AMB_N, Compiler, ToolTable, _land_s, _medium, _prog_seconds, _refusal, _small, adapt_keys, ambient_mask, brief_hint, changed_px,
                      describe_change, describe_inputs, fmt_program, grid_overlay3, parse_program, read_brief)
 
-ANALYST_EVERY = float(os.environ.get('GGA_ANALYST_EVERY', '25'))
-REVIEW_EVERY = float(os.environ.get('GGA_REVIEW_EVERY', '50'))
+COACH_EVERY = float(os.environ.get('GGA_COACH_EVERY') or os.environ.get('GGA_ANALYST_EVERY') or '25')
 SIDE = int(os.environ.get('GGA_V2_SIDE', '720'))
 FROZEN_EPS = 0.004
 BIG_CHANGE = 0.1
 STORE = {}                                           # (game key) -> workspace dict, kept for the life of the process (a game played twice starts with its notes)
-WORKER = ThreadPoolExecutor(max_workers=1)           # analyst and reviewer share one background slot: never two at once, the player's slot is never taken
-
-FIELDS = ('GAME', 'CONTROLS', 'OBJECTS', 'PACE', 'START', 'STRATEGY', 'AVOID')
-PLAYER_FIELDS = ('GAME', 'CONTROLS', 'OBJECTS', 'STRATEGY', 'AVOID')
-
-SYSTEM_ANALYST = '''You are the ANALYST for a player model that plays a browser game from screenshots and cannot ask questions. The player sees one picture at a time, answers with one command, and its command reaches the game about 1-2 s later while the game keeps running. You write the WORKSPACE NOTES the player reads before every move. You do not play.
-
-Work from evidence only: the pictures, the list of the player's inputs with the measured effect of each on the screen, the measured numbers, and the score readings. The numbers along the picture's margin are a 0-999 grid (x 0 = left edge, 999 = right edge; y 0 = top, 999 = bottom).
-Rules of the job:
-- Name objects by what they LOOK like (colour, shape, size). To find the PLAYER, use what moved when an input was pressed, not what it is called.
-- A belief that the evidence contradicts is wrong, whoever wrote it, you included. If the REVIEWER FINDINGS contradict your notes, believe the evidence, fix the notes and say so in RULES.
-- Judge your own last STRATEGY by the measured numbers (score, share of inputs that changed the screen, the most repeated input). Going well: write the next, harder step (more score per minute, a shorter way, fewer wasted inputs). Not helping: ask whether it was too vague to act on (no exact input, no target by its look, no stop condition) and rewrite it concretely with one example from this screen, or, if the player followed it and it still failed, change your model of the game.
-- Never write the same advice again in other words. Write unchanged for a line that is still right.
-
-Reply in exactly this format, one line each:
-GAME: what this game is, what the player controls, what the score counts, what ends or hurts a run
-CONTROLS: the inputs this game uses and what each does (keys, mouse buttons, menu buttons)
-OBJECTS: first the PLAYER (how it looks), then up to 4 kinds of target, pickup, enemy, hazard, wall or exit, by look only
-PACE: fast (the screen changes all the time), medium, slow, or turn-based (still until a key is pressed): that word first, then the evidence
-START: how to start the game from its title screen and how to restart after game over, as one order (the exact key, or the button and where it is on the grid); unknown until seen
-RULES: ONE new confirmed lesson: input -> what it does -> why it helps or hurts, as a rule that stays true; or none
-STRATEGY: what the player should do from now on, as concrete rules (when X appears do Y; first A, then B), keys and kinds of target, no positions of moving things
-AVOID: up to 3 direct orders about things the player can see, or none
-STATE: over if the latest picture shows the run has ended (end, game-over or results screen, a restart message, the counters that end a run at 0), else playing; then the evidence in a few words
-SCORE: the score, money or level shown now, or ?'''
-
-SYSTEM_REVIEWER = '''You are an independent REVIEWER. You never play and you never write the notes. A player model plays a browser game from screenshots; an analyst wrote the WORKSPACE NOTES it follows. Your only job is to check the notes against the evidence and say, briefly and exactly, where they are wrong or too vague to use.
-
-Evidence you get: the notes, the pictures (the numbers along the margin are a 0-999 grid), the player's inputs with the measured effect of each, and measured numbers. Trust the pictures and the measurements over the notes.
-Check: (1) every belief in GAME, CONTROLS, OBJECTS, PACE and RULES against the pictures and the measured effects: is the PLAYER really the object the notes say (what moved when keys were pressed)? is a named target really on the screen? (2) is the STRATEGY specific enough to act on (exact input, target by look, stop condition)? (3) did the player follow it, and did the score or the screen respond?
-Reply in exactly this format:
-FINDINGS: one line per belief the evidence contradicts or does not support: "BELIEF: <the words from the notes> | EVIDENCE: <what the picture or measurement shows> | FIX: <what the notes should say>"; if there is none write: none
-PROGRESS: improving, flat or worse, then one reason from the numbers
-ADVICE: specific or too vague, then why
-NEXT: keep, raise (it works: set a bigger goal), sharpen (too vague or ignored) or replace (followed and still failing), then the one change that matters most'''
+WORKER = ThreadPoolExecutor(max_workers=1)           # the coach has one background slot; the player's slot is never taken
 
 PLAYER_TAIL = """How to play well:
 1. STATE first. Title, menu, pause, level-complete or game-over screen: get back into play with the button or key it shows (press a start key ONCE, then look again before repeating it). While playing, never press start or restart keys.
@@ -93,61 +57,42 @@ def player_system(mouse, turn):
     return (base[:cut] if cut > 0 else base + chr(10)) + PLAYER_TAIL
 
 
-def _num(s):
-    d = re.sub(r'[^0-9.]', '', s or '')
-    return float(d) if d.replace('.', '', 1).isdigit() else None
-
-
 class Workspace:
-    """The analyst's notes: what the player reads. Persisted to notes.md (for people) and workspace.json (for reload)."""
+    """The coach's knowledge (lv/coach2.py Knowledge) with the saving: what the player reads, what the coach reads next turn, files for people."""
 
     def __init__(self, path=None):
-        self.f = {}                                    # field -> text
-        self.rules = []                                # confirmed lessons, newest last
-        self.state = ('playing', 0.0)                  # (over / playing, game time judged)
-        self.review = ''                               # the reviewer's latest corrections, as the player reads them
-        self.review_n = 0
+        self.kb = Knowledge()
         self.path = Path(path) if path else None
 
-    def apply(self, reply, el):
-        """Merge the analyst's reply: a field written as unchanged / none / ? keeps its old value; RULES appends."""
-        got = {}
-        for m in re.finditer(r'(?m)^\s*(GAME|CONTROLS|OBJECTS|PACE|START|RULES|STRATEGY|AVOID|STATE|SCORE)\s*:\s*(.*)', reply or ''):
-            got[m.group(1)] = m.group(2).strip()
-        for k in FIELDS:
-            v = got.get(k, '')
-            low = v.lower().strip('. ')
-            if v and low not in ('unchanged', 'none', '?', 'n/a') and not (low.startswith('unknown') and self.f.get(k)):
-                self.f[k] = v[:460 if k == 'OBJECTS' else 320]
-        r = got.get('RULES', '')
-        if r and r.lower().strip('. ') not in ('unchanged', 'none', '?') and r not in self.rules:
-            self.rules.append(r[:240])
-            del self.rules[:-8]
-        if got.get('STATE'):
-            self.state = (got['STATE'].lower().lstrip().startswith('over'), el)
-        return got
+    @property
+    def f(self):
+        return self.kb.f
 
-    def render(self, review=True):
-        rows = [f'{k}: {self.f[k]}' for k in PLAYER_FIELDS if self.f.get(k)]
-        if self.rules:
-            rows.append('RULES learned: ' + ' | '.join(self.rules[-4:]))
-        if review and self.review:
-            rows.append('REVIEWER (independent, checked the notes against the evidence): ' + self.review)
-        return '\n'.join(rows)
+    @property
+    def state(self):
+        return self.kb.state
+
+    def apply(self, reply, el, asked):
+        return self.kb.apply(reply, el, asked)
+
+    def render(self):
+        return '\n'.join(self.kb.player_rows())
 
     def dump(self):
         if not self.path:
             return
         try:
             self.path.mkdir(parents=True, exist_ok=True)
-            (self.path / 'workspace.json').write_text(json.dumps({'f': self.f, 'rules': self.rules, 'review': self.review}, indent=1))
-            (self.path / 'notes.md').write_text('\n\n'.join(f'## {k}\n{v}' for k, v in self.f.items()) + '\n\n## RULES\n' + '\n'.join(f'- {r}' for r in self.rules)
-                                                + '\n\n## LATEST REVIEW\n' + self.review + '\n')
+            (self.path / 'knowledge.json').write_text(json.dumps(self.kb.to_json(), indent=1))
+            (self.path / 'notes.md').write_text(self.kb.markdown())
+            (self.path / 'cards').mkdir(exist_ok=True)
+            for c in self.kb.cards[-1:]:
+                (self.path / 'cards' / f"C{c['n']:02d}.md").write_text(f"# Card {c['n']} (in force from {c['t']:.0f} s)\n\n{c['reply']}\n")
         except Exception as e:
             print('notes not saved:', repr(e)[:120], flush=True)
 
     def load(self, d):
-        self.f, self.rules, self.review = dict(d.get('f', {})), list(d.get('rules', [])), d.get('review', '')
+        self.kb.load(d)
 
 
 class Agent:
@@ -169,8 +114,8 @@ class Agent:
         self.brief, self.info, self.game_key = None, {}, None
         self.pointer, self.use_sequence, self.seq_refusals, self.last_tool = None, True, 0, None
         self.prev_small, self.prev_medium, self.amb_hist, self.frozen = None, None, [], 0
-        self.steps, self.pending, self.last_bg_t = 0, None, {'analyst': None, 'review': None}
-        self.cards, self.reviews = 0, 0
+        self.steps, self.pending, self.last_coach = 0, None, None
+        self.cards = 0
         self.mode, self.last_action, self.last_reply = '', 'none', ''
         self.dropped = 0
 
@@ -256,7 +201,7 @@ class Agent:
         see = re.search(r'SEE:\s*(.*)', text or '')
         self.record.append({'t': el, 'step': self.steps, 'cmd': cmd, 'change': None, 'result': None, 'see': (see.group(1) if see else '')[:140], 'mode': self.mode,
                             'land': el + _land_s(), 'ops': copy.deepcopy(ops)})
-        action.meta = {'mode': self.mode, 'cmd': self.last_action, 'notes': self.ws.render(review=False)[:600], 'reply': self.last_reply, 'frozen': self.frozen,
+        action.meta = {'mode': self.mode, 'cmd': self.last_action, 'notes': self.ws.render()[:600], 'reply': self.last_reply, 'frozen': self.frozen,
                        'pace': (self.ws.f.get('PACE') or '')[:40]}
         return action
 
@@ -307,38 +252,41 @@ class Agent:
         self.last_reply = text
         return text
 
-    # -- the background roles ---------------------------------------------------------------------------------
+    # -- the coach --------------------------------------------------------------------------------------------
     def _background(self, el, delta):
         if self.pending is not None:
-            fut, kind, asked = self.pending
+            fut, asked, times = self.pending
             if not fut.done():
                 return
             self.pending = None
             try:
                 reply = fut.result()
             except Exception as e:
-                print(f'{kind} failed: {e!r}'[:200], flush=True)
+                print(f'coach failed: {e!r}'[:200], flush=True)
                 return
-            if kind == 'analyst':
-                self.ws.apply(reply, asked)
-                self.cards += 1
-                print(f'analyst card {self.cards} at {el:.0f}s: PACE={self.ws.f.get("PACE", "?")[:30]} | STRATEGY={self.ws.f.get("STRATEGY", "")[:100]}', flush=True)
-            else:
-                self._take_review(reply, asked)
-            self._persist()
+            self._take_card(reply, el, asked, times)
             return
-        due_a = self.last_bg_t['analyst'] is None or el - self.last_bg_t['analyst'] >= ANALYST_EVERY or (delta > BIG_CHANGE and el - self.last_bg_t['analyst'] >= 8.0)
-        decisions = sum(1 for e in self.record if e['change'] is not None and e['t'] > (self.last_bg_t['review'] or 0))
-        due_r = REVIEW_EVERY > 0 and self.cards >= 1 and decisions >= 6 and (self.last_bg_t['review'] is None or el - self.last_bg_t['review'] >= REVIEW_EVERY)
-        if due_r and not (due_a and self.last_bg_t['analyst'] is not None and el - self.last_bg_t['analyst'] >= 2 * ANALYST_EVERY):
-            self.last_bg_t['review'] = el
-            self.pending = (WORKER.submit(MANAGER.generate, SYSTEM_REVIEWER, self._images(el), self._evidence(el, review=True), 'FINDINGS:', 420, 'plan'), 'review', el)
-        elif due_a:
-            self.last_bg_t['analyst'] = el
-            self.pending = (WORKER.submit(MANAGER.generate, SYSTEM_ANALYST, self._images(el), self._evidence(el), 'GAME:', 760, 'plan'), 'analyst', el)
+        due = self.last_coach is None or el - self.last_coach >= COACH_EVERY or (delta > BIG_CHANGE and el - self.last_coach >= 8.0)
+        if due:
+            self.last_coach = el
+            frames = self._images(el)
+            self.pending = (WORKER.submit(MANAGER.generate, SYSTEM_COACH, [im for _, im in frames], self._evidence(el), 'REVIEW:', 900, 'plan'), el, [t for t, _ in frames])
+
+    def _take_card(self, reply, el, asked, times):
+        kb = self.ws.kb
+        reply = reply if reply.lstrip().startswith('REVIEW') else 'REVIEW: ' + reply
+        vals = [x.strip() for x in (re.search(r'(?mi)^\s*SCORES\s*:\s*(.*)', reply) or [None, ''])[1].split(',')]
+        for t, v in zip(times[-len(vals):], vals[-len(times):]):
+            if v and v != '?' and _num(v) is not None:
+                self.scores.append((t, v))
+        self.ws.apply(reply, el, asked)
+        self.cards += 1
+        r = kb.reviews[-1] if kb.reviews else {}
+        print(f"coach card {self.cards} at {el:.0f}s (asked {asked:.0f}s): review={r.get('verdict', '-')}/{r.get('action', '-')} | PACE={kb.f.get('PACE', '?')[:24]} | STRATEGY={kb.f.get('STRATEGY', '')[:90]}", flush=True)
+        self._persist()
 
     def _images(self, el):
-        """The pictures 8 s ago, 3 s ago and now (those that exist), with the margin numbers."""
+        """(time, picture) for 8 s ago, 3 s ago and now, plus the first picture of the game when the game is older than 30 s (those that exist), with the margin numbers."""
         out = []
         frames = list(self.frames)
         for age in (8.0, 3.0):
@@ -346,60 +294,34 @@ class Agent:
             if older and all(older[-1][0] != o[0] for o in out):
                 out.append(older[-1])
         out.append(frames[-1])
-        return [im for _, im in out]
+        return out
 
-    def _stats(self, el, window=45.0):
-        done = [e for e in self.record if e['change'] is not None and el - e['t'] <= window]
-        if len(done) < 3:
-            return 'MEASURED: too few inputs yet.'
-        dead = [e for e in done if (e['result'] or '').startswith(('no visible', 'a tiny'))]
-        norm = {}
-        for e in done:
-            k = re.sub('[0-9]+', 'N', e['cmd'])[:60]
-            norm[k] = norm.get(k, 0) + 1
-        top, n = max(norm.items(), key=lambda kv: kv[1])
-        vals = [(t, _num(s)) for t, s in self.scores if el - t <= window and _num(s) is not None]
-        sc = f' Score readings: {vals[0][1]:g} -> {vals[-1][1]:g}.' if len(vals) >= 2 else ''
-        return (f'MEASURED over the last {window:.0f} s: {len(done)} inputs, {100 * (len(done) - len(dead)) // len(done)}% changed the picture, {len(norm)} different inputs, '
-                f'the most repeated "{top}" {n} times.' + sc)
-
-    def _evidence(self, el, review=False):
-        rows = [f"  -{el - e['t']:4.1f}s pressed: {e['cmd'][:70]} | result: {e['result'] if e['change'] is not None else 'not known yet'}" for e in list(self.record)[-30:]]
-        text = [self._brief_text(), f'Game time {el:.0f} s.', 'THE NOTES (as the player reads them):\n' + (self.ws.render(review=False) or '(none yet)'),
-                self._stats(el), 'INPUTS of the player (oldest first) with the measured effect of each on the screen:\n' + ('\n'.join(rows) or '  (none yet)')]
-        if self.ws.rules:
-            text.insert(3, 'RULES the analyst has confirmed: ' + ' | '.join(self.ws.rules))
-        if self.scores:
-            text.append('Score readings: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores[-12:]))
-        if not review and self.ws.review:
-            text.append('REVIEWER FINDINGS (independent; believe the evidence over your notes):\n' + self.ws.review)
-        text.append('Images: the screenshots from about 8 s ago, 3 s ago and NOW (oldest first; the last one is NOW).')
+    def _evidence(self, el):
+        kb = self.ws.kb
+        text = [self._brief_text(), f'Game time {el:.0f} s.']
+        know = kb.coach_text()
+        text.append(know if know else 'KNOWLEDGE: none yet (this is your first turn: write REVIEW: too early | none | keep | first card).')
+        cards = kb.cards[-3:]
+        if cards:
+            rows = []
+            for i, c in enumerate(cards):
+                t1 = cards[i + 1]['t'] if i + 1 < len(cards) else el
+                rv = next((r for r in kb.reviews if r['n'] == c['n'] + 1), None)
+                rows.append(f"  CARD {c['n']} (in force {c['t']:.0f}-{t1:.0f}s): STRATEGY: {c['strategy'][:260]} | WORKED: {c['worked'][:120]} | FAILED: {c['failed'][:120]}\n"
+                            f"    MEASURED: {period_stats(self.record, c['t'], t1, c['strategy'] + ' ' + c['avoid'], self.scores)}"
+                            + (f"\n    YOUR REVIEW OF IT: {rv['verdict']} | {rv['cause']} | {rv['action']} | {rv['evidence']}" if rv else ''))
+            text.append('YOUR LAST CARDS (oldest first; the newest is still in force; judge it now):\n' + '\n'.join(rows))
+        rows = [f"  -{el - e['t']:4.1f}s SEE: {e.get('see', '')[:90]} | played: {e['cmd'][:60]} | result: {e['result'] if e['change'] is not None else 'not known yet'}" for e in list(self.record)[-12:]]
+        text.append('THE PLAYER\'S LAST DECISIONS (oldest first):\n' + ('\n'.join(rows) or '  (none yet)'))
+        sc = score_changes(self.scores, self.record)
+        if sc:
+            text.append('SCORE CHANGES with the inputs between the two readings:\n' + '\n'.join(sc))
+        elif self.scores:
+            text.append('Score readings (no change yet): ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores[-6:]))
+        text.append('Pictures: about 8 s ago, 3 s ago and NOW (oldest first; the last one is the latest). Write one SCORES value per picture you are given.')
         return '\n'.join(x for x in text if x)
-
-    def _take_review(self, reply, asked):
-        self.reviews += 1
-        fixes = re.findall(r'BELIEF:.*', reply or '')
-        nxt = re.search(r'(?mi)^\s*NEXT\s*:\s*(.*)', reply or '')
-        adv = re.search(r'(?mi)^\s*ADVICE\s*:\s*(.*)', reply or '')
-        prog = re.search(r'(?mi)^\s*PROGRESS\s*:\s*(.*)', reply or '')
-        bits = [f.strip()[:230] for f in fixes[:3]]
-        if adv and adv.group(1).lower().strip().startswith('too vague'):
-            bits.append('your STRATEGY is too vague: ' + adv.group(1)[:140])
-        if nxt:
-            bits.append('NEXT: ' + nxt.group(1)[:160])
-        if prog and prog.group(1).lower().strip().startswith(('worse', 'flat')):
-            bits.append('PROGRESS: ' + prog.group(1)[:100])
-        self.ws.review = ' || '.join(bits)[:700]
-        self.ws.review_n = self.reviews
-        print(f'reviewer {self.reviews} at {asked:.0f}s: {len(fixes)} finding(s) | {(nxt.group(1) if nxt else "")[:80]}', flush=True)
-        if self.dir:
-            try:
-                (self.dir / 'review').mkdir(parents=True, exist_ok=True)
-                (self.dir / 'review' / f'R{self.reviews:02d}.md').write_text(f'# Review {self.reviews} (game time {asked:.0f} s)\n\n{reply}\n')
-            except Exception:
-                pass
 
     def _persist(self):
         if self.game_key is not None:
-            STORE[self.game_key] = {'f': dict(self.ws.f), 'rules': list(self.ws.rules), 'review': self.ws.review}
+            STORE[self.game_key] = self.ws.kb.to_json()
         self.ws.dump()

@@ -2,16 +2,16 @@
 import os, sys, tempfile, threading, types
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _env  # noqa: F401
-os.environ['GGA_ANALYST_EVERY'] = '3'
-os.environ['GGA_REVIEW_EVERY'] = '4'
+os.environ['GGA_COACH_EVERY'] = '3'
 os.environ['GGA_LOGDIR'] = tempfile.mkdtemp()
 from lv import v2
 from lv.backend import MANAGER
 from test_loop import frame, W, H, DT
 
-CARD = ('GAME: dodge the blocks\nCONTROLS: arrows move\nOBJECTS: player is a white square; blocks are red\nPACE: fast, things move every tick\n'
-        'START: press Space\nRULES: left key moves the square left -> dodge\nSTRATEGY: stay left of the red blocks\nAVOID: do not touch red blocks\nSTATE: playing\nSCORE: 12')
-REVIEW = 'FINDINGS: BELIEF: player is a white square | EVIDENCE: the square never moved | FIX: find the mover\nPROGRESS: flat, score 12 -> 12\nADVICE: too vague, no exact key\nNEXT: sharpen, name one key'
+CARD = ('REVIEW: stuck | vague | sharpen | score 12 -> 12, 3 different inputs\nGAME: dodge the blocks\nCONTROLS: arrows move\nOBJECTS: player is a white square; blocks are red\nLAYOUT: score top-left x 20-200 y 20-60\n'
+        'PACE: fast, things move every tick\nSTART: press Space\nFACT: left_moves | SEEN | left key moves the square left | tap ArrowLeft at 4 s moved it\nFACT: red_hurts | GUESS | red blocks hurt | none yet\n'
+        'TEST: red_hurts | do red blocks hurt | touch one when 3 lives are left\nWORKED: tap ArrowLeft -> square moves left\nFAILED: tap ArrowUp -> nothing\n'
+        'STRATEGY: stay left of the red blocks\nAVOID: do not touch red blocks\nMEMO: always name the key and the target\'s look\nSTATE: playing\nSCORES: 12, 12, 12')
 
 
 class Fake:
@@ -20,7 +20,7 @@ class Fake:
     def generate(self, system, images, text, prefill, max_new, mode, budget=None, on_partial=None):
         self.calls.append((mode, system[:20], text, len(images)))
         if mode == 'plan':
-            return REVIEW if 'REVIEWER' in system[:40] else CARD
+            return CARD
         return 'SEE: block left\nACT: tap ArrowRight'
 
 
@@ -39,19 +39,24 @@ def test_pipeline():
                 ag.pending[0].result(10)
             t = round(t + DT, 3)
         assert all(a.tool != 'skip' for a in acts), [a.tool for a in acts][:10]
-        assert ag.ws.f['GAME'] == 'dodge the blocks' and ag.cards >= 2 and ag.reviews >= 1, (ag.cards, ag.reviews)
+        kb = ag.ws.kb
+        assert kb.f['GAME'] == 'dodge the blocks' and ag.cards >= 3, ag.cards
+        assert kb.facts['left_moves']['confirmed'] >= 2 and kb.facts['red_hurts']['tag'] == 'GUESS'
+        assert kb.reviews and kb.reviews[-1]['verdict'] == 'stuck' and kb.memo == ["always name the key and the target's look"]
         see = [c for c in m.calls if c[0] == 'see']
-        assert 'FROM YOUR NOTES' in see[-1][2] and 'stay left of the red blocks' in see[-1][2] and 'REVIEWER' in see[-1][2], see[-1][2]
+        assert 'FROM YOUR NOTES' in see[-1][2] and 'stay left of the red blocks' in see[-1][2] and 'KNOWN (confirmed)' in see[-1][2] and 'TRY WHEN IT IS SAFE' in see[-1][2], see[-1][2]
         assert 'FROM YOUR NOTES' not in see[0][2]
-        assert 'EVIDENCE' in v2.Workspace.render(ag.ws) or 'find the mover' in ag.ws.review
-        assert os.path.exists(os.path.join(os.environ['GGA_LOGDIR'], 'notes.md')) and os.path.exists(os.path.join(os.environ['GGA_LOGDIR'], 'review', 'R01.md'))
-        an = [c for c in m.calls if c[0] == 'plan' and c[1].startswith('You are the ANALYST')]
-        assert an and an[-1][3] == 3 or an[-1][3] >= 1
+        coach = [c for c in m.calls if c[0] == 'plan']
+        last = coach[-1][2]
+        assert 'YOUR LAST CARDS' in last and 'MEASURED:' in last and 'FOLLOWED' in last and 'YOUR REVIEW OF IT' in last and 'YOUR FACTS' in last and 'YOUR MEMO' in last, last
+        assert 'SCORE CHANGES' not in last   # the fake never changes the score
+        d = os.environ['GGA_LOGDIR']
+        assert os.path.exists(os.path.join(d, 'notes.md')) and os.path.exists(os.path.join(d, 'knowledge.json')) and os.path.exists(os.path.join(d, 'cards', 'C01.md'))
         # restart keeps the notes through STORE
         ag2 = v2.Agent()
         obs = types.SimpleNamespace(image=frame(0), elapsed_s=0.0, info=info, frames=[], held={}, last_action=None, program_left_s=0.0)
         ag2.step(obs, [])
-        assert ag2.ws.f.get('GAME') == 'dodge the blocks'
+        assert ag2.ws.f.get('GAME') == 'dodge the blocks' and ag2.ws.kb.facts
         print('ok')
     finally:
         for k, v in saved.items():
@@ -59,8 +64,26 @@ def test_pipeline():
             else: setattr(MANAGER, k, v)
 
 
+def test_knowledge_merge_memo_revert_and_score_attribution():
+    from lv.coach2 import Knowledge, score_changes, period_stats
+    kb = Knowledge()
+    kb.apply('REVIEW: too early | none | keep | first\nFACT: a | GUESS | the coin gives points | none\nMEMO: be brief', 10, 10)
+    kb.apply('REVIEW: progress | none | raise | score up\nFACT: a | SEEN | the coin gives points | +10 at 14 s\nMEMO: name the key', 40, 40)
+    assert kb.facts['a']['confirmed'] == 2 and kb.facts['a']['tag'] == 'SEEN' and kb.memo == ['name the key'] and kb.memo_prev == ['be brief']
+    kb.apply('REVIEW: worse | vague | sharpen | score fell', 70, 70)
+    kb.apply('REVIEW: worse | ignored | replace | score fell again\nREFUTE: a | the coin did not pay', 100, 100)
+    assert kb.memo == ['be brief'], 'two worse cards in a row put the memo back'
+    assert kb.facts['a']['status'] == 'refuted' and 'KNOWN' not in ' '.join(kb.player_rows())
+    rec = [dict(t=t, cmd=f'hold Mouse {t} 5', change=1, result='the picture changed', see='aim at the coin') for t in range(0, 10)]
+    sc = score_changes([(2, '100'), (6, '120'), (9, '120')], rec)
+    assert len(sc) == 1 and '+20' in sc[0] and 'hold Mouse N N' in sc[0], sc
+    assert 'FOLLOWED 100%' in period_stats(rec, 0, 10, 'aim at the coin first', [(2, '100'), (9, '120')])
+    print('knowledge ok')
+
+
 if __name__ == '__main__':
     test_pipeline()
+    test_knowledge_merge_memo_revert_and_score_attribution()
 
 
 def test_slow_reply_and_gpu():
