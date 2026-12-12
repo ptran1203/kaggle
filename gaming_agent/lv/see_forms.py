@@ -11,7 +11,8 @@ repeats inputs that did nothing; it reads a button from the brief that is no lon
   locate       box of numbers for me and for the goal, then the move        (aim: a range between + marks instead of one guessed round number; navigation: a direction from two boxes)
   screen_first only what is visible; things named by the brief but not on screen are gone  (stops clicking a PLAY button that left the screen)
   plan2        state, then the next two steps, act on the first             (look ahead in multi-step games: dig then build)
-  rule_first   name the coach/brief rule that applies, then the target      (the actor barely overlaps with the coach block: makes it read it)"""
+  rule_first   name the coach/brief rule that applies, then the target      (the actor barely overlaps with the coach block: makes it read it)
+  decide       ONE goal and ONE blocker by direction word (numbers only for what it clicks or aims at), did the last input work?, then the move   (the plain form let the model list five things with coordinates and repeat an input that did nothing 17 times)"""
 from dataclasses import dataclass
 
 TEXT = "[a-zA-Z0-9 ,.:'()/%+-]"          # free text inside a field: no | ; = > so the fields and the command separators stay unambiguous
@@ -69,6 +70,14 @@ FORMS = {
         'NOW: <the ONE thing on the screen you act on, where it is (for what you will aim at, two numbers from the grid), and the move>". ' + GRID + ' '
         'Line 2: "ACT: <ONE line of commands that does exactly that move>".',
         _tail('root ::= "RULE: " rule " | NOW: " now "\\n" "ACT: " program', "rule ::= " + TEXT + "{1,80}", "now ::= " + TEXT + "{1,150}"), 100),
+    'decide': Form(
+        'Reply with exactly two lines. Line 1 starts with SEE: and has four parts in this order: "GO <the ONE thing you go for, by its look> <where: top, bottom, left, right, top-left, top-right, bottom-left, bottom-right or centre> | '
+        'BLOCK <the ONE thing that blocks or hurts you, by its look, then where, or none> | LAST <moved or nothing: did your newest input change the screen?> | SO <your move>, because <what it changes>". '
+        'Do not list what is on the screen and write no numbers, except when you will click or aim at something: then add " at X Y" (two numbers from the grid) after its place. '
+        'If LAST is nothing, SO must be a different kind of input. ' + GRID + ' Line 2: "ACT: <ONE line of commands that does exactly that move>".',
+        _tail('root ::= "GO " go " | BLOCK " blk " | LAST " last " | SO " so "\\n" "ACT: " program', 'go ::= what " " where aim', 'blk ::= "none" | what " " where',
+              "what ::= [a-zA-Z '-]{1,40}", 'where ::= "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top" | "bottom" | "left" | "right" | "centre"',
+              'aim ::= (" at " num " " num)?', 'last ::= "moved" | "nothing"', "so ::= [a-zA-Z ,.'()/%+-]{1,100}", 'num ::= [0-9]{1,3}'), 90),
     'v2fields': Form(
         'Reply with exactly two lines. Line 1 (the reply starts right after "SEE: ", do not write SEE again) has six fields in this order, separated by "; ": '
         'SCREEN <play, menu, over or stuck>; ME <how the player looks and where it is, as x and y from the grid, or not found>; GOAL <the ONE thing you go for, where (x and y), and the direction and distance from ME, for example up-right about 110>; '

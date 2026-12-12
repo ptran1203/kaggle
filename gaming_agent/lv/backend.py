@@ -41,8 +41,8 @@ printable ::= [a-zA-Z0-9!?.,_+-] [a-zA-Z0-9 !?.,_+-]{0,29}
 SEE_TAIL = (
     'root ::= seen "\\n" "ACT: " program\n'
     "seen ::= [a-zA-Z0-9 ,.:'()/%+-]{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}\n")
-# GGA_SEE_FORM=<name>: the medium SEE line takes another shape (lv/see_forms.py); low and high effort keep the plain SEE line
-SEE_FORM = os.environ.get("GGA_SEE_FORM", "")
+# GGA_SEE_FORM=<name>: the medium SEE line takes another shape (lv/see_forms.py); default "decide"; GGA_SEE_FORM= (empty) = the old plain line; low and high effort keep the plain SEE line
+SEE_FORM = os.environ.get("GGA_SEE_FORM", "decide")
 _see_forms.get(SEE_FORM)                                  # a typo in the name stops here, it does not run the plain form
 SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (_see_forms.get(SEE_FORM).tail if SEE_FORM else SEE_TAIL)
 # actor effort levels: (characters allowed in the SEE line, extra tokens for it); med is the long-standing default

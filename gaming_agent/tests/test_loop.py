@@ -213,7 +213,8 @@ def test_prompts_name_directions_by_the_screen():
     for name, text in (('coach', coach.SYSTEM_COACH), ('see med', actor._SEE_MED), ('see high', actor._SEE_HIGH)):
         assert 'never north, south, east or west' in text, name
         assert 'top' in text and 'bottom' in text, name
-    assert 'never a list of what is on screen' in actor._SEE_MED and 'because <what it changes>' in actor._SEE_MED and 'ONE thing' in actor._SEE_MED, 'the SEE form names one target and one threat, then the move and why'
+    assert 'never a list of what is on screen' in actor._SEE_PLAIN and 'because <what it changes>' in actor._SEE_PLAIN and 'ONE thing' in actor._SEE_PLAIN, 'the plain SEE line names one target and one threat, then the move and why'
+    assert 'ONE thing you go for' in actor._SEE_MED and 'ONE thing that blocks or hurts you' in actor._SEE_MED and 'Do not list what is on the screen' in actor._SEE_MED, 'the default decide form: one goal, one blocker, no list'
     assert 'name only those things' not in actor._SEE_MED + actor._SEE_HIGH, 'telling the actor to name the things the coach lists makes it list them all (kaggle_42)'
     assert '(x,y)' not in actor._SEE_MED + actor._SEE_HIGH + actor._SEE_LOW, 'a placeholder pattern gets copied word for word'
     assert 'Route:' in actor._SEE_HIGH
@@ -592,7 +593,8 @@ def test_see_forms_grammar_prompt_lead_and_reply_parse():
               'screen_first': 'the green block left of the tunnel at 250 515, a wall on the right' + chr(10) + 'ACT: click 250 515',
               'plan2': 'tunnel end at 250 515 | PLAN: first dig the block, then build' + chr(10) + 'ACT: click 250 515',
               'v2fields': 'SCREEN play; ME green figure at x 630 y 745; GOAL battery at x 710 y 660, up-right about 110; HURT none; SO tap ArrowUp; EXPECT GOAL distance shrinks' + chr(10) + 'ACT: tap ArrowUp',
-              'rule_first': 'RULE: dig toward the east | NOW: the block at x 250 y 515, dig it' + chr(10) + 'ACT: click 250 515'}
+              'rule_first': 'RULE: dig toward the east | NOW: the block at x 250 y 515, dig it' + chr(10) + 'ACT: click 250 515',
+              'decide': 'GO the blue stairs right | BLOCK a red bat top-left | LAST nothing | SO tap ArrowDown instead, because the wall is in the way' + chr(10) + 'ACT: tap ArrowDown'}
     assert set(sample) == set(F.FORMS)
     for name, reply in sample.items():
         assert parse_program(reply), name
