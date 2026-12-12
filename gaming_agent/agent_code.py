@@ -20,7 +20,9 @@ sys.path.insert(0, str(HERE))
 from agent_lv import Agent as BaseAgent  # noqa: E402  (general agent: starts games, handles menus)
 from gga.protocol import Action  # noqa: E402
 from lv import core as C  # noqa: E402
-from lv import scene as S  # noqa: E402
+from lv import scene as S1  # noqa: E402
+from lv import scene2 as S2  # noqa: E402
+S = S2 if os.environ.get("GGA_SCENE", "1") == "2" else S1        # GGA_SCENE=2: the blob finder that merges sprites, drops tile patterns and marks what moved
 from lv.backend import MANAGER, STOPS, TIMINGS, action_prefix, server_json  # noqa: E402
 
 LOG = Path(os.environ.get("GGA_LOGDIR") or HERE / "logs") / "code_policies.log"   # Kaggle: the run folder (the dataset is read-only)
