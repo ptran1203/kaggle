@@ -1,0 +1,82 @@
+"""Offline tests of agent_code.py (the model writes a control policy): the reply budget and the idle-policy rewrite.
+Run from gaming_agent/:  python tests/test_code_policy.py"""
+import os
+import sys
+import types
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_loop  # noqa: F401  (sets up the import paths, the fake harness package and the env)
+from PIL import Image
+
+import agent_code as AC
+
+import tempfile
+from pathlib import Path
+AC.LOG = Path(tempfile.mkdtemp()) / 'code_policies.log'          # the tests must not write into logs/
+
+
+def test_a_reply_cut_by_the_budget_is_asked_again_with_more_room():
+    budgets = []
+
+    def fake(path, body, timeout=60):
+        budgets.append(body['n_predict'])
+        cut = body['n_predict'] < 4800
+        return {'content': '    return []' if not cut else '    keys = [', 'stop_type': 'limit' if cut else 'word'}
+    old = AC.server_json, AC.action_prefix
+    AC.server_json, AC.action_prefix = fake, (lambda *a, **k: 'prompt')
+    try:
+        code = AC.ask_model('sys', 'text', Image.new('RGB', (64, 64)))
+    finally:
+        AC.server_json, AC.action_prefix = old
+    assert budgets == [2400, 4800], budgets
+    assert code.endswith('return []') and AC.compile_policy(code)(types.SimpleNamespace(blobs=[])) == []
+    budgets.clear()
+    AC.server_json, AC.action_prefix = (lambda p, b, timeout=60: (budgets.append(b['n_predict']), {'content': 'x', 'stop_type': 'limit'})[1]), (lambda *a, **k: 'p')
+    try:
+        AC.ask_model('sys', 'text', Image.new('RGB', (64, 64)))
+    finally:
+        AC.server_json, AC.action_prefix = old
+    assert budgets == [2400, 4800], 'the budget stops at the maximum'
+
+
+def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once():
+    written = []
+    good = "def policy(scene):\n    return ['ArrowRight']"
+
+    def fake_write(text, image, trace, tries=3, end_image=None):
+        written.append(text)
+        return good, AC.compile_policy(good), 0
+    old = AC.write_policy
+    AC.write_policy = fake_write
+    agent = AC.Agent.__new__(AC.Agent)                      # not __init__: it starts the model server
+    agent.pool = AC.ThreadPoolExecutor(1)
+    agent.reset_game()
+    agent.base = types.SimpleNamespace(general=None, step=lambda obs, tools: AC.Action('sequence', {'steps': [{'keys': [], 'duration_ms': 200}]}))     # no model: the general agent is a stub
+    try:
+        info = {'description': 'Dodge.', 'controls': 'Arrows.', 'width': test_loop.W, 'height': test_loop.H, 'game_id': 'fake', 'title': 'fake', 'genre': 'x'}
+        idle = "def policy(scene):\n    return []"
+        agent.policy, agent.code = AC.compile_policy(idle), idle
+        agent.key = (info['game_id'], info['description'])
+        agent.want_rewrite = False
+        keys_seen, t = [], 0.0
+        for i in range(120):
+            jpg = test_loop.frame(i)
+            obs = types.SimpleNamespace(image=jpg, elapsed_s=t, info=info, frames=[(t, jpg)], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
+            a = agent.step(obs, [])
+            if agent.pending is not None:
+                agent.pending.result(10)
+            keys_seen.append(a.params['steps'][0]['keys'] if a.tool == 'sequence' and a.params.get('steps') else None)
+            t = round(t + 0.2, 3)
+        assert written, 'no rewrite was asked'
+        assert 'pressed no key in' in written[0] and 'return []' in written[0], written[0][-500:]
+        assert agent.policy is not None and agent.code == good, 'the rewritten policy plays at once'
+        assert ['ArrowRight'] in keys_seen, 'the new policy pressed keys in the same attempt'
+        assert len(written) <= 3, 'rewrites are capped'
+    finally:
+        AC.write_policy = old
+
+
+if __name__ == '__main__':
+    test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
+    test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
+    print('ok')

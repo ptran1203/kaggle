@@ -26,6 +26,10 @@ from lv.backend import MANAGER, STOPS, TIMINGS, action_prefix, server_json  # no
 LOG = Path(os.environ.get("GGA_LOGDIR") or HERE / "logs") / "code_policies.log"   # Kaggle: the run folder (the dataset is read-only)
 ATTEMPT_MAX_S = float(os.environ.get("GGA_ATTEMPT_MAX_S", 60))   # a game without death (asteroid) is cut into attempts of this length so arms still rotate
 MIN_ATTEMPT_S = 2.0       # an attempt shorter than this is ignored
+POLICY_TOKENS = int(os.environ.get("GGA_POLICY_TOKENS", 2400))        # reply budget for the policy code: a cut-off function does not compile (runs 017/019 lost most policies at 700)
+POLICY_TOKENS_MAX = int(os.environ.get("GGA_POLICY_TOKENS_MAX", 4800))  # a reply that still hits the budget is asked again with double, up to this
+IDLE_MAX = 0.8            # a policy that presses nothing in this share of its steps (after IDLE_MIN_STEPS) is rewritten during the attempt
+IDLE_MIN_STEPS = 25
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
@@ -67,8 +71,14 @@ def ask_model(system, text, image):
     b64 = base64.b64encode(buf.getvalue()).decode()
     t0 = time.time()
     prefix = action_prefix(system, text, MANAGER.marker, 1, lead="```python\ndef policy(scene):\n")
-    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0.2,
-                                        n_predict=1400, cache_prompt=False, stop=["```"] + STOPS), timeout=240)
+    budget = POLICY_TOKENS
+    while True:
+        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0.2,
+                                            n_predict=budget, cache_prompt=False, stop=["```"] + STOPS), timeout=240)
+        if r.get("stop_type") != "limit" or budget >= POLICY_TOKENS_MAX:      # a reply cut by the budget is not code: ask again with more room
+            break
+        log(f"[policy reply cut at {budget} tokens, asking again with {min(POLICY_TOKENS_MAX, budget * 2)}]")
+        budget = min(POLICY_TOKENS_MAX, budget * 2)
     TIMINGS["policy"].append(time.time() - t0)
     return "def policy(scene):\n" + r["content"].rstrip()
 
@@ -178,6 +188,8 @@ class Agent:
         self.candidate, self.fails, self.score_n0 = None, 0, 0   # newest policy rewrite (trial), failed writes
         self.arm = ARMS[0]
         self.used_policy = False
+        self.idle_rewrites = 0
+        self.pol_steps, self.pol_idle, self.idle_asked, self.last_share = 0, 0, False, None   # ledger of the running attempt: policy steps, steps that pressed nothing
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
         C.MEMORY = ""
         self.rng = random.Random(0)
@@ -232,6 +244,7 @@ class Agent:
     def start_attempt(self):
         self.arm = self.pick_arm()
         self.used_policy = False
+        self.pol_steps, self.pol_idle, self.idle_asked = 0, 0, False
         self.ops = collections.Counter()
         g = self.base.general
         self.score_n0 = len(g.scores) if g is not None else 0
@@ -292,7 +305,9 @@ class Agent:
         summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}" for a, v in rewards.items() if v}
         if self.arm == "code" and self.code:
             self.history.append((self.code, round(survived, 1), self.policy))
-        log(f"[attempt] arm={self.arm} survived {survived:.1f}s score={score} | reward={'score' if use_score else 'survival'} {summary}")
+        self.last_share = self.pol_idle / self.pol_steps if self.pol_steps else None
+        idle = f" idle={100 * self.last_share:.0f}%" if self.last_share is not None else ""
+        log(f"[attempt] arm={self.arm} survived {survived:.1f}s score={score}{idle} | reward={'score' if use_score else 'survival'} {summary}")
         if self.arm == "code" and self.candidate is None and self.fails < 3:
             self.want_rewrite = True
 
@@ -308,8 +323,15 @@ class Agent:
             text.append(f"Your best policy so far ran {secs} s before the attempt ended (the last attempt ran {last} s, "
                         f"{len(self.history)} attempts). The best one was:" + chr(10) + "```python" + chr(10) + code + chr(10) + "```")
             text.append("Write an improved version: fix what likely went wrong (wrong blob chosen as the player, wrong direction, too slow to avoid hazards).")
+        elif self.idle_asked and self.code:                      # the first policy, found idle while the attempt runs
+            text.append("The policy you wrote is:" + chr(10) + "```python" + chr(10) + self.code + chr(10) + "```")
+            text.append("Write an improved version.")
         else:
             text.append("Write the policy now.")
+        share = self.pol_idle / self.pol_steps if self.idle_asked and self.pol_steps else self.last_share
+        if share is not None and share >= IDLE_MAX:
+            text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target in the blob list. "
+                        "Pick the player by what it does (it moves when keys are pressed) or by size and position, and always return some key.")
         small = img.copy(); small.thumbnail((768, 480))
         end = None
         if self.history and self.last_img is not None:
@@ -320,8 +342,10 @@ class Agent:
         if self.pending is not None and self.pending.done():
             try:
                 code, fn, tries = self.pending.result()
-                if self.policy is None:
+                if self.policy is None or self.idle_asked:          # a first policy, or the replacement of an idle one: play it now
                     self.policy, self.code = fn, code
+                    if self.idle_asked:
+                        self.idle_asked, self.pol_steps, self.pol_idle = False, 0, 0
                 else:
                     self.candidate = (code, fn)                 # played for one attempt as a trial, then the best is kept
                 self.errors, self.fails = 0, 0
@@ -363,6 +387,13 @@ class Agent:
                                                scn["w"], scn["h"])
                 self.last_keys = keys
                 self.used_policy = True
+                self.pol_steps += 1
+                self.pol_idle += 0 if (keys or buttons or aim) else 1
+                if (self.pol_steps >= IDLE_MIN_STEPS and self.pol_idle >= IDLE_MAX * self.pol_steps and not self.idle_asked
+                        and self.pending is None and self.candidate is None and self.fails < 3 and self.idle_rewrites < 3):
+                    self.idle_rewrites += 1
+                    self.idle_asked, self.want_rewrite = True, True       # rewrite now, from this frame, not after the attempt ends
+                    log(f"[policy idle] it pressed nothing in {self.pol_idle} of {self.pol_steps} steps")
                 cmd = "hold " + "+".join(keys + [b.title() + "Mouse" for b in buttons]) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
                 self.note_cmd(cmd)
                 step = {"keys": keys, "buttons": buttons, "duration_ms": 200}
