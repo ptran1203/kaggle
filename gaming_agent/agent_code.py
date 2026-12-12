@@ -150,10 +150,37 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         if problem is None:
             return code, fn, i
         log(f"[policy try {i + 1} failed] {problem}")
+        save_policy(code, f"REJECTED (try {i + 1}): {problem}", "rejected")
         nl = chr(10)
         msg = (text + nl + nl + "Your previous answer:" + nl + "```python" + nl + code + nl + "```" + nl
                + f"Problem: {problem}." + nl + "Write the complete corrected function, kept short (under 50 lines).")
     raise ValueError(problem)
+
+
+POLICY_DIR = LOG.parent / "policies"     # every written policy as a .py file next to the log (the run folder on Kaggle), rejected ones too
+FILES = {"game": "game", "n": 0}         # game tag and a running number for the file names
+
+
+def save_policy(code, header, kind="policy"):
+    """Write a policy to policies/<kind>_<game>_<n>.py with a comment header; returns the path (None when the folder cannot be written)."""
+    FILES["n"] += 1
+    path = POLICY_DIR / f"{kind}_{FILES['game']}_{FILES['n']:02d}.py"
+    try:
+        POLICY_DIR.mkdir(parents=True, exist_ok=True)
+        path.write_text("# " + header.replace(chr(10), " ") + chr(10) + code.rstrip() + chr(10), encoding="utf8")
+        return path
+    except OSError:
+        return None
+
+
+def note_file(path, line):
+    """Append a result line to a saved policy file."""
+    if path is not None:
+        try:
+            with path.open("a", encoding="utf8") as f:
+                f.write("# " + line + chr(10))
+        except OSError:
+            pass
 
 
 def log(msg):
@@ -188,7 +215,7 @@ class Agent:
         self.candidate, self.fails, self.score_n0 = None, 0, 0   # newest policy rewrite (trial), failed writes
         self.arm = ARMS[0]
         self.used_policy = False
-        self.idle_rewrites = 0
+        self.idle_rewrites, self.files = 0, {}                 # files: policy code -> the .py file it was saved to
         self.pol_steps, self.pol_idle, self.idle_asked, self.last_share = 0, 0, False, None   # ledger of the running attempt: policy steps, steps that pressed nothing
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
         C.MEMORY = ""
@@ -305,6 +332,8 @@ class Agent:
         summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}" for a, v in rewards.items() if v}
         if self.arm == "code" and self.code:
             self.history.append((self.code, round(survived, 1), self.policy))
+            note_file(self.files.get(self.code), f"attempt {len(self.attempts)}: survived {survived:.1f}s score={score}"
+                      + (f" idle={100 * self.pol_idle / self.pol_steps:.0f}%" if self.pol_steps else ""))
         self.last_share = self.pol_idle / self.pol_steps if self.pol_steps else None
         idle = f" idle={100 * self.last_share:.0f}%" if self.last_share is not None else ""
         log(f"[attempt] arm={self.arm} survived {survived:.1f}s score={score}{idle} | reward={'score' if use_score else 'survival'} {summary}")
@@ -349,7 +378,8 @@ class Agent:
                 else:
                     self.candidate = (code, fn)                 # played for one attempt as a trial, then the best is kept
                 self.errors, self.fails = 0, 0
-                log(f"[new policy #{len(self.history) + 1}, accepted after {tries + 1} tries]\n{code}\n")
+                self.files[code] = save_policy(code, f"accepted after {tries + 1} tries, written at attempt {len(self.attempts) + 1}")
+                log(f"[new policy #{len(self.history) + 1}, accepted after {tries + 1} tries -> {getattr(self.files[code], 'name', 'not saved')}]\n{code}\n")
             except Exception as e:
                 self.fails += 1
                 log(f"[policy rejected, {self.fails} in a row] {repr(e)[:200]}")
@@ -361,6 +391,7 @@ class Agent:
         key = info.get("game_id"), info.get("description")
         if key != self.key:
             self.reset_game(); self.key = key; self.want_rewrite = True
+            FILES["game"] = re.sub(r"[^A-Za-z0-9]+", "_", str(info.get("game_id") or "game"))[:30]; FILES["n"] = 0
         img = Image.open(io.BytesIO(obs.image)).convert("RGB")
         el = obs.elapsed_s
         alive = self._alive(img, el)

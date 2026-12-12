@@ -12,7 +12,8 @@ import agent_code as AC
 
 import tempfile
 from pathlib import Path
-AC.LOG = Path(tempfile.mkdtemp()) / 'code_policies.log'          # the tests must not write into logs/
+_tmp = Path(tempfile.mkdtemp())
+AC.LOG, AC.POLICY_DIR = _tmp / 'code_policies.log', _tmp / 'policies'          # the tests must not write into logs/
 
 
 def test_a_reply_cut_by_the_budget_is_asked_again_with_more_room():
@@ -76,7 +77,33 @@ def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_repla
         AC.write_policy = old
 
 
+def test_every_policy_is_saved_as_a_file_with_its_result_and_rejected_ones_too():
+    import shutil
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    AC.FILES.update(game='fake', n=0)
+    broken = 'def policy(scene):\n    keys = ['
+    good = "def policy(scene):\n    return ['ArrowLeft']"
+    replies = [broken, good]
+    old = AC.ask_model, AC.see_line
+    AC.ask_model, AC.see_line = (lambda system, text, image: replies.pop(0)), (lambda image, q: 'a line')
+    try:
+        code, fn, tries = AC.write_policy('brief', Image.new('RGB', (64, 64)), [], tries=3)
+    finally:
+        AC.ask_model, AC.see_line = old
+    assert tries == 1 and code == good
+    names = sorted(f.name for f in AC.POLICY_DIR.iterdir())
+    assert names == ['rejected_fake_01.py'], names
+    text = (AC.POLICY_DIR / names[0]).read_text()
+    assert text.startswith('# REJECTED (try 1): it does not compile') and 'keys = [' in text
+    path = AC.save_policy(good, 'accepted after 2 tries')
+    AC.note_file(path, 'attempt 1: survived 12.3s score=None idle=0%')
+    text = path.read_text()
+    assert path.name == 'policy_fake_02.py' and text.splitlines()[0] == '# accepted after 2 tries' and text.splitlines()[-1].startswith('# attempt 1: survived 12.3s')
+    compile(text, 'policy_fake_02.py', 'exec')                       # the file is a valid Python file
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
+    test_every_policy_is_saved_as_a_file_with_its_result_and_rejected_ones_too()
     print('ok')
