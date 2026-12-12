@@ -13,6 +13,7 @@ repeats inputs that did nothing; it reads a button from the brief that is no lon
   plan2        state, then the next two steps, act on the first             (look ahead in multi-step games: dig then build)
   rule_first   name the coach/brief rule that applies, then the target      (the actor barely overlaps with the coach block: makes it read it)
   decide       ONE goal and ONE blocker by direction word (numbers only as "at X Y" for what it clicks or aims at), then the move   (the plain form let the model list five things with coordinates; a LAST moved/nothing field was dropped: the model said moved 89% of the time)"""
+import os
 from dataclasses import dataclass
 
 TEXT = "[a-zA-Z0-9 ,.:'()/%+-]"          # free text inside a field: no | ; = > so the fields and the command separators stay unambiguous
@@ -30,6 +31,11 @@ class Form:
 
 def _tail(*rules):
     return ''.join(r + '\n' for r in rules)
+
+# decide: the token budget is GGA_SEE_TOKENS (backend.py reads the same setting); the word limits told to the model follow from it, so a bigger budget lets it write more
+DECIDE_TOKENS = int(os.environ.get('GGA_SEE_TOKENS') or 80)
+DECIDE_THING_WORDS = max(3, DECIDE_TOKENS // 16)      # 80 tokens -> 5 words for GO and for BLOCK
+DECIDE_SO_WORDS = max(8, DECIDE_TOKENS // 5)          # 80 tokens -> 16 words for SO
 
 
 FORMS = {
@@ -73,11 +79,12 @@ FORMS = {
     'decide': Form(
         'Reply with exactly two lines. Line 1 starts with SEE: and has three parts in this order: "GO <the ONE thing you go for, by its look> <where: top, bottom, left, right, top-left, top-right, bottom-left, bottom-right or centre> | '
         'BLOCK <the ONE thing that blocks or hurts you, by its look, then where, or none> | SO <your move>, because <what it changes>". '
+        'Keep it short: the thing in GO and in BLOCK at most %d words each, SO at most %d words. ' % (DECIDE_THING_WORDS, DECIDE_SO_WORDS) +
         'Do not list what is on the screen. Write no numbers, except when you will click or aim at something (or must say where a blocker is to click around it): then add " at X Y" (two numbers from the grid) right after its place. '
         'If your recent inputs say the newest one changed nothing, SO must be a different kind of input. ' + GRID + ' Line 2: "ACT: <ONE line of commands that does exactly that move>".',
         _tail('root ::= "GO " go " | BLOCK " blk " | SO " so "\\n" "ACT: " program', 'go ::= what " " where aim', 'blk ::= "none" | what " " where aim',
-              "what ::= [a-zA-Z '-]{1,40}", 'where ::= "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top" | "bottom" | "left" | "right" | "centre"',
-              'aim ::= (" at " num " " num)?', "so ::= [a-zA-Z ,.'()/%+-]{1,100}", 'num ::= [0-9]{1,3}'), 80),
+              "what ::= [a-zA-Z '-]{1,%d}" % (DECIDE_THING_WORDS * 8), 'where ::= "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top" | "bottom" | "left" | "right" | "centre"',
+              'aim ::= (" at " num " " num)?', "so ::= [a-zA-Z ,.'()/%%+-]{1,%d}" % int(DECIDE_SO_WORDS * 6.25), 'num ::= [0-9]{1,3}'), DECIDE_TOKENS),
     'v2fields': Form(
         'Reply with exactly two lines. Line 1 (the reply starts right after "SEE: ", do not write SEE again) has six fields in this order, separated by "; ": '
         'SCREEN <play, menu, over or stuck>; ME <how the player looks and where it is, as x and y from the grid, or not found>; GOAL <the ONE thing you go for, where (x and y), and the direction and distance from ME, for example up-right about 110>; '

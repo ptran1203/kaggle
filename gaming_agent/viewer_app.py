@@ -16,7 +16,7 @@ from lv.draw_actions import ActionOverlay
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
 PIC_W = 520         # width in px of each picture in the call player
-SHOW_VIDEO = False   # videos are switched off for now (see MAKE_VIDEOS in fetch_run.py)
+SHOW_VIDEO = True    # the run's mp4 under the summary (rendered by fetch_run.py / make_video.py; MAKE_VIDEOS in fetch_run.py)
 TAGS = ["SEE", "SCREEN", "SCORE", "LEARNED", "PLAN", "ACT"]
 st.set_page_config(page_title="GGA run viewer", layout="wide")
 
@@ -94,7 +94,7 @@ if st.sidebar.button("Download newest notebook output"):
     dest = RUNS / f"kaggle_{n}"; dest.mkdir(parents=True)
     bar = st.sidebar.progress(0.0, text=f"downloading to {dest.name} ...")
     fetch_run.download(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"downloading {dest.name}: {tx}"))
-    fetch_run.make_videos(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"rendering videos: {tx}"))  # no-op while MAKE_VIDEOS is False
+    fetch_run.make_videos(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"rendering videos: {tx}"))
     bar.progress(1.0, text="scoring and logging to experiments.csv ...")
     fetch_run.log_download(dest)
     bar.empty()
@@ -128,8 +128,9 @@ c2.metric("best score read", df["score"].dropna().max() if df["score"].notna().a
 c3.metric("frames saved", "yes" if zf else "no (run with frames=True)")
 
 video = exp / "videos" / f"{run.name}.mp4"
+have_video = video.exists() and video.stat().st_size > 10_000          # not the empty stub an interrupted render leaves
 calls_file = run / "calls.json"
-if SHOW_VIDEO and not video.exists() and zf and calls_file.exists():
+if SHOW_VIDEO and not have_video and zf and calls_file.exists():
     if st.button("make video (real time mp4, needs ffmpeg, takes a minute or two)"):
         import make_video
         video.parent.mkdir(exist_ok=True)
@@ -137,7 +138,7 @@ if SHOW_VIDEO and not video.exists() and zf and calls_file.exists():
         make_video.video(run, video, progress=lambda fr, tx: vbar.progress(min(1.0, fr), text=f"rendering: {tx}"))
         vbar.empty()
         st.rerun()
-if SHOW_VIDEO and video.exists():
+if SHOW_VIDEO and have_video:
     st.video(str(video))
 elif SHOW_VIDEO and not zf:
     st.caption("no frames.zip in this run (run with frames=True to get a video)")
