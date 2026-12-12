@@ -162,6 +162,24 @@ def gpu_check(log_text, min_used_mib=4000):
         raise RuntimeError(f"model not on the GPU: only {used} MiB of GPU memory in use after the server started")
 
 
+def speed_check(min_tps=5.0):
+    """After the server is up: two short text requests (the first warms it up), then the second one's own timings from the server. Prints decode and prompt tokens/s and raises
+    below min_tps, so a model that sits in GPU memory but computes slowly (crawling for a whole run) stops here with the numbers. Returns the decode tokens/s (None if unknown)."""
+    try:
+        r = None
+        for _ in range(2):
+            r = server_json("/completion", dict(prompt="Count: 1, 2, 3, 4, 5,", n_predict=48, temperature=0, cache_prompt=False), timeout=240)
+        t = (r or {}).get("timings") or {}
+        tps, pps = t.get("predicted_per_second"), t.get("prompt_per_second")
+    except Exception as e:
+        print("speed check: failed to run:", repr(e)[:160], flush=True)
+        return None
+    print(f"speed check: decode {tps if tps is None else round(tps, 1)} tokens/s, prompt {pps if pps is None else round(pps)} tokens/s (a stop below {min_tps} tokens/s)", flush=True)
+    if tps is not None and tps < min_tps:
+        raise RuntimeError(f"server too slow: {tps:.1f} tokens/s decoding (a model that is loaded but not computing on the GPU?). See its server log and nvidia-smi.")
+    return tps
+
+
 def server_json(path, body=None, timeout=60):
     encoded = None if body is None else json.dumps(body).encode()
     req = urllib.request.Request(ADDRESS + path, data=encoded, headers={"Content-Type": "application/json"})

@@ -219,8 +219,10 @@ def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling", port=PORT
                 PROC, CURRENT = proc, model
                 globals()['CURRENT_PAR'] = parallel
             print(f"{model} vision server ready on :{port}", flush=True)
-            from lv.backend import gpu_check
+            from lv.backend import gpu_check, speed_check
             gpu_check(log_path.read_text(errors="replace"))               # the weights must be on the GPU, or stop now instead of crawling for the whole run
+            if port == PORT:
+                speed_check()                                              # and the measured speed must be real (tokens/s printed in the log)
             return proc
         time.sleep(0.5)
     raise TimeoutError(log_path.read_text(errors="replace")[-9000:])
