@@ -321,14 +321,15 @@ class VisualBackend:
     def _warm(self):
         """One throw-away request with a picture before the game: the first request after a start is far slower (kernels, vision tower, grammar); it must not be charged to the game's first move."""
         from PIL import Image
-        t0 = time.time()
-        try:
-            prefix = action_prefix("You play a game.", "Say OK.", self.marker, 1, lead="SEE: ")
-            server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[_b64(Image.new("RGB", (640, 400), (90, 90, 90)))]),
-                                            grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=8, cache_prompt=False), timeout=900)
-            print(f"warm-up request took {time.time() - t0:.1f} s", flush=True)
-        except Exception as e:
-            print(f"warm-up failed after {time.time() - t0:.1f} s: {e!r}"[:200], flush=True)
+        for label, frames in (("text only", []), ("with a picture", [_b64(Image.new("RGB", (640, 400), (90, 90, 90)))]), ("with a second picture", [_b64(Image.new("RGB", (640, 400), (60, 120, 90)))])):
+            t0 = time.time()
+            try:
+                prefix = action_prefix("You play a game.", "Say OK.", self.marker, len(frames), lead="SEE: ")
+                server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=frames), grammar=_GRAMMARS[1], temperature=0, top_k=1, n_predict=8, cache_prompt=False), timeout=900)
+                print(f"warm-up request {label}: {time.time() - t0:.1f} s", flush=True)
+            except Exception as e:
+                print(f"warm-up request {label} failed after {time.time() - t0:.1f} s: {e!r}"[:200], flush=True)
+                break
 
     def stop(self):
         if self.proc is not None and self.proc.poll() is None:
