@@ -200,7 +200,7 @@ def test_coach_prompt_format_lines_are_all_read_by_the_parser():
     from lv import core
     fmt = core.SYSTEM_COACH[core.SYSTEM_COACH.index('Reply in exactly this format'):]
     asked = re.findall(r'(?m)^([A-Z]+):', fmt)
-    parsed = set('EFFECT EFFECTS MOTION GAME CONTROLS OBJECTS LAYOUT PACE METRICS WORKS FAILS MOVE NEXT STRATEGY START AVOID WIN TEST SCORE'.split())
+    parsed = set('EFFECT EFFECTS MOTION GAME CONTROLS OBJECTS LAYOUT PACE METRICS WORKS FAILS MOVE NEXT STRATEGY BECAUSE START AVOID WIN TEST SCORE'.split())
     assert asked and set(asked) <= parsed, set(asked) - parsed
     assert asked[0] == 'GAME', 'the reply is prefilled with GAME:'
     assert asked.index('STRATEGY') < asked.index('START'), 'START after STRATEGY (STRATEGY must not carry it)'
