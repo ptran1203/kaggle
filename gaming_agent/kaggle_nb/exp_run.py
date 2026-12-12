@@ -19,41 +19,11 @@ def serve(code: Path, agent_file: str):
     GGAInferenceServer().run()
 
 
-def wait_flash(url="http://127.0.0.1:8001", minutes=25):
-    """Block until the SGLang server (started in the background by the notebook's flashnext cell) answers /health."""
-    import urllib.request
-    t0 = time.time()
-    while time.time() - t0 < minutes * 60:
-        try:
-            with urllib.request.urlopen(url + "/health", timeout=3) as r:
-                if r.status == 200:
-                    print(f"flash-next ready after {time.time() - t0:.0f}s of waiting", flush=True)
-                    return
-        except Exception:
-            pass
-        if int(time.time() - t0) % 60 < 3:
-            print(f"waiting for flash-next ... {time.time() - t0:.0f}s (log: /kaggle/working/serve.log)", flush=True)
-        time.sleep(3)
-    raise RuntimeError("flash-next server did not come up; see /kaggle/working/serve.log")
-
-
 def start_flash_planner(code: Path, memfrac=0.62):
-    """Qwen3.8-Flash-Next on SGLang as the COACH's server only (the actor stays on the llama-server). Starts it from flashnext_server.py in the
-    background (needs the Flash-Next weights / drafter / wheelhouse among the notebook inputs), waits until it answers and returns the URL
-    for GGA_PLANNER_URL. It is started FIRST and with a smaller GPU memory share (mem-fraction-static, default 0.94 = the whole card) so the
-    Inkling llama-server fits next to it. Does nothing if a server already answers on :8001."""
-    url = "http://127.0.0.1:8001"
-    try:
-        import urllib.request
-        with urllib.request.urlopen(url + "/health", timeout=3) as r:
-            if r.status == 200:
-                return url
-    except Exception:
-        pass
-    os.environ["GGA_FLASH_MEMFRAC"] = str(memfrac)
-    exec(compile((code / "flashnext_server.py").read_text(), "flashnext_server.py", "exec"), {"__name__": "flashnext_server"})
-    wait_flash(url)
-    return url
+    """Qwen3.8-Flash-Next on SGLang as the COACH's server only (the actor stays on the llama-server): lv/kserver.start_flashnext with a smaller GPU memory share
+    (mem-fraction-static, default 0.94 = the whole card) so the Inkling llama-server fits next to it. Started FIRST. Returns the URL for GGA_PLANNER_URL."""
+    from lv import kserver
+    return kserver.start_flashnext(memfrac)
 
 
 PUBLIC_GAMES = 4          # the practice games; a longer list is the full competition set
@@ -101,7 +71,8 @@ def main(code: Path, show=False, frames=False, **override):
             planner = None
         if model == "flashnext":
             sub["GGA_BACKEND"] = "flashnext"
-            wait_flash()
+            from lv import kserver
+            kserver.start_flashnext()
         elif sub.get("GGA_CONCURRENT", "1") == "1":                  # 2 slots so the actor plays while a plan is written
             from lv import kserver
             kserver.start_server(ctx=int(sub.get("GGA_CTX") or (16384 if sub.get("GGA_COACH_THINK", "0.7") else 8192)), model=model, parallel=2)   # actor and coach
@@ -129,9 +100,10 @@ def main(code: Path, show=False, frames=False, **override):
         if planner == "flashnext":                         # Flash-Next as the coach only: started first, smaller GPU share, actor stays on the llama-server below
             extra["GGA_PLANNER_URL"], extra["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
             planner = None
-        if model == "flashnext":                           # Qwen3.8-Flash-Next on SGLang, started by the notebook's server cell (flashnext_server.py)
+        if model == "flashnext":                           # Qwen3.8-Flash-Next on SGLang: started here (lv/kserver.start_flashnext runs flashnext_server.py) unless it already answers
             extra["GGA_BACKEND"] = "flashnext"
-            wait_flash()
+            from lv import kserver
+            kserver.start_flashnext()
         else:
             from lv import kserver
             kserver.start_server(ctx=int(extra.get("GGA_CTX") or (16384 if extra.get("GGA_COACH_THINK", "0.7") else 8192)), model=model, parallel=2 if extra.get("GGA_CONCURRENT", "1") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it

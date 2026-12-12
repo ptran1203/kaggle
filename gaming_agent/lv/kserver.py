@@ -3,6 +3,7 @@
 install_kit(): Playwright + Chromium from the competition kit (recipe of the host's starter notebooks).
 start_server(): llama.cpp `llama-server` with Inkling-2-Mini, from the public inputs used by lightningv08's
 notebook (dataset lightningv08/generalist-gaming-agent-artifacts + model paulter/inkling-2-mini-mirror).
+start_flashnext(): Qwen3.8-Flash-Next on SGLang (port 8001, from flashnext_server.py); start_server(model="flashnext") calls it.
 Both notebooks attach those inputs; nothing here runs locally on Windows.
 """
 import os, re, shutil, site, subprocess, sys, time, urllib.request, zipfile
@@ -103,10 +104,50 @@ def start_planner(model="qwen38_27b", ctx=16384, timeout_s=900):
     return f"http://127.0.0.1:{PLANNER_PORT}"
 
 
+FLASH_PORT = 8001
+FLASH_SCRIPT = next((p for p in (Path(__file__).resolve().parent.parent / "flashnext_server.py", Path(__file__).resolve().parent.parent / "kaggle_nb" / "flashnext_server.py") if p.is_file()),
+                    Path(__file__).resolve().parent.parent / "flashnext_server.py")      # shipped next to lv/ in the code dataset
+
+
+def _flash_healthy():
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{FLASH_PORT}/health", timeout=3) as r:
+            return r.status == 200
+    except Exception:
+        return False
+
+
+def start_flashnext(memfrac=None, timeout_min=25):
+    """Qwen3.8-Flash-Next on SGLang (OpenAI-compatible, port FLASH_PORT): started in the background by running flashnext_server.py (needs its weights, drafter and
+    wheelhouse among the notebook inputs), then wait until /health answers. Does nothing if it already answers. A llama-server on PORT is stopped first (SGLang takes the
+    whole card unless memfrac, its GPU share, is smaller). Sets GGA_BACKEND so the agent in this process talks to it. Returns the URL."""
+    url = f"http://127.0.0.1:{FLASH_PORT}"
+    os.environ["GGA_BACKEND"] = "flashnext"
+    if _flash_healthy():
+        return url
+    if _healthy():
+        stop_server()
+    if memfrac is not None:
+        os.environ["GGA_FLASH_MEMFRAC"] = str(memfrac)
+    exec(compile(FLASH_SCRIPT.read_text(encoding="utf-8"), "flashnext_server.py", "exec"), {"__name__": "flashnext_server"})
+    t0 = time.monotonic()
+    while time.monotonic() - t0 < timeout_min * 60:
+        if _flash_healthy():
+            print(f"flash-next (SGLang) server ready on :{FLASH_PORT} after {time.monotonic() - t0:.0f} s", flush=True)
+            return url
+        if int(time.monotonic() - t0) % 60 < 3:
+            print(f"waiting for flash-next ... {time.monotonic() - t0:.0f} s (log: /kaggle/working/serve.log)", flush=True)
+        time.sleep(3)
+    raise RuntimeError("flash-next server did not come up; see /kaggle/working/serve.log")
+
+
 def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling", port=PORT):
-    """Start (or switch to) the llama-server for `model` (a key of MODELS). A running server of another model is stopped first.
+    """Start (or switch to) the llama-server for `model` (a key of MODELS). A running server of another model is stopped first. model="flashnext" starts the SGLang server instead (start_flashnext).
     port != PORT: an extra server (the planner) that runs next to the main one; it is started once and never switched."""
     global PROC, CURRENT
+    if model == "flashnext":                                            # SGLang, not a llama-server: its own start and wait
+        start_flashnext()
+        return None
     if port != PORT:
         if _healthy(port):
             return None

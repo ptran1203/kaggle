@@ -187,7 +187,16 @@ def main():
     if len(sys.argv) > 1 and sys.argv[1] == "--one":
         return one()
     root = Path(sys.argv[1])
+    if not root.exists() and (Path(__file__).parent / "runs" / root).exists():      # `kaggle_qwen4` means runs/kaggle_qwen4
+        root = Path(__file__).parent / "runs" / root
+    if not root.exists():
+        sys.exit(f"no run folder {root}")
     speed = float(sys.argv[sys.argv.index("--speed") + 1]) if "--speed" in sys.argv else 1.0
+    if "--speed" not in sys.argv:                                  # the usual case: several videos at a time, one process each (--workers N, default 4)
+        import fetch_run
+        fetch_run.MAKE_VIDEOS = True
+        fetch_run.make_videos(root, workers=int(sys.argv[sys.argv.index("--workers") + 1]) if "--workers" in sys.argv else 4)
+        return
     (root / "videos").mkdir(exist_ok=True)
     for run in sorted(p.parent for p in root.glob("runs/*/frames.zip")):
         out = root / "videos" / f"{run.name}.mp4"
