@@ -141,6 +141,7 @@ def main():
     srv = serve(DATA / "assets")
     url = f"http://127.0.0.1:{srv.server_address[1]}/{g['entry']}"
     steps, last_action, pool, fut = [], {}, ThreadPoolExecutor(1), None
+    aborted = None
     pending_obs_i = None
 
     with sync_playwright() as pw:
@@ -161,6 +162,11 @@ def main():
         while True:
             now = time.time() - t0
             if now >= total:
+                break
+            _bk = sys.modules.get("lv.backend")
+            if _bk is not None and _bk.ABORT:              # a model reply took longer than GGA_MAX_REPLY_S: stop, keep what was recorded
+                aborted = _bk.ABORT[0]
+                print("ABORT:", aborted, flush=True)
                 break
             pl.pump(now)
             if n * TICK > now:                       # between ticks: keep pumping the program
@@ -229,6 +235,8 @@ def main():
         shutil.copy(HERE / "viewer.html", run / "viewer.html")
     result = {"game": a.game, "agent": a.agent, "minutes": a.minutes, "raw_best": sc.best,
               "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
+    if aborted:
+        result["error"] = aborted
     (run / "result.json").write_text(json.dumps(result, indent=1))
     (run / "config.json").write_text(json.dumps(envlog.snapshot(), indent=1))        # every GGA_* setting the agent read, defaults included
     gen = getattr(agent, "general", None)                  # the general agent of the last game: pace class, decision log, strategy versions, coach on/off, self-checks
@@ -250,6 +258,8 @@ def main():
     print(f"raw_best={sc.best} normalized={sc.normalized()}" + ("" if sc.supported else " (game not scored locally)"))
     if not a.no_open and not a.no_frames:
         webbrowser.open((run / "viewer.html").resolve().as_uri())
+    if aborted:
+        sys.exit(3)
 
 
 if __name__ == "__main__":

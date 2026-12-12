@@ -7,7 +7,7 @@ server launch is new (that notebook launches a Linux binary from Kaggle inputs).
 `python -m lv.backend` and every play.py run attaches to it), otherwise it launches one and stops it at exit.
 Override files with GGA_GGUF / GGA_MMPROJ, the binary with GGA_LLAMA_SERVER.
 """
-import atexit, base64, io, json, os, subprocess, sys, time, urllib.request
+import atexit, base64, io, json, os, re, socket, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 from lv import see_forms as _see_forms
@@ -127,6 +127,38 @@ def restrict(keys=None, mouse=True, turn=False, effort="med", zoom=False):
         form = _see_forms.get(SEE_FORM)
         _LEAD[0] = "ACT: " if WHY else (form.lead if form and effort == "med" else "SEE: ")
         _GRAMMARS = _build(keys, mouse, turn, SEE_LEVELS[effort][0], zoom)
+
+
+# A model reply slower than GGA_MAX_REPLY_S seconds (plans and the analyst: 4x) stops the run: play.py sees ABORT, saves what it has and exits with code 3. 0 = off.
+MAX_REPLY_S = float(os.environ.get("GGA_MAX_REPLY_S", "30"))
+ABORT = []
+
+
+class ModelTooSlow(RuntimeError):
+    pass
+
+
+def _slow(mode, seconds):
+    limit = MAX_REPLY_S * (4 if mode in ("plan", "tune") else 1)
+    if MAX_REPLY_S > 0 and seconds > limit:
+        msg = f"ModelTooSlow: a {mode} reply took {seconds:.1f} s (limit {limit:.0f} s, GGA_MAX_REPLY_S={MAX_REPLY_S:g})"
+        ABORT.append(msg)
+        print(msg, flush=True)
+        raise ModelTooSlow(msg)
+
+
+def gpu_check(log_text, min_used_mib=4000):
+    """After the server is up: the weights must be on the GPU. Reads llama.cpp's 'offloaded N/M layers to GPU' line and the GPU memory in use; raises if either says CPU."""
+    m = re.findall(r"offloaded (\d+)/(\d+) layers to GPU", log_text or "")
+    try:
+        used = max(int(x) for x in subprocess.check_output(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], text=True).split())
+    except Exception:
+        used = None
+    print("GPU check:", f"offloaded {m[-1][0]}/{m[-1][1]} layers" if m else "no 'offloaded' line in the server log", "|", f"{used} MiB in use" if used is not None else "nvidia-smi unavailable", flush=True)
+    if m and int(m[-1][0]) < int(m[-1][1]):
+        raise RuntimeError(f"model not fully on the GPU: offloaded {m[-1][0]}/{m[-1][1]} layers")
+    if used is not None and used < min_used_mib:
+        raise RuntimeError(f"model not on the GPU: only {used} MiB of GPU memory in use after the server started")
 
 
 def server_json(path, body=None, timeout=60):
@@ -266,6 +298,10 @@ class VisualBackend:
                 if time.monotonic() > until:
                     raise TimeoutError("llama-server not ready")
                 time.sleep(0.5)
+        try:
+            gpu_check((HERE / "logs" / "llama-server.log").read_text(errors="replace"))
+        except FileNotFoundError:
+            pass
         props = server_json("/props")
         self.marker = props["media_marker"]
         global PROMPT
@@ -285,7 +321,11 @@ class VisualBackend:
         reply = ""
         try:
             reply = self._generate(system, images, text, prefill, max_new, mode, budget, on_partial)
+            _slow(mode, time.time() - t0)
             return reply
+        except (socket.timeout, TimeoutError):
+            _slow(mode, 1e9)
+            raise
         finally:
             TIMINGS[mode].append(time.time() - t0)       # seconds per model call, by mode (line / see / plan); written to timings.json by play.py
             thought = getattr(self, "last_thought", "") if (mode in ("line", "see") and _THINK[0]) or (mode == "plan" and COACH_THINK) else ""

@@ -115,6 +115,7 @@ def main(code: Path, show=False, frames=False, **override):
         return serve(code, cfg.get("submit_agent", "agent_v2.py"))
     out_root = Path("/kaggle/working/runs"); out_root.mkdir(exist_ok=True)
     results = []
+    stop_all = False
     for name, extra in cfg["configs"].items():
         extra = dict(extra)
         agent = extra.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))        # which agent file plays this config (the rest are env vars)
@@ -152,6 +153,12 @@ def main(code: Path, show=False, frames=False, **override):
             results.append({**res, "config": name, "game": game, "seconds": round(time.time() - t0),
                             "setup": {"env": {k: v for k, v in extra.items() if k.startswith("GGA_") and k != "GGA_PLANNER_URL"}, "model": model, "planner": planner}})   # fetch_run.py logs this to experiments.csv
             print(name, game, {k: res.get(k) for k in ("raw_best", "score", "error")}, flush=True)
+            if proc.returncode == 3:                          # play.py: a model reply was slower than GGA_MAX_REPLY_S
+                print("STOP: model too slow, the remaining games are not run:", res.get("error"), flush=True)
+                stop_all = True
+                break
+        if stop_all:
+            break
     Path("/kaggle/working/results.json").write_text(json.dumps(dict(version=version, results=results), indent=1))
     summary(results)
     report(results, out_root, show)

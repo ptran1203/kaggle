@@ -61,3 +61,33 @@ def test_pipeline():
 
 if __name__ == '__main__':
     test_pipeline()
+
+
+def test_slow_reply_and_gpu():
+    import time
+    from lv import backend as B
+    B.ABORT.clear()
+    B.MAX_REPLY_S = 0.05
+    try:
+        B._slow('see', 0.01)
+        assert not B.ABORT
+        try:
+            B._slow('see', 0.2)
+            assert False
+        except B.ModelTooSlow:
+            pass
+        assert B.ABORT and 'ModelTooSlow' in B.ABORT[0]
+        B._slow('plan', 0.1)                                 # plans get 4x the limit
+    finally:
+        B.ABORT.clear(); B.MAX_REPLY_S = 30.0
+    B.gpu_check('load_tensors: offloaded 41/41 layers to GPU', min_used_mib=0)
+    try:
+        B.gpu_check('load_tensors: offloaded 10/41 layers to GPU', min_used_mib=0)
+        assert False
+    except RuntimeError as e:
+        assert '10/41' in str(e)
+    print('slow/gpu ok')
+
+
+if __name__ == '__main__':
+    test_slow_reply_and_gpu()
