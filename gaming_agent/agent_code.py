@@ -216,7 +216,7 @@ class Agent:
         self.arm = ARMS[0]
         self.used_policy = False
         self.idle_rewrites, self.files = 0, {}                 # files: policy code -> the .py file it was saved to
-        self.pol_steps, self.pol_idle, self.idle_asked, self.last_share = 0, 0, False, None   # ledger of the running attempt: policy steps, steps that pressed nothing
+        self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
         C.MEMORY = ""
         self.rng = random.Random(0)
@@ -271,7 +271,6 @@ class Agent:
     def start_attempt(self):
         self.arm = self.pick_arm()
         self.used_policy = False
-        self.pol_steps, self.pol_idle, self.idle_asked = 0, 0, False
         self.ops = collections.Counter()
         g = self.base.general
         self.score_n0 = len(g.scores) if g is not None else 0
@@ -333,8 +332,8 @@ class Agent:
         if self.arm == "code" and self.code:
             self.history.append((self.code, round(survived, 1), self.policy))
             note_file(self.files.get(self.code), f"attempt {len(self.attempts)}: survived {survived:.1f}s score={score}"
-                      + (f" idle={100 * self.pol_idle / self.pol_steps:.0f}%" if self.pol_steps else ""))
-        self.last_share = self.pol_idle / self.pol_steps if self.pol_steps else None
+                      + (f" idle={100 * sum(self.pol_recent) / len(self.pol_recent):.0f}%" if self.pol_recent else ""))
+        self.last_share = sum(self.pol_recent) / len(self.pol_recent) if self.pol_recent else None
         idle = f" idle={100 * self.last_share:.0f}%" if self.last_share is not None else ""
         log(f"[attempt] arm={self.arm} survived {survived:.1f}s score={score}{idle} | reward={'score' if use_score else 'survival'} {summary}")
         if self.arm == "code" and self.candidate is None and self.fails < 3:
@@ -357,7 +356,7 @@ class Agent:
             text.append("Write an improved version.")
         else:
             text.append("Write the policy now.")
-        share = self.pol_idle / self.pol_steps if self.idle_asked and self.pol_steps else self.last_share
+        share = sum(self.pol_recent) / len(self.pol_recent) if self.idle_asked and self.pol_recent else self.last_share
         if share is not None and share >= IDLE_MAX:
             text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target in the blob list. "
                         "Pick the player by what it does (it moves when keys are pressed) or by size and position, and always return some key.")
@@ -374,7 +373,7 @@ class Agent:
                 if self.policy is None or self.idle_asked:          # a first policy, or the replacement of an idle one: play it now
                     self.policy, self.code = fn, code
                     if self.idle_asked:
-                        self.idle_asked, self.pol_steps, self.pol_idle = False, 0, 0
+                        self.idle_asked = False
                 else:
                     self.candidate = (code, fn)                 # played for one attempt as a trial, then the best is kept
                 self.errors, self.fails = 0, 0
@@ -418,13 +417,14 @@ class Agent:
                                                scn["w"], scn["h"])
                 self.last_keys = keys
                 self.used_policy = True
-                self.pol_steps += 1
-                self.pol_idle += 0 if (keys or buttons or aim) else 1
-                if (self.pol_steps >= IDLE_MIN_STEPS and self.pol_idle >= IDLE_MAX * self.pol_steps and not self.idle_asked
+                if self.ledger_of is not self.policy:                       # a different policy: its own ledger
+                    self.pol_recent.clear(); self.ledger_of = self.policy
+                self.pol_recent.append(0 if (keys or buttons or aim) else 1)
+                if (len(self.pol_recent) >= IDLE_MIN_STEPS and sum(self.pol_recent) >= IDLE_MAX * len(self.pol_recent) and not self.idle_asked
                         and self.pending is None and self.candidate is None and self.fails < 3 and self.idle_rewrites < 3):
                     self.idle_rewrites += 1
                     self.idle_asked, self.want_rewrite = True, True       # rewrite now, from this frame, not after the attempt ends
-                    log(f"[policy idle] it pressed nothing in {self.pol_idle} of {self.pol_steps} steps")
+                    log(f"[policy idle] it pressed nothing in {sum(self.pol_recent)} of its last {len(self.pol_recent)} steps")
                 cmd = "hold " + "+".join(keys + [b.title() + "Mouse" for b in buttons]) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
                 self.note_cmd(cmd)
                 step = {"keys": keys, "buttons": buttons, "duration_ms": 200}

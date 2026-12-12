@@ -60,8 +60,8 @@ def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_repla
         agent.key = (info['game_id'], info['description'])
         agent.want_rewrite = False
         keys_seen, t = [], 0.0
-        for i in range(120):
-            jpg = test_loop.frame(i)
+        for i in range(200):
+            jpg = test_loop.frame(i, moving=(i % 20) < 6)          # a screen that keeps going still: attempts flicker, the ledger must survive that
             obs = types.SimpleNamespace(image=jpg, elapsed_s=t, info=info, frames=[(t, jpg)], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
             a = agent.step(obs, [])
             if agent.pending is not None:
