@@ -15,6 +15,8 @@ from lv.draw_actions import ActionOverlay
 
 HERE = Path(__file__).resolve().parent
 RUNS = HERE / "runs"
+PIC_W = 520         # width in px of each picture in the call player
+SHOW_VIDEO = False   # videos are switched off for now (see MAKE_VIDEOS in fetch_run.py)
 TAGS = ["SEE", "SCREEN", "SCORE", "LEARNED", "PLAN", "ACT"]
 st.set_page_config(page_title="GGA run viewer", layout="wide")
 
@@ -92,7 +94,7 @@ if st.sidebar.button("Download newest notebook output"):
     dest = RUNS / f"kaggle_{n}"; dest.mkdir(parents=True)
     bar = st.sidebar.progress(0.0, text=f"downloading to {dest.name} ...")
     fetch_run.download(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"downloading {dest.name}: {tx}"))
-    fetch_run.make_videos(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"rendering videos: {tx}"))
+    fetch_run.make_videos(dest, progress=lambda fr, tx: bar.progress(min(1.0, fr), text=f"rendering videos: {tx}"))  # no-op while MAKE_VIDEOS is False
     bar.progress(1.0, text="scoring and logging to experiments.csv ...")
     fetch_run.log_download(dest)
     bar.empty()
@@ -127,7 +129,7 @@ c3.metric("frames saved", "yes" if zf else "no (run with frames=True)")
 
 video = exp / "videos" / f"{run.name}.mp4"
 calls_file = run / "calls.json"
-if not video.exists() and zf and calls_file.exists():
+if SHOW_VIDEO and not video.exists() and zf and calls_file.exists():
     if st.button("make video (real time mp4, needs ffmpeg, takes a minute or two)"):
         import make_video
         video.parent.mkdir(exist_ok=True)
@@ -135,9 +137,9 @@ if not video.exists() and zf and calls_file.exists():
         make_video.video(run, video, progress=lambda fr, tx: vbar.progress(min(1.0, fr), text=f"rendering: {tx}"))
         vbar.empty()
         st.rerun()
-if video.exists():
+if SHOW_VIDEO and video.exists():
     st.video(str(video))
-elif not zf:
+elif SHOW_VIDEO and not zf:
     st.caption("no frames.zip in this run (run with frames=True to get a video)")
 
 def pic_box_of(size):
@@ -161,14 +163,20 @@ def played_ops(reply):
 cimg_path = run / "callimgs.zip"
 calls = json.loads(calls_file.read_text(errors="replace")).get("calls", []) if calls_file.exists() else []
 if cimg_path.exists() and calls:
-    with st.expander("What the agent saw (every call: its pictures, the prompt, the reply, and the command drawn on the last picture)", expanded=True):
+    def call_player(playing):
         czf = frames_zip(str(cimg_path))
         who = st.radio("calls of", ["actor", "coach"], horizontal=True)
         idx = [i for i, c in enumerate(calls) if (c.get("mode") == "see") == (who == "actor") and c.get("files")]
         if not idx:
             st.caption("no calls with pictures")
         else:
-            pos = st.slider("call (by game time)", 0, len(idx) - 1, len(idx) - 1)
+            top = len(idx) - 1
+            if "call_pos" not in st.session_state:
+                st.session_state.call_pos = top
+            st.session_state.call_pos = min(st.session_state.call_pos, top)
+            if playing:
+                st.session_state.call_pos = 0 if st.session_state.call_pos >= top else st.session_state.call_pos + 1
+            pos = st.slider("call (by game time)", 0, top, key="call_pos")
             ci = idx[pos]
             c = calls[ci]
             files = c.get("files") or []
@@ -186,11 +194,17 @@ if cimg_path.exists() and calls:
                         from lv.draw_actions import draw_ops
                         im.pic_box = pic_box_of(im.size)
                         draw_ops(im, ops)
-                col.image(im, caption=("LAST = NOW, the played command drawn on it" if last and who == "actor" else f"picture {k + 1}"), use_container_width=True)
+                col.image(im, caption=("LAST = NOW, the played command drawn on it" if last and who == "actor" else f"picture {k + 1}"), width=PIC_W)
             st.markdown("**reply**")
             st.code(c.get("reply") or "", language=None)
             with st.expander("prompt text the model got"):
                 st.code(c.get("text") or "", language=None)
+
+    with st.expander("What the agent saw (every call: its pictures, the prompt, the reply, and the command drawn on the last picture)", expanded=True):
+        p1, p2 = st.columns([1, 3])
+        playing = p1.toggle("play", key="call_play")
+        secs = p2.select_slider("seconds per call", [0.5, 1, 2, 3, 5], value=2, key="call_secs")
+        st.fragment(call_player, run_every=secs if playing else None)(playing)
 
 with st.expander("decision table (one row per decision)", expanded=False):
     modes = sorted(df["mode"].unique())

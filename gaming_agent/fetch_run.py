@@ -22,7 +22,8 @@ SLUG = "ptran1203/gga-experiment-public-games"
 HERE = Path(__file__).resolve().parent
 
 
-SKIP = ("viewer.html",)        # frames.zip (640x400, ~40 MB per game) comes with every download; viewer.html is the huge base64 copy
+MAKE_VIDEOS = False            # temporarily off: no mp4 is rendered after a download (set True to bring it back)
+SKIP = ("viewer.html",)       # frames.zip (640x400, ~40 MB per game) comes with every download; viewer.html is the huge base64 copy
 
 
 def download(out, progress=None):
@@ -170,6 +171,8 @@ def log_download(out):
 def make_videos(out, progress=None, workers=4):
     """One real-time mp4 per run that has frames.zip (skipped when it exists), into <out>/videos/, `workers` videos at a time
     (each in its own process: make_video.py --one). progress(fraction 0-1, text) covers all the videos of the experiment."""
+    if not MAKE_VIDEOS:
+        return
     import subprocess, threading, time
     import make_video
     (out / "videos").mkdir(exist_ok=True)

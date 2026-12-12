@@ -156,8 +156,7 @@ def actor_system(mouse, turn, keys, effort='med', zoom=False):
         out.append('Give ONE command per reply: the game does not move until you press a key, and each tap is one step.')
     else:
         ex = 'clicks 480 520 15; click 850 200' if mouse else 'tap Enter; hold KEY 300'
-        out.append('One command is usually enough. Chain commands with ";" only for a fixed sequence that really runs in order (a menu, a combo), e.g.' + chr(10) + '  ' + ex)
-        out.append('Opposite keys (left and right, up and down) cancel each other: do not alternate them in one line, and never repeat a command to fill the line.')
+        out.append('One command or Chain commands with ";" only for a fixed sequence that really runs in order (a menu, a combo), e.g.' + chr(10) + '  ' + ex)
         out.append('A hold without MS at the end lasts until your next reply. The game keeps running until your reply arrives. A new input replaces the running program; continue preserves it.')
     if GRID_OVERLAY:
         if mouse:

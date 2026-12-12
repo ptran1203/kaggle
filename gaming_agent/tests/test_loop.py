@@ -200,7 +200,7 @@ def test_coach_prompt_format_lines_are_all_read_by_the_parser():
     from lv import core
     fmt = core.SYSTEM_COACH[core.SYSTEM_COACH.index('Reply in exactly this format'):]
     asked = re.findall(r'(?m)^([A-Z]+):', fmt)
-    parsed = set('EFFECT EFFECTS MOTION GAME CONTROLS OBJECTS PACE METRICS WORKS FAILS MOVE NEXT STRATEGY START AVOID WIN TEST SCORE'.split())
+    parsed = set('EFFECT EFFECTS MOTION GAME CONTROLS OBJECTS LAYOUT PACE METRICS WORKS FAILS MOVE NEXT STRATEGY START AVOID WIN TEST SCORE'.split())
     assert asked and set(asked) <= parsed, set(asked) - parsed
     assert asked[0] == 'GAME', 'the reply is prefilled with GAME:'
     assert asked.index('STRATEGY') < asked.index('START'), 'START after STRATEGY (STRATEGY must not carry it)'
@@ -871,6 +871,24 @@ def test_multi_gives_a_slow_game_earlier_screenshots_oldest_first_and_names_them
             done(agent)
     finally:
         A.MULTI = old
+
+
+def test_layout_line_reaches_the_actor():
+    card = CARD_FAST.replace('EFFECTS:', 'LAYOUT: score readout top-left x 20-200 y 20-60; play area x 0-999 y 100-999; player stays on the bottom row y 850-950\nEFFECTS:')
+    agent, model = make_agent([card], plan_every=1000)
+    try:
+        run(agent, 14)
+        assert agent.game_model.get('LAYOUT', '').startswith('score readout top-left'), agent.game_model
+        last = [t for m, t in model.calls if m == 'see'][-1]
+        assert 'Screen layout (fixed parts, grid units): score readout top-left' in last, last
+        assert any('LAYOUT:' in c for c in [core_sys_text()]), 'the coach prompt asks for LAYOUT'
+    finally:
+        done(agent)
+
+
+def core_sys_text():
+    from lv import coach
+    return coach.SYSTEM_COACH
 
 
 if __name__ == '__main__':

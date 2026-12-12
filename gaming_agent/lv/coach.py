@@ -29,6 +29,9 @@ REFLECT = os.environ.get('GGA_REFLECT', '0') == '1'              # the coach is 
 SELFREVIEW = os.environ.get('GGA_SELFREVIEW', '0') == '1'        # every card after the first: measured numbers on how the player did since the last card; the coach writes REVIEW (good / partly / bad / unclear, then keep / raise / sharpen / replace)
 REVIEW_LINE = ('REVIEW: your verdict on your last advice from REVIEW OF YOUR LAST ADVICE: good, partly, bad or unclear, one reason from the numbers, then what you do: keep (it works and the player is still on the way), '
                'raise (it works: set a bigger or faster next goal), sharpen (too vague or ignored: write it again with the exact input, the target by its look and one example from this screen) or replace (followed and still failed: a different approach). Write none on the first card\n')
+LAYOUT = os.environ.get('GGA_LAYOUT', '0') == '1'                # the coach also describes the fixed layout of the screen (play area, readouts, buttons, exits, the area the player stays in), with places on the 0-999 grid; the player reads it as 'Screen layout'
+LAYOUT_LINE = ('LAYOUT: the parts of the screen that stay where they are, each with its place on the 0-999 grid as an x range and a y range: the play area, the score / lives / time readouts, buttons, walls, exits and doors, and the spot of a start or restart button; '
+               'if the player stays in one area or on one line (the bottom row, the left lane, the middle) say which range. Never what moves around (the player\'s own position now, enemies, pickups). Look at several screenshots to see what really stays put; write none when the screen has no fixed parts (write unchanged when still right)\n')
 FIXES = os.environ.get('GGA_FIXES', '0') == '1'                  # the coach is shown the player's mistakes with what the player said, finds why they went wrong and writes the corrections
 FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 3, written to the player ("you"), each as: what you did (the exact input and where, in the player\'s words), what it did to the screen, '
               'why it is wrong, then "instead" with the exact input to use and one example of it from this screen (a command in the player\'s language aimed at a named thing you can see). Be concrete so the player knows how to play it right; '
@@ -93,11 +96,11 @@ What to write:
 Genre hints (use only what fits):
 {TACTICS}
 
-Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS, EFFECTS, MOTION, START, STRATEGY, AVOID{(', EXAMPLES' if EXAMPLES else '') + (', FIXES' if FIXES else '')}, so write those as short direct instructions to the player; the other lines are your own notes.
+Reply in exactly this format, one line each. The player reads ONLY GAME, CONTROLS, MOVE, OBJECTS{', LAYOUT' if LAYOUT else ''}, EFFECTS, MOTION, START, STRATEGY, AVOID{(', EXAMPLES' if EXAMPLES else '') + (', FIXES' if FIXES else '')}, so write those as short direct instructions to the player; the other lines are your own notes.
 GAME: what this game is, what you control, what the score counts and what ends or hurts a run (write unchanged when still right)
 CONTROLS: the inputs this game uses and what each does (keys, mouse buttons, menu buttons); leave out inputs that do nothing in play (write unchanged when still right)
 OBJECTS: what each kind of object LOOKS like (colour, shape, size): first the PLAYER (the thing that moves when an input is pressed), then up to 4 kinds of target, pickup, enemy, hazard, wall or exit; looks only, no positions, nothing about what they do (that is EFFECTS and MOTION) (write unchanged when still right)
-EFFECTS: what each of those objects, and the main actions, do to what the game counts, with the amount, each named by its look or its name on screen: costs or gives lives, health, score, money, energy, moves or time (dies at once, loses 1 of N lives, +50 score, costs 20 energy, uses up a move), blocks the way, allows a move, does nothing; mark guesses with "probably"; 240 characters at most (write unchanged when still right)
+{LAYOUT_LINE if LAYOUT else ''}EFFECTS: what each of those objects, and the main actions, do to what the game counts, with the amount, each named by its look or its name on screen: costs or gives lives, health, score, money, energy, moves or time (dies at once, loses 1 of N lives, +50 score, costs 20 energy, uses up a move), blocks the way, allows a move, does nothing; mark guesses with "probably"; 240 characters at most (write unchanged when still right)
 MOTION: what moves by itself and how: where it comes from (which side or edge), which way it travels, how fast (slow, medium, fast) and whether it aims at the player or follows a pattern; objects that stay put are fixed; if nothing moves until the player acts write: nothing moves until the player acts; 240 characters at most (write unchanged when still right)
 PACE: fast (the screen changes all the time), medium, slow (it changes only now and then) or turn-based (still until a key is pressed): that word first, then the evidence
 WORKS: one NEW confirmed lesson: input -> what it does -> why it helps, as a rule that stays true and is not a repeat of the journal, or none
@@ -358,7 +361,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -372,10 +375,10 @@ class CoachMixin:
             if SELFREVIEW and fields.get('REVIEW') and not _nothing(fields['REVIEW']):
                 self.reviews.append((el, fields['REVIEW'][:300]))
                 del self.reviews[:-6]
-            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'EFFECTS', 'MOTION', 'PACE', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
+            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'LAYOUT', 'EFFECTS', 'MOTION', 'PACE', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
-                    self.game_model[k] = v[:450 if k == 'OBJECTS' else 300]
+                    self.game_model[k] = v[:450 if k in ('OBJECTS', 'LAYOUT') else 300]
             if RESTART and fields.get('STATE'):
                 self.run_over = (fields['STATE'].lower().lstrip().startswith('over'), el)          # (is the run over, game time of the screenshot the coach judged)
             ex = _examples(fields.get('EXAMPLES', '')) if EXAMPLES else ''
@@ -428,7 +431,7 @@ class CoachMixin:
         move = ('Movement: ' + self.move_fact) if self.move_fact else ''
         def join(*parts):
             return ' '.join(p.strip() if p.strip()[-1] in '.!?' else p.strip() + '.' for p in parts if p and p.strip())
-        game = join(gm.get('GAME'), gm.get('CONTROLS'), move, ('Start / restart: ' + gm['START']) if gm.get('START') else '', ('Look at: ' + gm['OBJECTS']) if gm.get('OBJECTS') else '', gm.get('EFFECTS'), gm.get('MOTION'))
+        game = join(gm.get('GAME'), gm.get('CONTROLS'), move, ('Start / restart: ' + gm['START']) if gm.get('START') else '', ('Look at: ' + gm['OBJECTS']) if gm.get('OBJECTS') else '', ('Screen layout (fixed parts, grid units): ' + gm['LAYOUT']) if LAYOUT and gm.get('LAYOUT') else '', gm.get('EFFECTS'), gm.get('MOTION'))
         plan = join(self.strategy, ('Avoid: ' + gm['AVOID']) if gm.get('AVOID') else '')
         rows = [f'{k}: {v}' for k, v in (('THE GAME', game), ('PLAN', plan)) if v]
         if FIXES and gm.get('FIXES'):
