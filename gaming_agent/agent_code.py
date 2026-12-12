@@ -30,6 +30,7 @@ POLICY_TOKENS = int(os.environ.get("GGA_POLICY_TOKENS", 2400))        # reply bu
 POLICY_TOKENS_MAX = int(os.environ.get("GGA_POLICY_TOKENS_MAX", 4800))  # a reply that still hits the budget is asked again with double, up to this
 IDLE_MAX = 0.8            # a policy that presses nothing in this share of its steps (after IDLE_MIN_STEPS) is rewritten during the attempt
 IDLE_MIN_STEPS = 25
+POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
@@ -212,11 +213,14 @@ class Agent:
         self.last_keys = []
         self.stats = {a: [] for a in ARMS}     # per arm: (survival seconds, planner score reading or None) per attempt
         self.duds = collections.Counter()      # attempts of an arm that could not be credited to it
-        self.candidate, self.fails, self.score_n0 = None, 0, 0   # newest policy rewrite (trial), failed writes
+        self.candidate, self.fails = None, 0   # newest policy rewrite (trial), failed writes
         self.arm = ARMS[0]
         self.used_policy = False
         self.idle_rewrites, self.files = 0, {}                 # files: policy code -> the .py file it was saved to
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
+        self.periodic, self.last_el = False, 0.0
+        self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
+        self.cur, self.versions = None, []                    # stats of the running policy, and of the ones it replaced: {code, t0, steps, idle, outs}
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
         C.MEMORY = ""
         self.rng = random.Random(0)
@@ -272,8 +276,6 @@ class Agent:
         self.arm = self.pick_arm()
         self.used_policy = False
         self.ops = collections.Counter()
-        g = self.base.general
-        self.score_n0 = len(g.scores) if g is not None else 0
         if self.policy is None and "code" in ARMS and self.fails < 3:
             self.want_rewrite = True                           # (re)try writing the first policy during this attempt
         if self.arm == "code":
@@ -288,14 +290,8 @@ class Agent:
     def attempt_score(self):
         """Largest number the planner read as the score during this attempt (None if it read none)."""
         g = self.base.general
-        vals = []
-        for _, text in (g.scores[self.score_n0:] if g is not None else []):
-            m = re.search(r"\d[\d,]*\.?\d*", text)
-            if m:
-                try:
-                    vals.append(float(m.group(0).replace(",", "")))
-                except ValueError:
-                    pass
+        vals = [float(m.group(0).replace(",", "")) for t, text in (list(g.score_all) if g is not None else []) if t >= (self.alive_since or 0)
+                for m in [re.search(r"\d[\d,]*\.?\d*", text)] if m]
         return max(vals) if vals else None
 
     def note_cmd(self, cmd):
@@ -339,23 +335,70 @@ class Agent:
         if self.arm == "code" and self.candidate is None and self.fails < 3:
             self.want_rewrite = True
 
+    # -- policy versions --------------------------------------------------------------------------------
+    def _span(self, t0):
+        """First and last number the planner read as the score from game time t0 on (None, None when it read none). score_all is the list of every reading."""
+        g = self.base.general
+        vals = []
+        for t, text in (list(g.score_all) if g is not None else []):
+            m = re.search(r"\d[\d,]*\.?\d*", text) if t >= t0 else None
+            if m:
+                try:
+                    vals.append(float(m.group(0).replace(",", "")))
+                except ValueError:
+                    pass
+        return (vals[0], vals[-1]) if vals else (None, None)
+
+    def _kpi(self, v, now):
+        """One line on how a policy version did: steps, share of steps that pressed nothing, its most used outputs, the score readings during its life."""
+        a, b = self._span(v["t0"])
+        top = ", ".join(f"{'+'.join(k) or 'nothing'} x{n}" for k, n in v["outs"].most_common(3))
+        return (f"ran {v['steps']} steps over {now - v['t0']:.0f} s, pressed nothing in {100 * v['idle'] / max(1, v['steps']):.0f}% of them, most used: {top or 'n/a'}; "
+                + (f"score readings {a:g} -> {b:g}" if a is not None else "no score readings"))
+
+    def _install(self, code, fn, el):
+        """Play this policy now; the one it replaces goes to the version list with its numbers."""
+        if self.cur is not None:
+            old = self.cur
+            old["end"] = el
+            self.versions = (self.versions + [old])[-6:]
+            note_file(self.files.get(old["code"]), "retired: " + self._kpi(old, el))
+        self.policy, self.code = fn, code
+        self.cur = dict(code=code, fn=fn, t0=el, steps=0, idle=0, outs=collections.Counter())
+        self.pol_recent.clear(); self.ledger_of = fn
+
+    def _rollback(self, el):
+        """The new policy presses nothing: bring back the earlier version that did best (most steps with keys pressed, then the highest last score reading)."""
+        good = [v for v in self.versions if v["steps"] >= IDLE_MIN_STEPS and v["idle"] < 0.5 * v["steps"]]
+        if not good:
+            return False
+        best = max(good, key=lambda v: (self._span(v["t0"])[1] or 0, v["steps"]))
+        log(f"[policy rollback] back to the version written at {best['t0']:.0f} s: " + self._kpi(best, best.get("end", el)))
+        self._install(best["code"], best["fn"], el)
+        return True
+
     # -- policy writing ---------------------------------------------------------------------------------
     def _brief(self, info):
         return f"Game: {info.get('title') or 'unknown'}\nBrief: {info.get('description')}\nControls: {info.get('controls')}"
 
     def _request(self, info, img, scn):
         text = [self._brief(info), "Blobs measured now (pixel coordinates):", S.describe(scn)]
-        if self.history:
+        if self.history and self.ask_kind not in ("periodic", "idle"):
             code, secs, _ = max(self.history, key=lambda h: h[1])
             last = self.history[-1][1]
             text.append(f"Your best policy so far ran {secs} s before the attempt ended (the last attempt ran {last} s, "
                         f"{len(self.history)} attempts). The best one was:" + chr(10) + "```python" + chr(10) + code + chr(10) + "```")
             text.append("Write an improved version: fix what likely went wrong (wrong blob chosen as the player, wrong direction, too slow to avoid hazards).")
-        elif self.idle_asked and self.code:                      # the first policy, found idle while the attempt runs
-            text.append("The policy you wrote is:" + chr(10) + "```python" + chr(10) + self.code + chr(10) + "```")
-            text.append("Write an improved version.")
+        elif self.ask_kind in ("periodic", "idle") and self.code:        # a rewrite of the running policy (found idle, or on the timer)
+            text.append("The policy running now is:" + chr(10) + "```python" + chr(10) + self.code + chr(10) + "```")
         else:
             text.append("Write the policy now.")
+        if self.cur is not None and self.ask_kind in ("periodic", "idle"):
+            now = self.last_el
+            text.append("HOW YOUR RUNNING POLICY DID: " + self._kpi(self.cur, now))
+            if self.versions:
+                text.append("EARLIER VERSIONS (oldest first):" + chr(10) + chr(10).join(f"  v{i + 1}: " + self._kpi(v, v.get("end", now)) for i, v in enumerate(self.versions[-4:])))
+            text.append("Rewrite the policy. If the score rose while it played, keep its logic and fix only what is wrong; if it pressed nothing or the score did not move, change how it finds the player and the targets.")
         share = sum(self.pol_recent) / len(self.pol_recent) if self.idle_asked and self.pol_recent else self.last_share
         if share is not None and share >= IDLE_MAX:
             text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target in the blob list. "
@@ -370,14 +413,13 @@ class Agent:
         if self.pending is not None and self.pending.done():
             try:
                 code, fn, tries = self.pending.result()
-                if self.policy is None or self.idle_asked:          # a first policy, or the replacement of an idle one: play it now
-                    self.policy, self.code = fn, code
-                    if self.idle_asked:
-                        self.idle_asked = False
+                self.files[code] = save_policy(code, f"{self.ask_kind}, accepted after {tries + 1} tries, game time {self.last_el:.0f} s")
+                if self.policy is None or self.ask_kind in ("idle", "periodic"):      # first, idle replacement or periodic rewrite: play it now
+                    self._install(code, fn, self.last_el)
+                    self.idle_asked = False
                 else:
                     self.candidate = (code, fn)                 # played for one attempt as a trial, then the best is kept
                 self.errors, self.fails = 0, 0
-                self.files[code] = save_policy(code, f"accepted after {tries + 1} tries, written at attempt {len(self.attempts) + 1}")
                 log(f"[new policy #{len(self.history) + 1}, accepted after {tries + 1} tries -> {getattr(self.files[code], 'name', 'not saved')}]\n{code}\n")
             except Exception as e:
                 self.fails += 1
@@ -393,6 +435,7 @@ class Agent:
             FILES["game"] = re.sub(r"[^A-Za-z0-9]+", "_", str(info.get("game_id") or "game"))[:30]; FILES["n"] = 0
         img = Image.open(io.BytesIO(obs.image)).convert("RGB")
         el = obs.elapsed_s
+        self.last_el = el
         alive = self._alive(img, el)
         self._poll()
         dt = None if self.prev_t is None else el - self.prev_t
@@ -402,8 +445,14 @@ class Agent:
             self.last_img = img
             self.trace = (self.trace + [scn])[-60:]
             wants = "code" in ARMS and (self.arm == "code" or self.policy is None)
+            if (POLICY_EVERY_S > 0 and self.policy is not None and self.arm == "code" and not self.want_rewrite and self.pending is None
+                    and self.written_t is not None and el - self.written_t >= POLICY_EVERY_S and self.fails < 3):
+                self.want_rewrite = True                          # the periodic rewrite: from the current screen and the numbers of the running policy
+                self.periodic = True
             if wants and self.want_rewrite and self.pending is None and self.candidate is None and el - self.alive_since >= SETTLE_S:
                 self.want_rewrite = False
+                self.ask_kind = "first" if self.policy is None else "idle" if self.idle_asked else "periodic" if self.periodic else "after_death"
+                self.periodic, self.written_t = False, el
                 self.pending = self._request(info, img, scn)
         else:
             self.prev_scene, self.prev_t = None, None
@@ -419,12 +468,17 @@ class Agent:
                 self.used_policy = True
                 if self.ledger_of is not self.policy:                       # a different policy: its own ledger
                     self.pol_recent.clear(); self.ledger_of = self.policy
-                self.pol_recent.append(0 if (keys or buttons or aim) else 1)
+                    if self.cur is None or self.cur["fn"] is not self.policy:      # a policy that did not come through _install (the best one of an attempt start)
+                        self._install(self.code, self.policy, el)
+                none = 0 if (keys or buttons or aim) else 1
+                self.pol_recent.append(none)
+                self.cur["steps"] += 1; self.cur["idle"] += none; self.cur["outs"][tuple(keys + [b.title() + "Mouse" for b in buttons])] += 1
                 if (len(self.pol_recent) >= IDLE_MIN_STEPS and sum(self.pol_recent) >= IDLE_MAX * len(self.pol_recent) and not self.idle_asked
                         and self.pending is None and self.candidate is None and self.fails < 3 and self.idle_rewrites < 3):
-                    self.idle_rewrites += 1
-                    self.idle_asked, self.want_rewrite = True, True       # rewrite now, from this frame, not after the attempt ends
                     log(f"[policy idle] it pressed nothing in {sum(self.pol_recent)} of its last {len(self.pol_recent)} steps")
+                    if not self._rollback(el):
+                        self.idle_rewrites += 1
+                        self.idle_asked, self.want_rewrite = True, True       # rewrite now, from this frame, not after the attempt ends
                 cmd = "hold " + "+".join(keys + [b.title() + "Mouse" for b in buttons]) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
                 self.note_cmd(cmd)
                 step = {"keys": keys, "buttons": buttons, "duration_ms": 200}
