@@ -81,8 +81,9 @@ PLAYER_TAIL = """How to play well:
 6. LEARN FROM YOUR LAST INPUTS. "no visible change" means that input did nothing: do NOT repeat it, change the kind of input (another key, another place, a click instead of a key, or wait for the game). An input that changed something useful: do more of it. The same input three times in a row without progress is a mistake.
 7. Obey the notes' AVOID and RULES, but where the notes disagree with the screenshot, the screenshot is right.
 Reply with exactly two lines.
-SEE: at most 25 words as: ME <how the player looks and where; "not found" if unsure>; GOAL <what and where, two grid numbers x y>; HURT <what and where, or none>; so <your move>, because <what it changes>.
-ACT: ONE line of commands that does exactly what SEE said."""
+SEE: SCREEN <play|menu|over|stuck>; ME <look @x,y | not found>; GOAL <what @x,y, direction and distance from ME, e.g. up-right ~110>; HURT <what @x,y, direction and distance, closing|static | none>; SO <your move toward GOAL or away from HURT>, EXPECT <what should change in the next screenshot, e.g. GOAL distance shrinks>.
+Use ~ for a direction or distance you are guessing. If SCREEN is not play, ACT is the input that restarts or advances (the brief or notes name it). If ME is not found, ACT is a probe (one small key or a short wait), not a normal move. One item each in GOAL and HURT. At most 40 words.
+ACT: ONE line of commands that does exactly what SO said."""
 
 
 def player_system(mouse, turn):

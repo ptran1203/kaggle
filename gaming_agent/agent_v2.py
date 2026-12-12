@@ -10,6 +10,8 @@ sys.path.insert(0, str(HERE))
 if os.environ.get("GGA_PROFILE") != "kaggle":    # local RTX 3060 profile; Kaggle keeps the defaults
     for k, v in {"GGA_IMG_SIDE": "512", "GGA_NP": "2"}.items():
         os.environ.setdefault(k, v)
+for k, v in {"GGA_SEE_CHARS": "340", "GGA_SEE_TOKENS": "110"}.items():     # the SEE line carries SCREEN / ME / GOAL / HURT / SO / EXPECT
+    os.environ.setdefault(k, v)
 from lv.backend import MANAGER  # noqa: E402
 from lv.v2 import Agent as _Agent  # noqa: E402
 
