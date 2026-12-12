@@ -2,6 +2,8 @@
 # Everything below the prelude is the public "GGA: QwenFN agent" server cell (nihilisticneuralnet, Version 4, as used in
 # kozykappa's "GGA LB[0.360]"; install / CUDA / draft-view / argument code from dfranzen's ARC-AGI-3 milestone-2 solution), unchanged.
 # The prelude only defines the names that cell reads (the public notebook's config cell does it there).
+# Startup: the prebuilt SGLang bundle and the SM120 JIT cache are restored from the dataset ozertuu/gga-sglang-jit-cache when it is attached (blocks credited to ozertuu's
+# "GGA SGLang Cache Builder", https://www.kaggle.com/code/ozertuu/gga-sglang-cache-builder: ~6.5 min start instead of compiling). Without it everything still works, only slower.
 # Run it with:  exec(compile(open(code / 'flashnext_server.py').read(), 'flashnext_server.py', 'exec'))   (it starts the server in the background)
 import os, sys, time
 from pathlib import Path
@@ -333,6 +335,19 @@ def _prepare_flashnext(MODEL_DIR, DRAFT_MODEL_DIR, WHEELHOUSE_DIR):
     # ---- one-time offline install, isolated from the old mratsim environment ----
     install_env = dict(os.environ, UV_OFFLINE="1", UV_PYTHON_DOWNLOADS="never", PYTHONNOUSERSITE="1")
     install_env.pop("PYTHONPATH", None)
+    prebuilt = next((p for p in Path("/kaggle/input").rglob("sgl-intel-prebuilt.tar*") if p.is_file()), None)
+    if prebuilt is not None and not Path(SGLANG).exists():
+        t_ext = time.time()
+        print(f"=== extracting prebuilt SGLang + SM120 cache from {prebuilt} ===")
+        if prebuilt.name.endswith(".zst"):
+            subprocess.run(f"tar -I zstd -xf {prebuilt} -C {PREFIX}", shell=True, check=True)
+        else:
+            subprocess.run(f"tar -xf {prebuilt} -C {PREFIX}", shell=True, check=True)
+        for lc in Path(VENV).rglob("libcuda.so"):
+            lc.unlink(missing_ok=True)
+        install_marker.write_text("install")
+        print(f"=== extracted in {time.time() - t_ext:.1f}s ===")
+
     if not Path(SGLANG).exists() or not install_marker.is_file() or (_py_version(PYTHON) or (0, 0))[:2] != (3, 12):
         print("=== installing Pennyroyal (offline) ===")
         # Bootstrap uv directly from its wheel; no global pip changes/ensurepip.
@@ -392,6 +407,30 @@ def _prepare_flashnext(MODEL_DIR, DRAFT_MODEL_DIR, WHEELHOUSE_DIR):
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
     cache = f"{PREFIX}/cache"
+    _jit_tar = next((p for p in Path("/kaggle/input").rglob("sgl-intel-cache.tar*") if p.is_file()), None)
+    if _jit_tar is not None and not Path(cache, "dot_tilelang").is_dir():
+        _tj = time.time()
+        subprocess.run(f"tar -xf {_jit_tar} -C {PREFIX}", shell=True, check=True)
+        print(f"=== restored JIT cache from {_jit_tar} in {time.time() - _tj:.1f}s ===")
+    else:
+        _jit_dir = next((p.parent for p in Path("/kaggle/input").rglob("dot_tilelang") if p.is_dir()), None)
+        if _jit_dir is not None and not Path(cache, "dot_tilelang").is_dir():
+            _tj = time.time()
+            from concurrent.futures import ThreadPoolExecutor
+            _files = [p for p in _jit_dir.rglob("*") if p.is_file()]
+            for _p in _jit_dir.rglob("*"):
+                if _p.is_dir():
+                    Path(cache, _p.relative_to(_jit_dir)).mkdir(parents=True, exist_ok=True)
+            def _cp(src):
+                dst = Path(cache, src.relative_to(_jit_dir))
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dst)
+            with ThreadPoolExecutor(max_workers=8) as _ex:
+                list(_ex.map(_cp, _files))
+            print(f"=== copied unpacked JIT cache ({len(_files)} files) from {_jit_dir} in {time.time() - _tj:.1f}s ===")
+    if Path(cache, "dot_tilelang").is_dir() and not Path("/root/.tilelang").exists():
+        shutil.copytree(Path(cache, "dot_tilelang"), Path("/root/.tilelang"), dirs_exist_ok=True)
+    subprocess.run(f"chmod -R u+rwX {cache} /root/.tilelang 2>/dev/null || true", shell=True)
     for name in ("huggingface", "torch", "torchinductor", "triton", "flashinfer", "cuda", "sglang/jit"):
         Path(cache, name).mkdir(parents=True, exist_ok=True)
     env.update({
@@ -523,7 +562,7 @@ else:
     precache(str(WHEELHOUSE_DIR))   # wheels first (the install reads them), weights stream in meanwhile
     FLASH_ARGS, FLASH_ENV = _prepare_flashnext(str(FLASH_MODEL_DIR), str(FLASH_DRAFT_DIR or ""), str(WHEELHOUSE_DIR))
     threading.Thread(target=precache, args=(str(FLASH_MODEL_DIR), str(FLASH_DRAFT_DIR or FLASH_MODEL_DIR)),
-                     kwargs={"threads": 3}, daemon=True).start()
+                     kwargs={"threads": 8}, daemon=True).start()
     print("\n" + shlex.join(FLASH_ARGS) + "\n")
     launch_flash()
 

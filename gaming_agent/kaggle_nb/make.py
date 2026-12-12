@@ -20,7 +20,8 @@ CODE_FILES = ["agent_lv.py", "agent_v2.py", "agent_code.py", "agent_uitars.py", 
 SOURCES = {
     "competition_sources": ["generalist-gaming-agent"],
     "dataset_sources": [f"{USER}/{CODE_SLUG}", "lightningv08/generalist-gaming-agent-artifacts", "jsday96/vllm-0-32-0", "dfranzen/pennyroyal-v253",
-                       f"{USER}/llama-cpp-b13077-cuda128", f"{USER}/qwen4-35b-a3b-gguf"],
+                       f"{USER}/llama-cpp-b13077-cuda128", f"{USER}/qwen4-35b-a3b-gguf",
+                       "ozertuu/gga-sglang-jit-cache"],        # prebuilt SGLang bundle + SM120 JIT cache for a faster Flash-Next start (kaggle_nb/flashnext_server.py)
     "model_sources": ["paulter/inkling-2-mini-mirror/Gguf/ud-q4-k-xl/1",
                       "dfranzen/intel-qwen3.8-flash-next-w4a16-autoround/Transformers/default/1",
                       "dfranzen/albucino-qwen3-8-flash-next-drafter/Transformers/default/1",
