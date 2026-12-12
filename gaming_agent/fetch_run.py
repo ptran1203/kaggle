@@ -24,7 +24,7 @@ SLUG = "ptran1203/gga-experiment-public-games"
 HERE = Path(__file__).resolve().parent
 
 
-MAKE_VIDEOS = False            # temporarily off: no mp4 is rendered after a download (set True to bring it back)
+MAKE_VIDEOS = True             # an mp4 per run is rendered after a download or unpack (4 at a time, existing ones skipped); False turns it off
 SKIP = ("viewer.html",)       # frames.zip (640x400, ~40 MB per game) comes with every download; viewer.html is the huge base64 copy
 
 
@@ -150,6 +150,22 @@ def log_experiments(res, table, out=None):
         print(f"logged run {new_id} to experiments.csv: {cfg} mean {mean}")
 
 
+def results_of(out):
+    """results.json of the experiment; a zip of only /kaggle/working/runs has none: then it is built from each run's own result.json (config = the folder name before "__")."""
+    f = out / "results.json"
+    if f.exists():
+        return json.loads(f.read_text())
+    results = []
+    for rj in sorted(out.glob("runs/*/result.json")):
+        r = json.loads(rj.read_text())
+        cfg, _, game = rj.parent.name.partition("__")
+        results.append(dict(r, config=cfg, game=r.get("game") or game))
+    if not results:
+        sys.exit(f"no results.json and no runs/*/result.json in {out}")
+    print(f"(no results.json in {out.name}: built from {len(results)} run result.json files; code version unknown)")
+    return {"version": "unknown (no results.json)", "results": results}
+
+
 def score_table(out):
     """{game: {config: score, config_raw: raw}} from the rescored score frames (live score where rescoring fails)."""
     table = collections.defaultdict(dict)
@@ -168,7 +184,7 @@ def score_table(out):
 
 def log_download(out):
     """Rescore a downloaded experiment and add its draft rows to experiments.csv (what `python fetch_run.py` does after the download)."""
-    res = json.loads((out / "results.json").read_text())
+    res = results_of(out)
     log_experiments(res, score_table(out), out)
 
 
@@ -180,8 +196,12 @@ def make_videos(out, progress=None, workers=4):
     import subprocess, threading, time
     import make_video
     (out / "videos").mkdir(exist_ok=True)
-    todo = [r for r in sorted(p.parent for p in out.glob("runs/*/frames.zip")) if not (out / "videos" / f"{r.name}.mp4").exists()]
+    def done(r):                                                    # a finished video: not an empty stub left by an interrupted run
+        f = out / "videos" / f"{r.name}.mp4"
+        return f.exists() and f.stat().st_size > 10_000
+    todo = [r for r in sorted(p.parent for p in out.glob("runs/*/frames.zip")) if not done(r)]
     if not todo:
+        print(f"videos: all {len(list(out.glob('runs/*/frames.zip')))} already rendered in {out / 'videos'}")
         return
     if progress is None:
         progress = make_video.bar("videos")
@@ -192,7 +212,8 @@ def make_videos(out, progress=None, workers=4):
     def work(i, run):
         with slots:
             mp4 = out / "videos" / f"{run.name}.mp4"
-            p = subprocess.Popen([sys.executable, str(HERE / "make_video.py"), "--one", str(run), str(mp4)],
+            part = out / "videos" / f"{run.name}.part.mp4"             # written under this name, renamed when finished: Ctrl-C leaves no half video that looks done
+            p = subprocess.Popen([sys.executable, str(HERE / "make_video.py"), "--one", str(run), str(part)],
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace")
             tail = []
             for line in p.stdout:
@@ -202,6 +223,9 @@ def make_videos(out, progress=None, workers=4):
                     tail.append(line.rstrip())
             if p.wait() != 0:
                 failed.append(f"{run.name}: {' '.join(tail[-3:])}")
+                part.unlink(missing_ok=True)
+            else:
+                part.replace(mp4)
             frac[i] = 1.0
 
     threads = [threading.Thread(target=work, args=(i, r), daemon=True) for i, r in enumerate(todo)]
@@ -245,9 +269,9 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--") and not a.lower().endswith(".zip")]
     zp = local_zip(runs)
     if zp is not None:
-        out = unpack(zp, runs, args[0] if args else None)
+        out = unpack(zp, runs, args[0].removeprefix("kaggle_") if args else None)
     elif args:
-        out = runs / f"kaggle_{args[0]}"
+        out = runs / f"kaggle_{args[0].removeprefix('kaggle_')}"
     else:
         n = 1
         while (runs / f"kaggle_{n}").exists():
@@ -257,7 +281,7 @@ def main():
         out.mkdir(parents=True, exist_ok=True)
         from make_video import bar
         download(out, progress=bar("download"))
-    res = json.loads((out / "results.json").read_text())
+    res = results_of(out)
     print(f"\n=== {out}  code version {res.get('version')}")
 
     make_videos(out)
