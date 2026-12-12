@@ -68,7 +68,7 @@ if 'KAGGLE_IS_COMPETITION_RERUN' in os.environ:                         # submis
     sys.path.insert(0, str(harness))
 else:                                                                   # interactive / Save & Run All: we play the public games ourselves
     harness = kserver.install_kit()
-# no model is started here: exp_run starts the one each config names ("_model", default qwen4); starting Inkling first only cost minutes before switching
+# no model is started here: exp_run starts the one each config names ("_model", default inkling); starting Inkling first only cost minutes before switching
 ''', '''
 import exp_run                      # from the code dataset: submission rerun -> serves the agent; otherwise plays exp_config.json and reports
 exp_run.main(

@@ -94,7 +94,7 @@ def main(code: Path, show=False, frames=False, **override):
     sub = dict(cfg["configs"].get(submit, {}))              # the rerun plays THAT config (its env vars, agent, planner): submit="<name>", else this run's config
     if rerun:
         agent = sub.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))
-        model = sub.pop("_model", "qwen4")                    # the rerun serves the submitted config's model (default Qwen4)
+        model = sub.pop("_model", "inkling")                    # the rerun serves the submitted config's model (default Inkling)
         planner = sub.pop("_planner", None)
         if planner == "flashnext":                            # Flash-Next first (it claims its GPU share at start), then the actor's llama-server next to it
             sub["GGA_PLANNER_URL"], sub["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
@@ -122,7 +122,7 @@ def main(code: Path, show=False, frames=False, **override):
     for name, extra in cfg["configs"].items():
         extra = dict(extra)
         agent = extra.pop("_agent", cfg.get("submit_agent", "agent_v2.py"))        # which agent file plays this config (the rest are env vars)
-        model = extra.pop("_model", "qwen4")             # which llama-server model serves this config (lv/kserver.py MODELS)
+        model = extra.pop("_model", "inkling")             # which llama-server model serves this config (lv/kserver.py MODELS)
         planner = extra.pop("_planner", None)              # optional second llama-server that only writes the coach's plans (thinking on)
         if str(code) not in sys.path:
             sys.path.insert(0, str(code))
