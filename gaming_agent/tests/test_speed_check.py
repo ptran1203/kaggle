@@ -1,4 +1,4 @@
-"""Offline test of lv/backend.speed_check: prints the server's own tokens/s, passes a fast server, raises on a crawling one, survives an unreachable server.
+"""Offline test of lv/backend.speed_check: prints the server's own tokens/s, passes a fast server, raises on a crawling one, stops the run (with its log tail) when the server never answers.
 Run from gaming_agent/:  python tests/test_speed_check.py"""
 import os
 import sys
@@ -21,9 +21,17 @@ def test_speed_check():
             assert "1.1 tokens/s" in str(e), e
 
         def down(path, body=None, timeout=60):
-            raise OSError("connection refused")
+            raise TimeoutError("timed out")
         backend.server_json = down
-        assert backend.speed_check() is None                                            # an unreadable check never blocks a run
+        import tempfile
+        from pathlib import Path
+        log = Path(tempfile.mkdtemp()) / "server.log"
+        log.write_text("model loaded\nlistening on 8891\n")
+        try:
+            backend.speed_check(log_path=log)
+            raise AssertionError("a server that never answers must stop the run")
+        except RuntimeError as e:
+            assert "loaded but not serving" in str(e) and "listening on 8891" in str(e), e
     finally:
         backend.server_json = old
 

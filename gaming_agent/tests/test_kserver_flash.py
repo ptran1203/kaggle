@@ -50,6 +50,20 @@ def test_flashnext_start_wait_and_skip():
         os.environ.pop("GGA_FLASH_MEMFRAC", None)
 
 
+def test_preread_reads_every_shard_of_a_split_gguf():
+    tmp = Path(tempfile.mkdtemp())
+    for name, size in (("Model-Q4-00001-of-00002.gguf", 1000), ("Model-Q4-00002-of-00002.gguf", 3000), ("mmproj-F16.gguf", 500), ("Other-00001-of-00002.gguf", 700)):
+        (tmp / name).write_bytes(b"x" * size)
+    import io
+    import contextlib
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        kserver._preread(tmp / "Model-Q4-00001-of-00002.gguf", threads=2)
+    assert "pre-read 2 shard(s)" in buf.getvalue() and "0.0 GB" in buf.getvalue(), buf.getvalue()     # the 2 shards of this model only, not the projector or another model
+    assert "qwen4" in kserver.PREREAD
+
+
 if __name__ == "__main__":
     test_flashnext_start_wait_and_skip()
+    test_preread_reads_every_shard_of_a_split_gguf()
     print("ok")

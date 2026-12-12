@@ -117,6 +117,36 @@ def _flash_healthy():
         return False
 
 
+PREREAD = {"qwen4"}     # models whose weight shards are read into the page cache before the server starts (see _preread)
+
+
+def _preread(weights, threads=8):
+    """Read every shard of a split GGUF once, front to back, into the OS page cache (the box has 175 GB of RAM). llama.cpp keeps the tensors that are not offloaded to the
+    GPU (Qwen4's second shard, the n-gram embedding table) memory-mapped from the input disk and reads a row from it the first time a token needs it: about 1 s per NEW
+    token on Kaggle's network-backed /kaggle/input (a 17-token prompt took 20 s), 5 ms per token once read. One sequential pass here costs a minute or two instead."""
+    import threading
+    pattern = re.sub(r"-\d{5}-of-(\d{5})", r"-*-of-\1", weights.name)
+    shards = sorted(p for p in weights.parent.glob(pattern) if p.is_file())
+    if not shards:
+        return
+    t0, total, lock = time.monotonic(), [0], threading.Lock()
+
+    def read(path):
+        with path.open("rb", buffering=0) as f:
+            while True:
+                n = len(f.read(64 << 20))
+                if not n:
+                    return
+                with lock:
+                    total[0] += n
+    jobs = [threading.Thread(target=read, args=(p,), daemon=True) for p in shards]
+    for j in jobs:
+        j.start()
+    for j in jobs:
+        j.join()
+    print(f"pre-read {len(shards)} shard(s) of {weights.name[:24]}...: {total[0] / 1e9:.1f} GB in {time.monotonic() - t0:.0f} s (page cache)", flush=True)
+
+
 def start_flashnext(memfrac=None, timeout_min=25):
     """Qwen3.8-Flash-Next on SGLang (OpenAI-compatible, port FLASH_PORT): started in the background by running flashnext_server.py (needs its weights, drafter and
     wheelhouse among the notebook inputs), then wait until /health answers. Does nothing if it already answers. A llama-server on PORT is stopped first (SGLang takes the
@@ -160,6 +190,8 @@ def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling", port=PORT
     print("GPU:", gpu, flush=True)
     weights = next(ROOT.rglob(wfile), None) or _download(model, wfile)
     projector = weights.with_name(pfile)
+    if model in PREREAD:
+        _preread(weights)
     assert projector.is_file(), projector
     if model in BINARIES:                                               # a newer llama.cpp build for this model (own folder; the shared build stays untouched)
         timeout_s = max(timeout_s, 1500)                                # and a big file (36 GB) to read from the input disk
@@ -222,7 +254,7 @@ def start_server(ctx=8192, parallel=1, timeout_s=620, model="inkling", port=PORT
             from lv.backend import gpu_check, speed_check
             gpu_check(log_path.read_text(errors="replace"))               # the weights must be on the GPU, or stop now instead of crawling for the whole run
             if port == PORT:
-                speed_check()                                              # and the measured speed must be real (tokens/s printed in the log)
+                speed_check(log_path=log_path)                             # and it must answer, at a real speed (tokens/s printed in the log)
             return proc
         time.sleep(0.5)
     raise TimeoutError(log_path.read_text(errors="replace")[-9000:])

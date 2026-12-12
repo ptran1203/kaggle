@@ -7,7 +7,7 @@ server launch is new (that notebook launches a Linux binary from Kaggle inputs).
 `python -m lv.backend` and every play.py run attaches to it), otherwise it launches one and stops it at exit.
 Override files with GGA_GGUF / GGA_MMPROJ, the binary with GGA_LLAMA_SERVER.
 """
-import atexit, base64, io, json, os, re, socket, subprocess, sys, time, urllib.request
+import atexit, base64, contextlib, io, json, os, re, socket, subprocess, sys, time, urllib.request
 from pathlib import Path
 
 from lv import see_forms as _see_forms
@@ -162,18 +162,25 @@ def gpu_check(log_text, min_used_mib=4000):
         raise RuntimeError(f"model not on the GPU: only {used} MiB of GPU memory in use after the server started")
 
 
-def speed_check(min_tps=5.0):
-    """After the server is up: two short text requests (the first warms it up), then the second one's own timings from the server. Prints decode and prompt tokens/s and raises
-    below min_tps, so a model that sits in GPU memory but computes slowly (crawling for a whole run) stops here with the numbers. Returns the decode tokens/s (None if unknown)."""
+def speed_check(min_tps=5.0, log_path=None):
+    """After the server is up: two short text requests (the first warms it up, the second uses words the server has not seen), then the second one's own timings from the server. Prints decode and prompt tokens/s and raises
+    below min_tps, so a model that sits in GPU memory but computes slowly (crawling for a whole run) stops here with the numbers. A server that does not answer a 48-token
+    request within 2 minutes is dead for our purposes (loaded, listening, never replying): that raises too, with the tail of its log. Returns the decode tokens/s."""
+    t0 = time.time()
     try:
+        import random
+        words = "lantern river copper meadow orbit canyon violin harbor ember glacier thistle mosaic quartz falcon saffron tundra marble beacon willow cobalt prairie lagoon anchor velvet summit ripple cedar pixel nectar garnet fjord ivory zephyr bramble cinder dune ember loom opal quill rust sable talon umber vortex wren yarrow".split()
         r = None
-        for _ in range(2):
-            r = server_json("/completion", dict(prompt="Count: 1, 2, 3, 4, 5,", n_predict=48, temperature=0, cache_prompt=False), timeout=240)
-        t = (r or {}).get("timings") or {}
-        tps, pps = t.get("predicted_per_second"), t.get("prompt_per_second")
+        for first in (True, False):                          # 1st: warm-up. 2nd: words never seen before: a server that is fast only on text it has already seen (weights read lazily from a slow disk) shows here
+            prompt = "Count: 1, 2, 3, 4, 5," if first else "Write these words in capitals, one per line: " + " ".join(random.sample(words, 24))
+            r = server_json("/completion", dict(prompt=prompt, n_predict=48, temperature=0, cache_prompt=False), timeout=120)
     except Exception as e:
-        print("speed check: failed to run:", repr(e)[:160], flush=True)
-        return None
+        tail = ""
+        with contextlib.suppress(Exception):
+            tail = Path(log_path).read_text(errors="replace")[-2500:] if log_path else ""
+        raise RuntimeError(f"server does not answer a 48-token request after {time.time() - t0:.0f} s ({repr(e)[:120]}): loaded but not serving. Log tail:\n{tail}")
+    t = (r or {}).get("timings") or {}
+    tps, pps = t.get("predicted_per_second"), t.get("prompt_per_second")
     print(f"speed check: decode {tps if tps is None else round(tps, 1)} tokens/s, prompt {pps if pps is None else round(pps)} tokens/s (a stop below {min_tps} tokens/s)", flush=True)
     if tps is not None and tps < min_tps:
         raise RuntimeError(f"server too slow: {tps:.1f} tokens/s decoding (a model that is loaded but not computing on the GPU?). See its server log and nvidia-smi.")
