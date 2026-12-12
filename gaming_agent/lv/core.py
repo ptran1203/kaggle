@@ -5,6 +5,7 @@ import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 from lv import notes as _nt
 from lv import nav
+from lv import diffimg as _diff
 from lv import clickinfo
 from lv.tuner import TunerMixin
 from lv.player import PlayerMixin
@@ -829,6 +830,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.plan_t = None
         self.log = deque(maxlen=40)         # {'t', 'step', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30. change/result are filled in one screenshot after the reply's own next one (see the settle loop in step)
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)
+        self.diffs, self.prev_plain = deque(maxlen=_diff.KEEP), None     # GGA_DIFF: (time, before, after, change mask, the input) of the latest steps that changed something local
         self.brief_versions, self.brief_v, self.trace = [], None, []      # the coach block the actor reads (a new version whenever it changes), the version in force, and one entry per actor decision (what it saw, did, and what followed)
         self.coach_lat = None                # game seconds the last coach card took from request to reply (None before the first card)
         self.coach_replies = deque(maxlen=2)   # (game time asked, full reply text) of the coach's last answers
@@ -943,6 +945,8 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
             self.amb_hist.append(np.abs(medium - self.prev_medium) > LOCAL_PX)
             del self.amb_hist[:-AMB_N]
         n_step = LOCAL_MIN if first else changed_px(self.prev_medium, medium, amb)          # pixels that changed since the previous step (ambient animation ignored): local, so one sprite or one HUD number counts
+        dmask = None if first else (np.abs(medium - self.prev_medium) > LOCAL_PX) & ~(amb if amb is not None else False)
+        dcmd = ''
         recent = list(getattr(obs, 'frames', None) or [])
         n_motion = 0
         if len(recent) >= 2:
@@ -956,6 +960,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         for e in self.log:
             if e['change'] is None and e.get('step', 0) < self.steps:
                 e['change'] = delta
+                dcmd = dcmd or e.get('cmd') or ''
                 if e.get('cmd'):
                     st = self.input_stats.setdefault(re.sub('[0-9]+', 'N', e['cmd'])[:70], [0, 0])
                     st[0] += 1
@@ -992,6 +997,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
             if self.blobs:
                 aimg = img = nav.draw_marks(aimg, self.blobs)
         self.frames.append((el, img))
+        if _diff.ON:
+            if dmask is not None and self.prev_plain is not None and _diff.usable(dmask):
+                self.diffs.append((el, self.prev_plain, plain, dmask, dcmd))
+            self.prev_plain = plain
         if _nt.ON:
             self.nt.tick(el, view)
         if REVIEW and el - self.hist_t >= 1.5:

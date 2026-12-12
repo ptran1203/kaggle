@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from PIL import Image
 
+from lv import diffimg as _diff
 from lv import draw_actions as _draw
 from lv import notes as _nt
 from lv.actor import COMMANDS, GRID_HELP, GRID_IGNORE, GRID_OVERLAY
@@ -274,6 +275,18 @@ class CoachMixin:
             text.append('WARNING: ' + w)
         ages = ', '.join(f'{el - t:.0f} s ago' for t, _ in imgs[:-1])
         text.append(f'Screenshots: {ages + ", " if ages else ""}and the LATEST (last), taken at game time {el:.0f} s. ' + self._coach_lag_text(el))
+        dimgs = []
+        if _diff.ON and self.diffs:                        # what the last input that changed something local changed, as two pictures after the screenshots
+            (t, before, after, mask, cmd), other = _diff.pick(self.diffs)
+            dimgs = _diff.make(before, after, mask, cmd)
+            second = ''
+            if dimgs and other:
+                more = _diff.make(other[1], other[2], other[3], other[4])
+                if more:
+                    dimgs.append(more[1])
+                    second = _diff.SECOND.format(cmd2=(other[4] or 'an input')[:60], when2=f' (at game time {other[0]:.0f} s)')
+            if dimgs:
+                text.append(_diff.DIFF_LEGEND.format(cmd1=(cmd or 'an input')[:60], when1=f' (at game time {t:.0f} s, {el - t:.0f} s before this card)', second=second))
         if COACH_OVERLAY:
             text.append(_draw.LEGEND)
         from lv.backend import PLANNER
@@ -281,7 +294,7 @@ class CoachMixin:
         self.coach_applied = applied
         game_nt = self.nt                                # a new game makes a new Notes: lines of a call that was asked in an earlier game are dropped
         stream = (lambda t, el=el, applied=applied: self._coach_partial(t, el, applied) if self.nt is game_nt else None) if COACH else None      # coach lines are used as they are finished
-        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [self.nt.strip_image(r, self.score_all) for r in strips], '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
+        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [self.nt.strip_image(r, self.score_all) for r in strips] + dimgs, '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
                                   T('PLAN_MAX_TOKENS'), 'plan', on_partial=stream)
 
     def _coach_lag_text(self, el):
