@@ -26,7 +26,7 @@ def test_slow_effort_uses_the_slow_form():
         from lv import backend, actor
         backend.restrict(None, True, False, 'slow')
         act, see = backend._GRAMMARS
-        assert 'root ::= "DID " did' in see and ' of me' in see and 'degrees' in see, see
+        assert 'root ::= "DID " did' in see and ' of me' in see and 'degrees' in see and 'verdict ::= "good" | "bad" | "no change"' in see, see
         assert backend._LEAD[0] == 'SEE: ' and backend._SEE_EXTRA[0] == 140
         assert 'DID <your previous input' in actor.actor_system(True, False, None, 'slow')
         backend.restrict(None, True, False, 'med')              # back to the medium form: the cache must not keep the slow grammar
