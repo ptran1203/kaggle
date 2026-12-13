@@ -28,7 +28,7 @@ def main():
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
     msg = args[0] if args else f"code upload {time.strftime('%Y-%m-%d %H:%M')}"
     if "--no-tests" not in sys.argv:
-        for t in ("test_loop.py", "test_notes.py", "test_draw_actions.py", "test_replay.py", "test_nav.py", "test_v2.py", "test_diff.py", "test_scene2.py", "test_evidence.py", "test_slow_form.py", "test_learned.py", "test_pool.py", "test_pool_scores.py", "test_pace_eval.py", "test_game_minutes.py", "test_kserver_flash.py", "test_speed_check.py", "test_code_policy.py"):
+        for t in ("test_loop.py", "test_notes.py", "test_draw_actions.py", "test_replay.py", "test_nav.py", "test_v2.py", "test_diff.py", "test_scene2.py", "test_evidence.py", "test_slow_form.py", "test_learned.py", "test_pool.py", "test_pool_scores.py", "test_pace_eval.py", "test_game_minutes.py", "test_playbooks.py", "test_kserver_flash.py", "test_speed_check.py", "test_code_policy.py"):
             if run([sys.executable, "-W", "ignore", str(PROJECT / "tests" / t)], PROJECT, check=False):
                 sys.exit(f"{t} failed: nothing committed or uploaded (fix it, or pass --no-tests)")
     run(["git", "add", "-A", "gaming_agent"], REPO)

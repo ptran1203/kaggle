@@ -18,7 +18,6 @@
   "pool_pacman": {"pace": "fast", "sure": true},
   "pool_asteroids": {"pace": "fast", "sure": true},
   "pool_platformer": {"pace": "fast", "sure": true},
-  "pool_radiusraid": {"pace": "fast", "sure": true},
-  "pool_oldcar": {"pace": "fast", "sure": true}
+  "pool_radiusraid": {"pace": "fast", "sure": true}
  }
 }

@@ -97,6 +97,7 @@ def build():
         shutil.copy(ROOT / f, code / f)
     for f in (ROOT / "lv").glob("*.py"):
         shutil.copy(f, code / "lv" / f.name)
+    shutil.copytree(ROOT / "strategies", code / "strategies")                                       # playbooks per kind of game (lv/playbooks.py, GGA_PLAYBOOK=1)
     shutil.copytree(ROOT / "replay", code / "replay", ignore=shutil.ignore_patterns("__pycache__"))     # prompt replay experiment + its bundle of logged cases
     (code / "dataset-metadata.json").write_text(json.dumps(
         {"title": CODE_SLUG, "id": f"{USER}/{CODE_SLUG}", "licenses": [{"name": "CC0-1.0"}]}, indent=1))
@@ -104,7 +105,7 @@ def build():
     shutil.copy(HERE / "flashnext_server.py", code / "flashnext_server.py")
     shutil.copy(HERE / "exp_config.json", code / "exp_config.json")
     import hashlib, time                                         # content hash: every upload with different code gets a different tag
-    h = hashlib.sha1(b"".join(f.read_bytes() for f in sorted(code.rglob("*.py")))).hexdigest()[:7]
+    h = hashlib.sha1(b"".join(f.read_bytes() for f in sorted([*code.rglob("*.py"), *code.rglob("*.md")]))).hexdigest()[:7]
     (code / "VERSION").write_text(f"{version_tag()} code {h} built {time.strftime('%Y-%m-%d %H:%M')}\n")
     d = BUILD / "exp"
     d.mkdir()

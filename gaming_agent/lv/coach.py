@@ -13,6 +13,7 @@ from PIL import Image
 from lv import diffimg as _diff
 from lv import draw_actions as _draw
 from lv import notes as _nt
+from lv import playbooks as _playbooks
 from lv.actor import COMMANDS, GRID_HELP, GRID_IGNORE, GRID_OVERLAY
 from lv.backend import MANAGER
 from lv.common import COACH, T, _result, _screen_key
@@ -307,7 +308,7 @@ class CoachMixin:
         self.coach_applied = applied
         game_nt = self.nt                                # a new game makes a new Notes: lines of a call that was asked in an earlier game are dropped
         stream = (lambda t, el=el, applied=applied: self._coach_partial(t, el, applied) if self.nt is game_nt else None) if COACH else None      # coach lines are used as they are finished
-        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, SYSTEM_COACH if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [self.nt.strip_image(r, self.score_all) for r in strips] + dimgs, '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
+        return PLAN_WORKER.submit((PLANNER or MANAGER).generate, (SYSTEM_COACH + (_playbooks.coach_text() if _playbooks.on() else '')) if COACH else SYSTEM_PLAN, [im for _, im in imgs] + [self.nt.strip_image(r, self.score_all) for r in strips] + dimgs, '\n'.join(text), 'GAME:' if COACH else 'SCREEN:',
                                   T('PLAN_MAX_TOKENS'), 'plan', on_partial=stream)
 
     def _coach_lag_text(self, el):
@@ -387,7 +388,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|PLAYBOOK|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -401,7 +402,7 @@ class CoachMixin:
             if SELFREVIEW and fields.get('REVIEW') and not _nothing(fields['REVIEW']):
                 self.reviews.append((el, fields['REVIEW'][:300]))
                 del self.reviews[:-6]
-            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'LAYOUT', 'EFFECTS', 'MOTION', 'PACE', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
+            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'LAYOUT', 'EFFECTS', 'MOTION', 'PACE', 'PLAYBOOK', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
                     self.game_model[k] = v[:450 if k in ('OBJECTS', 'LAYOUT') else 300]
@@ -462,6 +463,10 @@ class CoachMixin:
         game = join(gm.get('GAME'), gm.get('CONTROLS'), move, ('Start / restart: ' + gm['START']) if gm.get('START') else '', ('Look at: ' + gm['OBJECTS']) if gm.get('OBJECTS') else '', ('Screen layout (fixed parts, grid units): ' + gm['LAYOUT']) if LAYOUT and gm.get('LAYOUT') else '', gm.get('EFFECTS'), gm.get('MOTION'))
         plan = join(self.strategy, ('Avoid: ' + gm['AVOID']) if gm.get('AVOID') else '')
         rows = [f'{k}: {v}' for k, v in (('THE GAME', game), ('PLAN', plan)) if v]
+        if _playbooks.on():                                  # GGA_PLAYBOOK: how to play this KIND of game (strategies/*.md), the coach's pick or the pace default
+            name = _playbooks.pick(gm.get('PLAYBOOK'), self.nt.pace)
+            if name:
+                rows.append(f'HOW TO PLAY THIS KIND OF GAME ({name}): ' + _playbooks.text(name))
         if FIXES and gm.get('FIXES'):
             rows.append('CORRECTIONS (your own mistakes so far: what you did wrong, why, and what to do instead): ' + gm['FIXES'])
         if EXAMPLES and gm.get('EXAMPLES'):

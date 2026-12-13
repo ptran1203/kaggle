@@ -21,7 +21,6 @@ GAMES = [
     ("platformer", "HTML5_Platformer", "index.html", "Platformer", "HTML5 Platformer", "ZeroDayArcade/HTML5_Platformer", "MIT", "A side-scrolling platform game: move, jump, collect and avoid enemies.", GENERIC),
     ("solitaire", "KMN_Solitaire", "index.html", "Card", "Klondike Solitaire", "AJimber/KMN_Solitaire", "MIT", "Klondike solitaire: move all cards to the foundations.", GENERIC),
     ("match3", "Match-3-Game-HTML5", "match3.html", "Puzzle", "Match 3", "rembound/Match-3-Game-HTML5", "MIT", "Swap neighbouring tiles to make rows of three or more; the score is shown on the page.", "Mouse: click or drag a tile to swap it with a neighbour."),
-    ("oldcar", "Old-Car-Game", "index.html", "Racing", "Old Car Game", "amithviswas/Old-Car-Game", "MIT", "A retro pseudo-3D car race on a canvas: stay on the road and avoid traffic.", "Arrow keys steer, accelerate and brake."),
     ("memory", "memory-game", "index.html", "Puzzle", "Memory Game", "mmenavas/memory-game", "MIT", "Flip cards to find the matching pairs in as few turns as you can.", "Mouse: click a card to flip it."),
     ("radiusraid", "radius-raid-js13k", "index.html", "Action", "Radius Raid", "jackrugile/radius-raid-js13k", "MIT", "A space shoot 'em up: blast the enemies and survive.", GENERIC),
     ("pacman", "pacman", "index.html", "Arcade", "Pac-Man", "mumuy/pacman", "MIT", "Eat all the dots, avoid the ghosts. Score is shown on the page.", GENERIC),
