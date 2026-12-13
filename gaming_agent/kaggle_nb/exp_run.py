@@ -35,7 +35,6 @@ def start_flash_planner(code: Path, memfrac=0.62):
     return kserver.start_flashnext(memfrac)
 
 
-PUBLIC_GAMES = 4          # the practice games; a longer list is the full competition set
 FULL_MINUTES = 10         # game time per game in the competition
 
 
@@ -53,9 +52,9 @@ def submit_name(cfg):
 
 
 def game_minutes(cfg, rerun):
-    """Minutes per game, never above the competition's 10. The rerun (env KAGGLE_IS_COMPETITION_RERUN) and any run over the full game list
-    use exactly 10 whatever minutes= says (the harness sets the game time in the rerun); minutes= only matters for our own short runs."""
-    if rerun or len(cfg.get("games") or []) > PUBLIC_GAMES:
+    """Minutes per game, never above the competition's 10. The rerun (env KAGGLE_IS_COMPETITION_RERUN) uses exactly 10 whatever minutes= says (the harness sets the game time
+    there); in our own runs minutes= wins, however long the game list is (a 13-game pool run can be short)."""
+    if rerun:
         return FULL_MINUTES
     return min(cfg["minutes"], FULL_MINUTES)
 

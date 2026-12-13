@@ -11,7 +11,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parent / "game_pool"
-OUT = HERE / "build" / "pool"
+OUT = HERE.parent / "game_pool_dataset"       # outside kaggle_nb/build: ship.py wipes that folder on every upload
 USER, SLUG = "ptran1203", "gga-game-pool"
 GENERIC = "Use the keyboard and the mouse. The game explains its own controls on the screen."
 # id, folder, entry, genre, title, repo, license, description, controls

@@ -139,7 +139,11 @@ def log_experiments(res, table, out=None):
         method = (f"{tag} {setup.get('model', 'inkling')}" + (f" + planner {setup['planner']}" if setup.get("planner") else "")
                   + f", {env}, {mine[0].get('minutes')} min x {len(mine)} games")
         per = ", ".join(f"{g} {scores[g]:.3f} (raw {next(r.get('raw_best') for r in mine if r['game'] == g)})" for g in scores if scores[g] is not None)
-        note = f"AUTO from fetch_run: {per}. Fill in: what changed vs the previous run, result, next idea"
+        pace = ""
+        if out is not None:
+            import pace_eval                                    # the pace classifier against the known pace of each game (pace_truth.json, eval only)
+            pace = pace_eval.summary(pace_eval.judge_runs(out, cfg))
+        note = f"AUTO from fetch_run: {per}." + (f" PACE: {pace}." if pace else "") + " Fill in: what changed vs the previous run, result, next idea"
         new_id = f"{max(ids, default=0) + 1:03d}"
         ids.append(int(new_id))
         with path.open("a", encoding="utf8", newline="") as f:
@@ -312,6 +316,12 @@ def main():
             print("    play.log has a Traceback:", pl)
 
     prompt_lengths(out)
+    import pace_eval
+    rows = pace_eval.judge_runs(out)
+    if rows:
+        print("\npace classifier vs the known pace (pace_truth.json):")
+        pace_eval.table(rows)
+        print(pace_eval.summary(rows))
 
 
 if __name__ == "__main__":

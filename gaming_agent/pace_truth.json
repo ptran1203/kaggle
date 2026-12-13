@@ -1,0 +1,24 @@
+{
+ "comment": "EVAL ONLY: the known pace of each game, to rate the agent's pace classifier (lv/notes.py). The agent never reads this file and it is not shipped to Kaggle. Classes: fast = things move every tick, medium = moves on its own but slowly, slow = changes rarely, turn = nothing moves until an input. 'sure': false = a guess, correct it when you know better.",
+ "realtime": ["fast", "medium"],
+ "waiting": ["slow", "turn"],
+ "games": {
+  "asteroid_capitalist": {"pace": "fast", "sure": true},
+  "off_line": {"pace": "fast", "sure": true},
+  "blarglike": {"pace": "turn", "sure": true},
+  "cavebots": {"pace": "medium", "sure": false},
+  "pool_2048": {"pace": "turn", "sure": true},
+  "pool_match3": {"pace": "turn", "sure": true},
+  "pool_memory": {"pace": "turn", "sure": true},
+  "pool_minesweeper": {"pace": "turn", "sure": true},
+  "pool_solitaire": {"pace": "turn", "sure": true},
+  "pool_sokoban": {"pace": "turn", "sure": true},
+  "pool_snake": {"pace": "fast", "sure": false},
+  "pool_tetris": {"pace": "medium", "sure": false},
+  "pool_pacman": {"pace": "fast", "sure": true},
+  "pool_asteroids": {"pace": "fast", "sure": true},
+  "pool_platformer": {"pace": "fast", "sure": true},
+  "pool_radiusraid": {"pace": "fast", "sure": true},
+  "pool_oldcar": {"pace": "fast", "sure": true}
+ }
+}
