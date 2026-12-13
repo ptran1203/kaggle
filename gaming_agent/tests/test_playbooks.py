@@ -11,6 +11,9 @@ def test_every_playbook_has_a_when_line_a_body_and_is_short():
     for n, (when, body) in books.items():
         assert when and len(when) < 220 and 200 < len(body) < 1300, n
         assert "\n" in body and "-" in body, n
+    for n in ("shooter", "action", "racing"):
+        assert "lands about a second after this screenshot" in books[n][1], n         # the lead rule: act for where things will be when the input lands
+    assert "Lead your aim" in books["shooter"][1] and "WILL BE" in books["shooter"][1]
 
 
 def test_pick_follows_the_coach_then_the_pace_and_ignores_unknown_names():
