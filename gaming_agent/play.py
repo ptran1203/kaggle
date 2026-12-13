@@ -130,15 +130,15 @@ def main():
                     help="keep every scoring-tick screenshot (full size) in score/, to re-score by OCR later (rescore.py)")
     a = ap.parse_args()
 
-    games = json.loads((DATA / "games.json").read_text())["games"]
-    g = games[a.game]
+    from lv.pool import find_game       # the competition games, then the test pool (GGA_POOL)
+    g, assets = find_game(DATA, a.game, os.environ.get("GGA_POOL"))
     run = Path(a.out) if a.out else HERE / "runs" / f"{time.strftime('%Y%m%d_%H%M%S')}_{a.game}"
     run.mkdir(parents=True, exist_ok=True)
     if not a.no_frames:
         (run / "frames").mkdir(exist_ok=True)
     agent = load_agent(a.agent)
     tool_specs = make_tools(W, H)
-    srv = serve(DATA / "assets")
+    srv = serve(assets)
     url = f"http://127.0.0.1:{srv.server_address[1]}/{g['entry']}"
     steps, last_action, pool, fut = [], {}, ThreadPoolExecutor(1), None
     aborted = None
@@ -156,7 +156,7 @@ def main():
         page.goto(url)
         page.wait_for_timeout(1500)
         pl = Player(page)
-        sc = Scorer(a.game)
+        sc = Scorer(a.game, g.get("scoring"))
         t0 = time.time(); n = 0
         total = a.minutes * 60
         while True:

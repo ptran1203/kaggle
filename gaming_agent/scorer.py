@@ -32,8 +32,8 @@ def _ocr(jpg: bytes, box, scale=2):
 
 
 class Scorer:
-    def __init__(self, game_id: str):
-        spec = json.loads((DATA / "games.json").read_text())["games"][game_id]["scoring"]
+    def __init__(self, game_id: str, spec=None):
+        spec = spec or json.loads((DATA / "games.json").read_text())["games"][game_id]["scoring"]     # spec: given for the test-pool games (lv/pool.py)
         self.game_id = game_id
         self.reference, self.floor = spec["reference"], spec.get("floor") or 0.0
         self.direction = spec.get("direction", "maximize")

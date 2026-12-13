@@ -3,8 +3,17 @@
 In a competition rerun it only serves the agent (exp_config "submit_agent"). Otherwise plays exp_config.json's games x configs with play.py, then prints what the model said (modes, planner notes, last
 replies). Edit exp_config.json / this file locally, `python kaggle_nb/make.py upload-code`, then Save & Run All.
 """
-import collections, json, os, shutil, subprocess, sys, time
+import collections, glob, json, os, shutil, subprocess, sys, time
 from pathlib import Path
+
+
+def find_pool():
+    """The test-game dataset (kaggle_nb/make_pool.py), when it is attached to the notebook: its folder, else ''."""
+    for pat in ("/kaggle/input/gga-game-pool", "/kaggle/input/datasets/*/gga-game-pool"):
+        for hit in glob.glob(pat):
+            if os.path.exists(os.path.join(hit, "games.json")):
+                return hit
+    return ""
 
 
 def serve(code: Path, agent_file: str):
@@ -115,6 +124,8 @@ def main(code: Path, show=False, frames=False, **override):
         for game in cfg["games"]:
             out = out_root / f"{name}__{game}"
             env = dict(os.environ, GGA_PROFILE="kaggle", PYTHONUNBUFFERED="1", GGA_LOGDIR=str(out), **{k: str(v) for k, v in extra.items()})
+            if find_pool():
+                env["GGA_POOL"] = find_pool()                  # games of the test pool (ids like pool_2048) are played from that dataset
             t0 = time.time()
             proc = subprocess.Popen([sys.executable, str(code / "play.py"), "--game", game, "--agent", str(code / agent),
                                      "--minutes", str(cfg["minutes"]), "--no-open", "--score-frames", "--out", str(out)]
