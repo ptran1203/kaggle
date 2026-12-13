@@ -13,6 +13,7 @@ import agent_code as AC
 import tempfile
 from pathlib import Path
 _tmp = Path(tempfile.mkdtemp())
+AC.KIND = 'any'                       # the older tests play the controller in a game whose coach says nothing about THREAT
 AC.LOG, AC.POLICY_DIR = _tmp / 'code_policies.log', _tmp / 'policies'          # the tests must not write into logs/
 
 
@@ -275,6 +276,36 @@ def test_a_policy_that_keeps_asking_for_help_is_asked_again_less_and_less_often(
         AC.write_policy, AC.WAKE = old
 
 
+def test_the_controller_plays_only_hostile_real_time_games():
+    def general(threat, pace='fast'):
+        return types.SimpleNamespace(game_model={'THREAT': threat} if threat else {}, nt=types.SimpleNamespace(pace=pace))
+    old_kind, old_w = AC.KIND, AC.write_policy
+    AC.KIND = 'hostile'
+    try:
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        for threat, pace, want in (('hostile, shots kill me in seconds', 'fast', True), ('Hostile', 'medium', True), ('benign, waiting only wastes time', 'fast', False),
+                                   ('none, nothing happens until I act', 'turn', False), ('hostile, but', 'turn', False), ('hostile', 'slow', False), (None, 'fast', False)):
+            agent.base.general = general(threat, pace)
+            assert agent.eligible() is want, (threat, pace)
+        agent.base.general = None
+        assert agent.eligible() is False, 'before the coach has spoken the general agent plays'
+        AC.KIND = 'any'
+        assert agent.eligible() is True
+        AC.KIND = 'hostile'
+        AC.write_policy = fake
+        agent.base.general = general('benign, the road just scrolls')
+        played = _play(agent, info, None, n=40)
+        assert ['ArrowRight'] not in played and ['Enter'] in played and not written, 'a benign game: the general agent plays, no policy is written'
+        agent2, info2, written2, fake2 = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        AC.write_policy = fake2
+        agent2.base.general = general('hostile, falling blocks')
+        played = _play(agent2, info2, None, n=40)
+        assert ['ArrowRight'] in played, 'a hostile game: the policy plays'
+        assert "[controller] on" in AC.LOG.read_text() and "[controller] off" in AC.LOG.read_text()
+    finally:
+        AC.KIND, AC.write_policy = old_kind, old_w
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -289,4 +320,5 @@ if __name__ == '__main__':
     test_a_pixel_policy_is_not_rejected_for_the_time_the_frame_takes_and_a_really_slow_one_is()
     test_key_names_are_forgiven_and_isinstance_is_available()
     test_a_policy_that_keeps_asking_for_help_is_asked_again_less_and_less_often()
+    test_the_controller_plays_only_hostile_real_time_games()
     print('ok')

@@ -112,6 +112,7 @@ OBJECTS: what each kind of object LOOKS like (colour, shape, size): first the PL
 {LAYOUT_LINE if LAYOUT else ''}EFFECTS: what each of those objects, and the main actions, do to what the game counts, with the amount, each named by its look or its name on screen: costs or gives lives, health, score, money, energy, moves or time (dies at once, loses 1 of N lives, +50 score, costs 20 energy, uses up a move), blocks the way, allows a move, does nothing; mark guesses with "probably"; 240 characters at most (write unchanged when still right)
 MOTION: what moves by itself and how: where it comes from (which side or edge), which way it travels, how fast (slow, medium, fast) and whether it aims at the player or follows a pattern; objects that stay put are fixed; if nothing moves until the player acts write: nothing moves until the player acts; 240 characters at most (write unchanged when still right)
 PACE: fast (the screen changes all the time), medium, slow (it changes only now and then) or turn-based (still until a key is pressed): that word first, then the evidence
+THREAT: hostile (standing still gets you hurt or killed within seconds: enemies, shots, hazards, falling or approaching objects), benign (the game keeps moving but waiting only wastes time or score) or none (nothing happens until you act): that word first, then the evidence
 WORKS: one NEW confirmed lesson: input -> what it does -> why it helps, as a rule that stays true and is not a repeat of the journal, or none
 FAILS: one NEW lesson about what did not work or hurt: the input, what it caused and any message the game showed, as a rule to avoid, or none
 MOVE: how far and which way one input moved the player, measured from the screenshots and the log (example: hold KEY 200 -> about 1 player width in the direction of that key), or ?
@@ -390,7 +391,7 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|PLAYBOOK|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|THREAT|PLAYBOOK|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
@@ -404,7 +405,7 @@ class CoachMixin:
             if SELFREVIEW and fields.get('REVIEW') and not _nothing(fields['REVIEW']):
                 self.reviews.append((el, fields['REVIEW'][:300]))
                 del self.reviews[:-6]
-            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'LAYOUT', 'EFFECTS', 'MOTION', 'PACE', 'PLAYBOOK', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
+            for k in ('GAME', 'CONTROLS', 'OBJECTS', 'LAYOUT', 'EFFECTS', 'MOTION', 'PACE', 'THREAT', 'PLAYBOOK', 'METRICS', 'START', 'AVOID'):          # the stable game model: only replaced when the coach writes something new
                 v = fields.get(k, '')
                 if v and v.lower().strip('. ') not in ('unchanged', 'none', '?', 'n/a') and not (v.lower().startswith('unknown') and self.game_model.get(k)) and not (k in ('START', 'AVOID') and _nothing(v)):
                     self.game_model[k] = v[:450 if k in ('OBJECTS', 'LAYOUT') else 300]

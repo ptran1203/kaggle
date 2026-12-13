@@ -34,6 +34,7 @@ POLICY_TOKENS_MAX = int(os.environ.get("GGA_POLICY_TOKENS_MAX", 4800))  # a repl
 IDLE_MAX = 0.8            # a policy that presses nothing in this share of its steps (after IDLE_MIN_STEPS) is rewritten during the attempt
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
+KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
 WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
 WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 3.0))  # the general agent plays this long after a wake event
@@ -282,12 +283,26 @@ class Agent:
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
+        self.gate_seen = None                  # the last answer of eligible() that was logged
         self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
         self.cur, self.versions = None, []                    # stats of the running policy, and of the ones it replaced: {code, t0, steps, idle, outs}
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
         C.MEMORY = ""
         self.rng = random.Random(0)
+
+    def eligible(self):
+        """May the controller play this game? With GGA_CODE_KIND=hostile only when the coach's THREAT line says hostile and the game is real-time (not turn-based or slow); until the coach has spoken the general agent plays."""
+        if KIND == "any":
+            return True
+        g = self.base.general
+        gm = getattr(g, "game_model", None) or {}
+        pace = getattr(getattr(g, "nt", None), "pace", "unknown")
+        ok = str(gm.get("THREAT", "")).lower().startswith("hostile") and pace not in ("turn", "slow")
+        if ok != self.gate_seen and gm.get("THREAT"):
+            self.gate_seen = ok
+            log(f"[controller] {'on' if ok else 'off'}: coach says THREAT {str(gm.get('THREAT'))[:60]!r}, pace {pace}")
+        return ok
 
     def wake(self, reason, el):
         """A wake event: the general agent plays for WAKE_HOLD_S and the policy is rewritten from this screen (the request carries the reason). False when it is off, no policy plays, or one just happened."""
@@ -528,7 +543,7 @@ class Agent:
             self.prev_scene, self.prev_t = scn, el
             self.last_img = img
             self.trace = (self.trace + [scn])[-60:]
-            wants = "code" in ARMS and (self.arm == "code" or self.policy is None)
+            wants = "code" in ARMS and (self.arm == "code" or self.policy is None) and self.eligible()
             if (POLICY_EVERY_S > 0 and self.policy is not None and self.arm == "code" and not self.want_rewrite and self.pending is None
                     and self.written_t is not None and el - self.written_t >= POLICY_EVERY_S and self.fails < 3):
                 self.want_rewrite = True                          # the periodic rewrite: from the current screen and the numbers of the running policy
@@ -544,7 +559,7 @@ class Agent:
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
             return a
-        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until:
+        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and self.eligible():
             try:
                 t_pol = time.perf_counter()
                 out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate))
