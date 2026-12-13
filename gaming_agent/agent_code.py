@@ -33,6 +33,10 @@ POLICY_TOKENS_MAX = int(os.environ.get("GGA_POLICY_TOKENS_MAX", 4800))  # a repl
 IDLE_MAX = 0.8            # a policy that presses nothing in this share of its steps (after IDLE_MIN_STEPS) is rewritten during the attempt
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
+WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
+WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
+WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 3.0))  # the general agent plays this long after a wake event
+WAKE_COOLDOWN_S = 8.0     # least time between two wake events (a scrolling background must not wake it every step)
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
@@ -59,7 +63,20 @@ def policy(scene):
     #   aim: optional (x, y) in screenshot pixels to point the mouse at, e.g. the nearest enemy
     #   example with the mouse: return ['ArrowLeft', 'Mouse'], (enemy['cx'], enemy['cy'])
 
-Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Use the mouse only if the Controls in the brief say the game uses it. Keep it under 60 lines. Output only the code."""
+Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Use the mouse only if the Controls in the brief say the game uses it. Keep it under 60 lines. Return the string 'handoff' (or ('handoff', 'why')) instead of keys when you cannot tell what is on the screen or the situation is not covered: the general agent then plays for a few seconds and you are asked to rewrite the policy from the new screen. Output only the code."""
+
+
+class Handoff(Exception):
+    """The policy asked for help (returned 'handoff')."""
+
+
+def handoff_reason(res):
+    """None, or the reason (maybe '') when a policy's return value is 'handoff' or ('handoff', 'why')."""
+    if res == "handoff":
+        return ""
+    if isinstance(res, tuple) and len(res) == 2 and res[0] == "handoff":
+        return str(res[1])[:80]
+    return None
 
 
 def compile_policy(code):
@@ -221,16 +238,29 @@ class Agent:
         self.idle_rewrites, self.files = 0, {}                 # files: policy code -> the .py file it was saved to
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.periodic, self.last_el = False, 0.0
+        self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
         self.cur, self.versions = None, []                    # stats of the running policy, and of the ones it replaced: {code, t0, steps, idle, outs}
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
         C.MEMORY = ""
         self.rng = random.Random(0)
 
+    def wake(self, reason, el):
+        """A wake event: the general agent plays for WAKE_HOLD_S and the policy is rewritten from this screen (the request carries the reason). False when it is off, no policy plays, or one just happened."""
+        if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < WAKE_COOLDOWN_S:
+            return False
+        self.wake_last, self.wake_until, self.wake_reason = el, el + WAKE_HOLD_S, reason
+        self.wakes[reason.split(":")[0]] += 1
+        log(f"[wake] {reason} at {el:.0f} s: the general agent plays for {WAKE_HOLD_S:g} s, the policy is rewritten from this screen")
+        if self.fails < 3 and self.pending is None and self.candidate is None:
+            self.want_rewrite, self.periodic = True, True
+        return True
+
     # -- screen state -----------------------------------------------------------------------------------
     def _alive(self, img, el):
         gray = np.asarray(img.convert("L").resize((80, 50)), dtype=np.float32)
         diff = 0.0 if self.prev_gray is None else float(np.abs(gray - self.prev_gray).mean())
+        self.big_change = 0.0 if self.prev_gray is None else float((np.abs(gray - self.prev_gray) > 40).mean())      # share of the screen that jumped: a scene change, not sprites moving
         self.prev_gray = gray
         self.motion = (self.motion + [diff > 0.35])[-4:]
         moving = sum(self.motion) >= 2
@@ -405,6 +435,9 @@ class Agent:
         if share is not None and share >= IDLE_MAX:
             text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target in the blob list. "
                         "Pick the player by what it does (it moves when keys are pressed) or by size and position, and always return some key.")
+        if self.wake_reason:
+            text.append("WHY YOU ARE ASKED NOW: " + self.wake_reason + ". The policy gave up the screen for a moment; check that it still fits what the screen shows now.")
+            self.wake_reason = ""
         small = img.copy(); small.thumbnail((768, 480))
         end = None
         if self.history and self.last_img is not None:
@@ -439,6 +472,8 @@ class Agent:
         el = obs.elapsed_s
         self.last_el = el
         alive = self._alive(img, el)
+        if alive and self.big_change >= WAKE_SHARE:
+            self.wake(f"scene change: {100 * self.big_change:.0f}% of the screen changed in one step", el)
         self._poll()
         dt = None if self.prev_t is None else el - self.prev_t
         scn = S.analyze(img, self.prev_scene, dt) if alive else None
@@ -462,10 +497,13 @@ class Agent:
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
             return a
-        if alive and self.arm == "code" and self.policy is not None:
+        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until:
             try:
-                keys, buttons, aim = parse_out(self.policy(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=el - self.alive_since)),
-                                               scn["w"], scn["h"])
+                out = self.policy(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=el - self.alive_since))
+                ho = handoff_reason(out)
+                if ho is not None:
+                    raise Handoff(ho)
+                keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.last_keys = keys
                 self.used_policy = True
                 if self.ledger_of is not self.policy:                       # a different policy: its own ledger
@@ -489,6 +527,8 @@ class Agent:
                 a = Action("sequence", {"steps": [step]})
                 a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0}
                 return a
+            except Handoff as h:
+                self.wake("the policy asked for help" + (f": {h}" if str(h) else ""), el)
             except Exception as e:
                 self.errors += 1
                 if self.errors in (1, 20):

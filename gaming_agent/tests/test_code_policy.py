@@ -142,9 +142,89 @@ def test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite
         AC.write_policy, AC.POLICY_EVERY_S = old_w, old_every
 
 
+def _wake_agent(policy_code, rewrite_code=None):
+    written = []
+
+    def fake_write(text, image, trace, tries=3, end_image=None):
+        written.append(text)
+        code = rewrite_code or policy_code
+        return code, AC.compile_policy(code), 0
+    agent = AC.Agent.__new__(AC.Agent)
+    agent.pool = AC.ThreadPoolExecutor(1)
+    agent.reset_game()
+    agent.base = types.SimpleNamespace(general=None, step=lambda obs, tools: AC.Action('sequence', {'steps': [{'keys': ['Enter'], 'duration_ms': 200}]}))      # the general agent: Enter
+    info = {'description': 'Dodge.', 'controls': 'Arrows.', 'width': test_loop.W, 'height': test_loop.H, 'game_id': 'fake', 'title': 'f', 'genre': 'x'}
+    agent.policy, agent.code, agent.key, agent.want_rewrite, agent.written_t = AC.compile_policy(policy_code), policy_code, (info['game_id'], info['description']), False, 0.0
+    return agent, info, written, fake_write
+
+
+def _play(agent, info, frames_at, n=80, white_at=None):
+    """Step n frames 0.2 s apart; a white screen at the steps in white_at (a scene change). Returns the keys of every played step."""
+    import io
+    played, t = [], 0.0
+    white = io.BytesIO(); Image.new('RGB', (test_loop.W, test_loop.H), (255, 255, 255)).save(white, 'JPEG'); white = white.getvalue()
+    for i in range(n):
+        jpg = white if white_at and i in white_at else test_loop.frame(i)
+        obs = types.SimpleNamespace(image=jpg, elapsed_s=t, info=info, frames=[(t, jpg)], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
+        a = agent.step(obs, [])
+        if agent.pending is not None:
+            agent.pending.result(10)
+        played.append(a.params['steps'][0]['keys'] if a.tool == 'sequence' and a.params.get('steps') else None)
+        t = round(t + 0.2, 3)
+    return played
+
+
+def test_handoff_is_read_from_the_policy_return():
+    assert AC.handoff_reason('handoff') == '' and AC.handoff_reason(('handoff', 'a menu I do not know')) == 'a menu I do not know'
+    assert AC.handoff_reason(['ArrowLeft']) is None and AC.handoff_reason((['ArrowLeft'], (3, 4))) is None and AC.handoff_reason(None) is None
+
+
+def test_a_scene_change_gives_the_screen_to_the_general_agent_for_a_while_and_asks_for_a_rewrite():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    old = AC.write_policy, AC.WAKE
+    AC.write_policy, AC.WAKE = fake, True
+    try:
+        played = _play(agent, info, None, n=70, white_at={30})
+        assert agent.wakes.get('scene change') == 1, dict(agent.wakes)
+        assert ['Enter'] in played[31:45], 'the general agent plays right after the scene change'
+        assert played[60] == ['ArrowRight'], 'the policy plays again after the hold'
+        assert written and 'WHY YOU ARE ASKED NOW: scene change' in written[0], written[:1]
+        assert '[wake] scene change' in AC.LOG.read_text()
+    finally:
+        AC.write_policy, AC.WAKE = old
+
+
+def test_a_policy_that_returns_handoff_wakes_the_model_with_its_reason():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ('handoff', 'two screens I cannot tell apart') if scene.t > 3 else ['ArrowRight']", "def policy(scene):\n    return ['ArrowUp']")
+    old = AC.write_policy, AC.WAKE
+    AC.write_policy, AC.WAKE = fake, True
+    try:
+        played = _play(agent, info, None, n=60)
+        assert agent.wakes.get('the policy asked for help') == 1, dict(agent.wakes)
+        assert ['Enter'] in played, 'the general agent plays while the policy is waiting for a rewrite'
+        assert written and 'two screens I cannot tell apart' in written[0], written[:1]
+    finally:
+        AC.write_policy, AC.WAKE = old
+
+
+def test_wake_events_are_off_by_default_and_a_scene_change_then_does_nothing():
+    assert AC.WAKE is False
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    old = AC.write_policy
+    AC.write_policy = fake
+    try:
+        played = _play(agent, info, None, n=60, white_at={30})
+        assert not agent.wakes and ['Enter'] not in played[31:45]
+    finally:
+        AC.write_policy = old
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
     test_every_policy_is_saved_as_a_file_with_its_result_and_rejected_ones_too()
     test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite_rolls_back()
+    test_handoff_is_read_from_the_policy_return()
+    test_a_scene_change_gives_the_screen_to_the_general_agent_for_a_while_and_asks_for_a_rewrite()
+    test_a_policy_that_returns_handoff_wakes_the_model_with_its_reason()
+    test_wake_events_are_off_by_default_and_a_scene_change_then_does_nothing()
     print('ok')
