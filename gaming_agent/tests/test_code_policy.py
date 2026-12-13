@@ -306,6 +306,82 @@ def test_the_controller_plays_only_hostile_real_time_games():
         AC.KIND, AC.write_policy = old_kind, old_w
 
 
+def _play_moving(agent, info, pattern):
+    """One step per entry of `pattern` (True = the screen moves, False = it stays put); returns (mode, keys) of every step."""
+    out, t = [], 0.0
+    for i, moving in enumerate(pattern):
+        jpg = test_loop.frame(i, moving=moving)
+        obs = types.SimpleNamespace(image=jpg, elapsed_s=t, info=info, frames=[(t, jpg)], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
+        a = agent.step(obs, [])
+        if agent.pending is not None:
+            agent.pending.result(10)
+        out.append(((a.meta or {}).get('mode'), a.params['steps'][0]['keys'] if a.tool == 'sequence' and a.params.get('steps') else None))
+        t = round(t + 0.2, 3)
+    return out
+
+
+def test_the_restart_key_is_read_from_the_start_line():
+    assert AC.restart_key('Press Space.') == 'Space' and AC.restart_key('Press the Space bar to start or restart') == 'Space'
+    assert AC.restart_key('Tap Enter to play again') == 'Enter' and AC.restart_key('press RETURN') == 'Enter'
+    assert AC.restart_key('Press R after game over') == 'r' and AC.restart_key('click the PLAY button') is None
+    assert AC.restart_key('press a button to start') is None and AC.restart_key(None) is None and AC.restart_key('') is None
+
+
+def test_after_a_death_the_controller_presses_the_start_key_itself_and_then_hands_over():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    old_w = AC.write_policy
+    AC.write_policy = fake
+    try:
+        return _restart_checks(agent, info)
+    finally:
+        AC.write_policy = old_w
+
+
+def _restart_checks(agent, info):
+    agent.base.general = types.SimpleNamespace(game_model={'START': 'Press Space.'}, nt=types.SimpleNamespace(pace='fast'), score_all=[])
+    steps = _play_moving(agent, info, [True] * 20 + [False] * 40)             # it dies and the screen stays dead
+    modes = [m for m, _ in steps]
+    presses = [i for i, (m, k) in enumerate(steps) if m == 'restart' and k == ['Space'] and i >= 20]      # (step 0: the title screen, before the game ever moved, also gets the start key)
+    assert len(presses) == AC.RESTART_TRIES, presses
+    assert all(b - a >= 5 for a, b in zip(presses, presses[1:])), 'one press a second, not every step'
+    assert 'restart' in modes and ['Enter'] in [k for m, k in steps[presses[-1]:]], 'after the tries the general agent (the stub presses Enter) plays'
+    assert steps[:20].count(('code', ['ArrowRight'])) >= 15
+    agent2, info2, written2, fake2 = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    agent2.base.general = types.SimpleNamespace(game_model={'START': 'Press Space.'}, nt=types.SimpleNamespace(pace='fast'), score_all=[])
+    steps2 = _play_moving(agent2, info2, [True] * 20 + [False] * 10 + [True] * 20)          # the restart works: the screen moves again
+    assert any(m == 'restart' and k == ['Space'] for m, k in steps2) and ['Enter'] not in [k for _, k in steps2], 'no model call was needed'
+    assert steps2[-1] == ('code', ['ArrowRight']) and agent2.restart_tries == 0, 'the controller plays again and the count starts over'
+
+
+def test_no_scripted_restart_for_a_click_start_or_when_it_is_off():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    agent.base.general = types.SimpleNamespace(game_model={'START': 'Click the PLAY button.'}, nt=types.SimpleNamespace(pace='fast'), score_all=[])
+    assert 'restart' not in [m for m, _ in _play_moving(agent, info, [True] * 20 + [False] * 20)]
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    agent.base.general = types.SimpleNamespace(game_model={'START': 'Press Space.'}, nt=types.SimpleNamespace(pace='fast'), score_all=[])
+    old = AC.FAST_RESTART
+    AC.FAST_RESTART = False
+    try:
+        assert 'restart' not in [m for m, _ in _play_moving(agent, info, [True] * 20 + [False] * 20)]
+    finally:
+        AC.FAST_RESTART = old
+
+
+def test_the_wake_hold_is_short_and_shorter_when_the_policy_asked():
+    assert AC.WAKE_HOLD_S == 2.0 and AC.WAKE_HANDOFF_HOLD_S == 1.0
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    old = AC.write_policy, AC.WAKE
+    AC.write_policy, AC.WAKE = fake, True
+    try:
+        agent.wake('scene change: 60% of the screen changed in one step', 100.0)
+        assert agent.wake_until == 102.0
+        agent.wake_last = -1e9
+        agent.wake('the policy asked for help: no player', 200.0)
+        assert agent.wake_until == 201.0
+    finally:
+        AC.write_policy, AC.WAKE = old
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -321,4 +397,8 @@ if __name__ == '__main__':
     test_key_names_are_forgiven_and_isinstance_is_available()
     test_a_policy_that_keeps_asking_for_help_is_asked_again_less_and_less_often()
     test_the_controller_plays_only_hostile_real_time_games()
+    test_the_restart_key_is_read_from_the_start_line()
+    test_after_a_death_the_controller_presses_the_start_key_itself_and_then_hands_over()
+    test_no_scripted_restart_for_a_click_start_or_when_it_is_off()
+    test_the_wake_hold_is_short_and_shorter_when_the_policy_asked()
     print('ok')

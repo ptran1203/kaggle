@@ -125,6 +125,8 @@ def video(run, out, speed=1.0, progress=None):
             a_title = (f"ACTOR REPLY  (call at {r['t0']:.1f}s, took {r['t1'] - r['t0']:.1f}s)" if r else "ACTOR REPLY")
             if not back:
                 a_title += f"  - new call from {c['t0']:.1f}s is WAITING for its reply"
+            if mode in ("code", "restart"):                       # the controller plays now: this is the last reply the actor wrote, not what is being played
+                a_title += "  - NOT PLAYING NOW (the controller does)"
             a_body = r["reply"] if r else ""
             back = (ri, back)
             prompt_title = f"PROMPT SENT TO ACTOR  (user text, {len(c['text'])} chars)"
@@ -147,9 +149,12 @@ def video(run, out, speed=1.0, progress=None):
         canvas.paste(frame, (10, 10))
         d = ImageDraw.Draw(canvas)
         d.text((12, FRAME_H + 16), f"t={t:6.1f}s   best score {fmt(s.get('score'))}   mode: {mode}", fill=(255, 230, 80), font=f_status)
+        if mode in ("code", "restart"):                           # the written controller (agent_code.py) plays this step, not the actor model
+            d.rectangle((10, 10, 250, 38), fill=(20, 140, 60) if mode == "code" else (150, 110, 20))
+            d.text((20, 16), "CONTROLLER PLAY" if mode == "code" else "CONTROLLER RESTART", fill=(255, 255, 255), font=f_status)
         d.text((12, FRAME_H + 38), "played: " + cmd[:96], fill=(140, 220, 255), font=f_status)
         left_y = FRAME_H + 66
-        canvas.paste(cached(("a", ai, back), lambda: panel(LEFT_W, H - left_y - 10, a_title, a_body, f_title, f_body)), (10, left_y))
+        canvas.paste(cached(("a", ai, back, mode in ("code", "restart")), lambda: panel(LEFT_W, H - left_y - 10, a_title, a_body, f_title, f_body)), (10, left_y))
         canvas.paste(cached(("p", pi, inflight), lambda: panel(RIGHT_W, PLAN_H, p_title, p_body, f_title, f_body, (200, 230, 200))), (RIGHT_X, 10))
         canvas.paste(cached(("u", ai), lambda: panel(RIGHT_W, H - PLAN_H - 30, prompt_title, prompt_body, f_title, f_body, (210, 210, 235))),
                      (RIGHT_X, PLAN_H + 20))

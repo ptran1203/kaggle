@@ -37,7 +37,11 @@ POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy 
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
 WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
-WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 3.0))  # the general agent plays this long after a wake event
+WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 2.0))  # the general agent plays this long after a scene-change wake event
+WAKE_HANDOFF_HOLD_S = float(os.environ.get("GGA_WAKE_HANDOFF_HOLD_S", 1.0))   # ... and after the policy asked for help (the screen has not changed: a short look is enough)
+FAST_RESTART = os.environ.get("GGA_FAST_RESTART", "1") == "1"      # after a death the controller presses the coach's START key itself (no model call) a few times before the general agent takes over
+RESTART_TRIES = 3         # scripted restart presses before the general agent is asked
+RESTART_GAP_S = 1.0       # seconds between two of them
 SELF_CHECK_S_PER_CALL = 0.12   # a written policy must answer in this many seconds on average on the recorded scenes (the step is 0.2 s; the frame build is not counted)
 WAKE_COOLDOWN_S = 8.0     # least time between two wake events (a scrolling background must not wake it every step)
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
@@ -88,6 +92,16 @@ Example: line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), r
 Pixel work is costly: use at most a few numpy operations per call, and only when the blobs are not enough."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
 SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
+
+def restart_key(start):
+    """The key the coach's START line says to press (Space, Enter or a capital letter like R), else None (a click or anything else: the general agent does it)."""
+    s = str(start or "")
+    m = re.search(r"\b(?:press|tap|hit|push)\s+(?:the\s+)?(space(?:bar)?|enter|return)\b", s, re.I)
+    if m:
+        return "Space" if m.group(1).lower().startswith("space") else "Enter"
+    m = re.search(r"\b(?i:press|tap|hit|push)\s+(?i:the\s+)?([A-Z])\b(?!\w)", s)       # the letter itself must be a capital
+    return m.group(1).lower() if m else None
+
 
 CV2 = PA.cv2_for_policy()      # the limited OpenCV a policy may use (None when it is not installed)
 
@@ -283,6 +297,7 @@ class Agent:
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
+        self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
@@ -310,9 +325,10 @@ class Agent:
         cool = WAKE_COOLDOWN_S * (2 ** min(3, self.wakes[kind])) if kind.startswith("the policy asked") else WAKE_COOLDOWN_S      # a policy that keeps asking for help is not fixed by being asked again at once
         if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < cool:
             return False
-        self.wake_last, self.wake_until, self.wake_reason = el, el + WAKE_HOLD_S, reason
+        hold = WAKE_HANDOFF_HOLD_S if kind.startswith("the policy asked") else WAKE_HOLD_S
+        self.wake_last, self.wake_until, self.wake_reason = el, el + hold, reason
         self.wakes[kind] += 1
-        log(f"[wake] {reason} at {el:.0f} s: the general agent plays for {WAKE_HOLD_S:g} s, the policy is rewritten from this screen")
+        log(f"[wake] {reason} at {el:.0f} s: the general agent plays for {hold:g} s, the policy is rewritten from this screen")
         if self.fails < 3 and self.pending is None and self.candidate is None:
             self.want_rewrite, self.periodic = True, True
         return True
@@ -333,6 +349,7 @@ class Agent:
                 self.start_attempt()
             if not self.alive:
                 self.alive, self.alive_since = True, el
+                self.restart_tries = 0
                 self.start_attempt()
         else:
             self.static_n += 1
@@ -555,6 +572,17 @@ class Agent:
                 self.pending = self._request(info, img, scn)
         else:
             self.prev_scene, self.prev_t = None, None
+        if (not alive and FAST_RESTART and self.arm == "code" and self.policy is not None and self.restart_tries < RESTART_TRIES and self.eligible()
+                and restart_key(getattr(self.base.general, "game_model", {}).get("START"))):
+            key = restart_key(self.base.general.game_model.get("START"))
+            press = el - self.restart_t >= RESTART_GAP_S
+            if press:
+                self.restart_t, self.restart_tries, self.restarts = el, self.restart_tries + 1, self.restarts + 1
+                if self.restarts == 1:
+                    log(f"[restart] the controller presses {key} itself after a death (the coach's START line), {RESTART_TRIES} tries, then the general agent")
+            a = Action("sequence", {"steps": [{"keys": [key] if press else [], "duration_ms": 200}]})
+            a.meta = {"arm": "code", "mode": "restart", "cmd": f"tap {key}" if press else "wait", "notes": "", "reply": "", "frozen": 0}
+            return a
         if alive and self.arm == "idle":                      # baseline: press nothing while the game runs
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
