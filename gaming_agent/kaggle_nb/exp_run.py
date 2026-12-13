@@ -116,7 +116,7 @@ def main(code: Path, show=False, frames=False, **override):
             kserver.start_flashnext()
         else:
             from lv import kserver
-            judge = extra.get("GGA_JUDGE") == "1"            # GGA_JUDGE: a third request in flight (the background referee), so a third slot and 1.5x the context (the context is shared by the slots)
+            judge = any(extra.get(k) == "1" for k in ("GGA_JUDGE", "GGA_INSIGHTS", "GGA_NOTES"))            # GGA_JUDGE: a third request in flight (the background referee), so a third slot and 1.5x the context (the context is shared by the slots)
             ctx = int(extra.get("GGA_CTX") or (16384 if extra.get("GGA_COACH_THINK", "0.7") else 8192))
             kserver.start_server(ctx=ctx * 3 // 2 if judge else ctx, model=model, parallel=(3 if judge else 2) if extra.get("GGA_CONCURRENT", "1") == "1" else 1)   # no-op when that model (and slot count) already runs, else restarts it
         if planner:

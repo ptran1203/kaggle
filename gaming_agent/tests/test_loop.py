@@ -952,6 +952,51 @@ def test_judge_runs_in_the_background_and_its_verdict_feeds_the_memory():
         done(agent)
 
 
+def test_insights_and_notes_are_written_in_the_background_and_shown_to_actor_and_coach():
+    """GGA_INSIGHTS=1 / GGA_NOTES=1: a helper call writes rules from the latest inputs and notes from the screenshot, on the worker thread; the next actor prompt shows both (not the per-input
+    block), the coach card shows the rules with the line that tells it to fix a strategy rule they contradict. The step never waits."""
+    from lv import judge
+    os.environ['GGA_INSIGHTS'] = os.environ['GGA_NOTES'] = '1'
+    agent, model = make_agent([CARD_FAST], plan_every=1.0)
+    plain = model.generate
+    seen = []
+
+    def gen(system, images, text, prefill, max_new, mode, **k):
+        if mode == 'judge':
+            time.sleep(0.2)
+            seen.append((prefill, len(images), text))
+            return ('RULE: when the block is next to the player: tapping toward it pushes it away, because the screen shows it further each time' if prefill == 'RULE:'
+                    else 'NOTE: red block upper left\nNOTE: player centre')
+        return plain(system, images, text, prefill, max_new, mode, **k)
+    MANAGER.generate = gen
+    try:
+        run(agent, 16)
+        judge.wait()
+        assert {p for p, _, _ in seen} == {'RULE:', 'NOTE:'} and all(n == 1 for _, n, _ in seen), [(p, n) for p, n, _ in seen]
+        assert any('Latest inputs (oldest first)' in t for p, _, t in seen if p == 'RULE:'), [t[:300] for p, _, t in seen if p == 'RULE:']
+        assert agent.insights.rules and agent.insights.notes == ['red block upper left', 'player centre']
+        run(agent, 3, t0=16.2)
+        late = [t for m, t in model.calls if m == 'see'][-1]
+        assert 'What you have learned about this game' in late and 'pushes it away' in late, late[-700:]
+        assert 'What you have seen on this board' in late and 'player centre' in late
+        assert 'What you learned in this game' not in late, 'the per-input block is replaced'
+        assert 'rewrite that strategy rule' in agent._learned_text(coach=True) and 'rewrite that strategy rule' not in agent._learned_text(), 'the coach is told to fix clashing rules'
+        assert '_learned_text(coach=True)' in open(os.path.join(os.path.dirname(core.__file__), 'coach.py'), encoding='utf-8').read(), 'the coach card asks for the coach version'
+        assert core.Agent().insights.rules == [], 'a new game starts without them'
+    finally:
+        os.environ.pop('GGA_INSIGHTS', None); os.environ.pop('GGA_NOTES', None)
+        done(agent)
+
+
+def test_insights_and_notes_are_off_by_default():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        run(agent, 8)
+        assert model.n('judge') == 0 and not agent.insights.rules and not agent.insights.notes
+    finally:
+        done(agent)
+
+
 def test_judge_is_off_by_default():
     agent, model = make_agent([CARD_FAST], plan_every=1000)
     try:

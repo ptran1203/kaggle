@@ -281,9 +281,11 @@ class CoachMixin:
             text.append('Score readings so far: ' + ', '.join(f'{t:.0f}s: {s}' for t, s in self.scores))
         text.append(self._time(info, el))
         text.append('Recent inputs (oldest first):\n' + self._log_text(8))
-        learned = self._learned_text()                         # the actor's own verdicts on its inputs (lv/learned.py): real outcomes for the next card
+        learned = self._learned_text(coach=True)               # the actor's own verdicts on its inputs (lv/learned.py): real outcomes for the next card
         if learned:
             text.append(learned)
+        if self._notes_text():
+            text.append(self._notes_text())
         w = self._warnings(refused, _screen_key(self.prev_small))
         if w:
             text.append('WARNING: ' + w)

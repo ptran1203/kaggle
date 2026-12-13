@@ -5,6 +5,7 @@ Owns its prompts (the command language, the SEE forms per effort level, the syst
 `ActorMixin` is mixed into `Agent` (lv/core.py); it only uses state the Agent sets up."""
 import os
 import re
+import time
 
 from lv import nav, see_forms
 from lv.backend import MANAGER, SEE_FORM, WHY, restrict
@@ -315,8 +316,43 @@ class ActorMixin:
         text = chr(10).join(ask)
         judge.submit(e, lambda: MANAGER.generate(judge.SYSTEM_JUDGE, [before, after], text, 'JUDGE:', 60, 'judge'))
 
-    def _learned_text(self):
-        """The block of what the actor's own verdicts say worked and failed in this game ('' until it has judged a few inputs)."""
+    def _helpers(self, view, info):
+        """GGA_INSIGHTS / GGA_NOTES: hand the rules and the notes to the background helper (lv/judge.submit_job). Called once per settled input; it only queues a call, the step never waits."""
+        from lv import insights as I, judge
+        own = [e for e in self._own_log() if e.get('change') is not None]
+        if not own:
+            return
+        mem, t = self.insights, max(e['t'] for e in own)
+        head = [self._actor_brief(info)] + (['STRATEGY from the coach: ' + self.strategy] if self.strategy else [])
+        if I.on_rules():
+            new = [e for e in own if not e.get('asked')]
+            if len(new) >= I.RULES_MIN and t - mem.rules_t >= I.RULES_EVERY_S:
+                lines = []
+                for e in own[-10:]:
+                    v = e.get('verdict')
+                    lines.append(f"  {e['cmd'][:60]} -> " + (f"{'no change' if v[0] == 'none' else v[0]}: {v[1]}; " if v else '') + f"screen: {e.get('result') or 'unknown'}")
+                ask_rules = chr(10).join(head + ['Rules so far:\n' + (chr(10).join('RULE: ' + r['text'] for r in mem.rules) or '  none yet'),
+                                            'Latest inputs (oldest first):\n' + chr(10).join(lines), 'The screenshot is the game now.'])
+                if judge.submit_job('insights', lambda: MANAGER.generate(I.SYSTEM_RULES, [view], ask_rules, 'RULE:', 220, 'judge'),
+                                    lambda r: mem.update_rules(I.parse_rules(I.tagged(r, 'RULE:')))):
+                    mem.rules_t = t
+                    for e in new:
+                        e['asked'] = True
+        if I.on_notes() and t - mem.notes_t >= I.NOTES_EVERY_S:
+            ask_notes = chr(10).join(head + ['Notes so far:\n' + (chr(10).join('NOTE: ' + n for n in mem.notes) or '  none yet'), 'The screenshot is the game now.'])
+            if judge.submit_job('notes', lambda: MANAGER.generate(I.SYSTEM_NOTES, [view], ask_notes, 'NOTE:', 160, 'judge'),
+                                lambda r: mem.update_notes(I.parse_notes(I.tagged(r, 'NOTE:')))):
+                mem.notes_t = t
+
+    def _notes_text(self):
+        from lv import insights as I
+        return self.insights.notes_text() if I.on_notes() else ''
+
+    def _learned_text(self, coach=False):
+        """The block of what the actor's own verdicts say worked and failed in this game ('' until it has judged a few inputs). With GGA_INSIGHTS the rules of lv/insights.py take its place."""
+        from lv import insights as I
+        if I.on_rules():
+            return self.insights.rules_text(self.strategy, coach)
         own = self._own_log()
         self.learned.settle(own, self.score_all if getattr(self, 'score_all', None) else list(self.scores), max((e['t'] for e in own), default=0.0))
         return self.learned.text()
@@ -412,6 +448,8 @@ class ActorMixin:
         learned = self._learned_text()
         if learned:
             text.append(learned)
+        if self._notes_text():
+            text.append(self._notes_text())
         if self.extra_lines:
             text.append('More rules from your coach about how to play this game:' + chr(10) + chr(10).join('  - ' + l for l in self.extra_lines))
         w = self._warnings(refused, skey, actor=True)

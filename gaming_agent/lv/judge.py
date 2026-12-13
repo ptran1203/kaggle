@@ -9,6 +9,7 @@ It works in every game, fast ones included, because the actor does not have to w
 import os
 import re
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 SYSTEM_JUDGE = (
@@ -19,6 +20,8 @@ SYSTEM_JUDGE = (
 VERDICT = re.compile(r'JUDGE:\s*(good|bad|no change)\b\s*:?\s*(.*)', re.I)
 _POOL = ThreadPoolExecutor(1, thread_name_prefix='judge')
 _BUSY = threading.Event()
+_JOBS = set()                   # names of the helper jobs queued or running (lv/insights.py: one per name)
+_LOCK = threading.Lock()
 
 
 def on():
@@ -49,6 +52,28 @@ def submit(entry, call):
             print(f'judge: dropped ({type(e).__name__})', flush=True)
         finally:
             _BUSY.clear()
+    _POOL.submit(work)
+    return True
+
+
+def submit_job(name, call, done, max_age=30.0):
+    """A helper job on the same worker thread (the notes and insights of lv/insights.py): call() -> reply, then done(reply). One job per name at a time (a second one is skipped);
+    a job that waited longer than max_age seconds behind the referee is dropped as stale; a failing or slow call is dropped. Returns whether it was queued."""
+    with _LOCK:
+        if name in _JOBS:
+            return False
+        _JOBS.add(name)
+    t0 = time.time()
+
+    def work():
+        try:
+            if time.time() - t0 <= max_age:
+                done(call())
+        except Exception as e:
+            print(f'{name}: dropped ({type(e).__name__})', flush=True)
+        finally:
+            with _LOCK:
+                _JOBS.discard(name)
     _POOL.submit(work)
     return True
 

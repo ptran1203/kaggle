@@ -7,6 +7,7 @@ from lv import notes as _nt
 from lv import nav
 from lv import learned as _learned
 from lv import judge as _judge
+from lv import insights as _insights
 from lv import diffimg as _diff
 from lv import clickinfo
 from lv.tuner import TunerMixin
@@ -832,6 +833,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.plan_t = None
         self._view_prev = None               # the picture of the previous step: the BEFORE of the judge (GGA_JUDGE)
         self._form_shown = False             # the actor prints its SEE form once per game (actor._actor_effort)
+        self.insights = _insights.Memory()  # GGA_INSIGHTS / GGA_NOTES: the rules and the board notes the background helper writes (lv/insights.py), cleared with the game
         self.learned = _learned.Learned()   # the actor's verdicts on its own inputs (lv/learned.py), cleared with the game
         self.log = deque(maxlen=40)         # {'t', 'step', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30. change/result are filled in one screenshot after the reply's own next one (see the settle loop in step)
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)
@@ -978,6 +980,8 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.prev_small, self.prev_medium = small, medium
         if settled is not None and not first and _judge.on() and self._view_prev is not None:
             self._judge_entry(settled, self._view_prev, view, info)          # background: never waits for the answer
+        if settled is not None and not first and (_insights.on_rules() or _insights.on_notes()):
+            self._helpers(view, info)                                         # background too: queues the rules and notes calls
         self._view_prev = view
         self.frozen = 0 if moved else self.frozen + 1
         if self._turn_mode():
