@@ -299,6 +299,11 @@ class ActorMixin:
         """Inputs the model chose (grid units). The CPU scout fill-ins and scripted OCR actions have no mode: they say nothing about what the model's own commands did."""
         return [e for e in self.log if 'mode' in e]
 
+    def _learned_text(self):
+        """The block of what the actor's own verdicts say worked and failed in this game ('' until it has judged a few inputs)."""
+        self.learned.settle(self._own_log())
+        return self.learned.text()
+
     def _log_text(self, n):
         """The last n own inputs, oldest first, with what followed on screen (the coach reads this). The newest one has only just started playing (the screenshot it was
         answered with is the moment it landed), so it says so instead of 'no visible change'."""
@@ -387,6 +392,9 @@ class ActorMixin:
             text.append(self._memory())
         text.append(self._time(info, el))
         text.append('Your last inputs (newest first; the newest is still playing):\n' + self._history_text(3))
+        learned = self._learned_text()
+        if learned:
+            text.append(learned)
         if self.extra_lines:
             text.append('More rules from your coach about how to play this game:' + chr(10) + chr(10).join('  - ' + l for l in self.extra_lines))
         w = self._warnings(refused, skey, actor=True)

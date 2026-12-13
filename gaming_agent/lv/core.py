@@ -5,6 +5,7 @@ import json  # LOCAL: was imported in an earlier notebook cell
 from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own module
 from lv import notes as _nt
 from lv import nav
+from lv import learned as _learned
 from lv import diffimg as _diff
 from lv import clickinfo
 from lv.tuner import TunerMixin
@@ -828,6 +829,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.extra_lines, self.last_actor_text, self.review_future = [], '', None     # GGA_PROMPT_REVIEW=apply: lines the coach added to the actor prompt
         self.move_fact = ''                  # coach mode: how far one input moves the player (MOVE line)
         self.plan_t = None
+        self.learned = _learned.Learned()   # the actor's verdicts on its own inputs (lv/learned.py), cleared with the game
         self.log = deque(maxlen=40)         # {'t', 'step', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30. change/result are filled in one screenshot after the reply's own next one (see the settle loop in step)
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)
         self.diffs, self.prev_plain = deque(maxlen=_diff.KEEP), None     # GGA_DIFF: (time, before, after, change mask, the input) of the latest steps that changed something local
@@ -1101,6 +1103,10 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.last_prog_s = _prog_seconds(ops)
         see = re.search(r'SEE:\s*(.*)', text or '') if self.mode.startswith('act') else None
         said = see.group(1) if see else (re.sub(r'^\s*ACT\s*:\s*', '', (text or '').split('=>')[0]) if '=>' in (text or '') and self.mode.startswith('act') else '')
+        if said and self.mode.startswith('act'):             # the DID part of this reply judges the input played just before it
+            vd, prev = _learned.parse_verdict(said), next((e for e in reversed(self.log) if 'mode' in e), None)
+            if vd and prev is not None:
+                prev['verdict'] = vd
         entry = {'t': el, 'land': el + _land_s(), 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': said[:140], 'mode': self.mode,
                  'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None, 'zoom': getattr(self, 'zoom_box', None), 'click': click}
         self.log.append(entry)

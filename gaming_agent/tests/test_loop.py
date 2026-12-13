@@ -890,6 +890,33 @@ def test_layout_line_reaches_the_actor():
         done(agent)
 
 
+def test_actor_memory_credits_the_verdict_to_the_real_previous_input_and_shows_it_later():
+    """The slow form's DID verdict ("DID click PLAY -> bad: ...") is attached to the input the harness played before that reply (the model names the wrong one),
+    and a later actor prompt and the coach's card prompt list it under "What you learned in this game"."""
+    agent, model = make_agent([CARD_FAST], plan_every=1.0)
+    plain = model.generate
+    did = 'SEE: DID click PLAY -> bad: the block went further from the goal | GO the red block top | BLOCK none | SO tap ArrowRight, because x' + chr(10) + 'ACT: tap ArrowRight'
+
+    def gen(system, images, text, prefill, max_new, mode, **k):
+        if mode == 'see':
+            model.add(mode, text)
+            return did
+        return plain(system, images, text, prefill, max_new, mode, **k)
+    MANAGER.generate = gen
+    try:
+        run(agent, 12)
+        own = [e for e in agent.log if 'mode' in e]
+        assert any(e.get('verdict') and e['verdict'][0] == 'bad' for e in own), 'the verdict is stored on a logged input'
+        assert not any('click PLAY' in e['cmd'] for e in own), 'the input the model named was never played'
+        late = [t for m, t in model.calls if m == 'see'][-1]
+        assert 'What you learned in this game' in late and 'tap ArrowRight: bad' in late, late[-700:]
+        assert 'What you learned in this game' in [t for m, t in model.calls if m == 'plan'][-1], 'the coach reads it too'
+        agent2 = core.Agent()
+        assert agent2.learned.text() == '', 'a new game starts without it'
+    finally:
+        done(agent)
+
+
 def core_sys_text():
     from lv import coach
     return coach.SYSTEM_COACH
