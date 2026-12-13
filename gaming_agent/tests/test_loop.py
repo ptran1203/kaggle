@@ -841,6 +841,74 @@ def test_zoom_crop_command_grammar_enlarged_picture_with_full_screen_numbers_and
         A.ZOOM = old_zoom
 
 
+def test_back_request_parses_is_never_played_and_is_offered_only_with_gga_back():
+    from lv import actor as A, backend as B
+    assert core.parse_program('SEE: x\nACT: back 2') == [{'op': 'back', 'n': 2}] and core.parse_program('ACT: back') == [{'op': 'back', 'n': 1}]
+    assert core.parse_program('ACT: back 9') == [{'op': 'back', 'n': 4}], 'at most 4 answers back'
+    assert core.fmt_program(core.parse_program('back 3')) == 'back 3'
+    old = B.BACK, B.CROP_OK
+    try:
+        B.BACK, B.CROP_OK = False, True
+        assert '"back "' not in B._build(None, True, True, 260, True)[1] and 'back N' not in A.actor_system(True, True, None, 'med', True)
+        B.BACK, B.CROP_OK = True, False                                    # GGA_BACK=1 alone: back, no crop
+        g = B._build(None, True, True, 260, True)[1]
+        assert '"back " [1-4]' in g and '"crop"' not in g and '"back "' not in B._build(None, True, True, 260, False)[1], 'offered only when a look is allowed'
+        sysx = A.actor_system(True, True, None, 'med', True)
+        assert 'back N' in sysx and 'crop X Y W H' not in sysx
+        B.BACK, B.CROP_OK = True, True
+        assert '"back " [1-4]' in B._build(None, True, True, 260, True)[1] and '"crop" point point' in B._build(None, True, True, 260, True)[1]
+    finally:
+        B.BACK, B.CROP_OK = old
+
+
+def test_a_turn_based_game_may_look_several_times_before_it_acts():
+    """GGA_BACK / GGA_ZOOM in a turn-based game: the actor answers `crop ...` or `back N`, gets that picture and may look again (up to GGA_LOOKS), then must act; the last call cannot look.
+    A game that is only slow gets one look. A look is never played."""
+    from lv import actor as A, backend as B
+    old = A.ZOOM, A.LOOKS, B.BACK, B.CROP_OK
+    A.ZOOM, A.LOOKS, B.BACK, B.CROP_OK = True, 3, True, True
+    try:
+        for turn, want_looks in ((True, 3), (False, 1)):
+            agent, model = make_agent([CARD_FAST], plan_every=1000)
+            orig = MANAGER.generate
+            see_calls = []
+            script = ['ACT: tap ArrowLeft', 'ACT: tap ArrowRight', 'ACT: crop 400 300 200 150', 'ACT: back 1', 'ACT: back 2', 'ACT: tap ArrowUp']
+
+            def gen(system, images, text, prefill, max_new, mode, **k):
+                if mode == 'see':
+                    see_calls.append((len(images), text))
+                    n = len(see_calls)
+                    if n <= len(script):
+                        return 'SEE: unclear\n' + script[n - 1]
+                    return 'SEE: ok\nACT: tap ArrowDown'
+                return orig(system, images, text, prefill, max_new, mode, **k)
+            MANAGER.generate = gen
+            try:
+                agent._zoom_ok = lambda: True
+                agent._turn_mode = lambda t=turn: t
+                run(agent, 3.0)
+                looks = [x for x in agent.look_log]
+                assert len(looks) >= 1, see_calls
+                first = looks[0][0]
+                batch = [x for x in looks if x[0] == first]
+                assert len(batch) == want_looks, (turn, looks)
+                kinds = [x[1] for x in batch]
+                assert kinds[0] == 'crop' and (kinds[1:] == ['back', 'back'][:len(kinds) - 1]), kinds
+                i = next(i for i, (n, t) in enumerate(see_calls) if 'Look 1' in t)
+                chain = see_calls[i - 0: i + want_looks]
+                sizes = [n for n, _ in see_calls[i - 1: i + want_looks]]
+                assert sizes[0] == 1 and sizes[-1] >= 2, sizes
+                assert 'you cannot look again' in see_calls[i + want_looks - 1][1], 'the last call must act'
+                if want_looks > 1:
+                    assert 'You may look again' in see_calls[i][1] and 'Look 2' in see_calls[i + 1][1]
+                assert 'crop' not in ' '.join(e['cmd'] for e in agent.log if e.get('cmd')) and 'back' not in ' '.join(e['cmd'] for e in agent.log if e.get('cmd')), 'a look is never played'
+            finally:
+                MANAGER.generate = orig
+                done(agent)
+    finally:
+        A.ZOOM, A.LOOKS, B.BACK, B.CROP_OK = old
+
+
 def test_multi_gives_a_slow_game_earlier_screenshots_oldest_first_and_names_them():
     """GGA_MULTI: in a slow or turn-based game the actor gets the earlier screenshots (2.5 s apart) before the current one, with a sentence that names them; a fast game and GGA_MULTI=0 get one picture."""
     from lv import actor as A

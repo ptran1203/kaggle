@@ -53,6 +53,8 @@ SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (_see_forms
 SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", str(_see_forms.get(SEE_FORM).tokens if SEE_FORM else 90)))), "high": (600, 240)}
 if SLOW_FORM:
     SEE_LEVELS["slow"] = (SEE_LEVELS["med"][0], int(_see_forms.get(SLOW_FORM).tokens))   # the form carries its own token budget (GGA_SLOW_TOKENS)
+BACK = os.environ.get("GGA_BACK", "0") == "1"                 # slow and turn-based games: the actor may answer "back N" to see the screenshot its N-th previous answer was given on (with that answer drawn on it)
+CROP_OK = os.environ.get("GGA_ZOOM", "0") == "1" or not BACK   # "crop" is offered with GGA_ZOOM=1; GGA_BACK=1 alone offers only "back"
 _FORM_NOW = [None]                                        # SLOW_FORM while the effort is "slow", else None (= SEE_FORM)
 _SEE_EXTRA = [SEE_LEVELS["med"][1]]
 
@@ -106,8 +108,11 @@ def _build_plain(keys, mouse, turn=False, see_chars=None, zoom=False):
                 g[i] = 'command ::= "tap " key'
             elif not mouse:
                 g[i] = 'command ::= "tap " key (" " count)? | "hold " chord duration? | "wait" duration'
-        if l.startswith("command ::=") and zoom:                  # GGA_ZOOM: "crop X Y W H" (top-left corner and size, 0-999 units) asks for a closer look
-            g[i] += ' | "crop" point point'
+        if l.startswith("command ::=") and zoom:                  # GGA_ZOOM: "crop X Y W H" (top-left corner and size, 0-999 units) asks for a closer look; GGA_BACK: "back N" shows the screenshot of the answer N back
+            if CROP_OK:
+                g[i] += ' | "crop" point point'
+            if BACK:
+                g[i] += ' | "back " [1-4]'
         if l.startswith("command ::=") and marks and mouse:      # GGA_MARKS: "mark N" / "rmark N" click the numbered object, hmark hovers, cmark clicks N times, dmark drags between two
             g[i] += ' | ("mark" | "rmark") " " [0-9] [0-9]? | "hmark " [0-9] [0-9]? duration? | "cmark " [0-9] [0-9]? " " count | "dmark " [0-9] [0-9]? " " [0-9] [0-9]?'
         if l.startswith("button ::=") and not mouse:

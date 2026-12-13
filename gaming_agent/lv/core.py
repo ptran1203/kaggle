@@ -112,7 +112,7 @@ def _clamp(v, lo, hi):
 
 
 # ---- command language: parse -> ops -----------------------------------------------------------------
-_VERBS = {'mark', 'rmark', 'hmark', 'cmark', 'dmark', 'crop', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
+_VERBS = {'mark', 'rmark', 'hmark', 'cmark', 'dmark', 'crop', 'back', 'click', 'lclick', 'rclick', 'rightclick', 'dblclick', 'doubleclick', 'clicks', 'move', 'hover', 'aim',
           'drag', 'swipe', 'tap', 'press', 'key', 'hold', 'keys', 'wait', 'sleep', 'idle', 'type', 'skip', 'noop', 'continue'}
 
 
@@ -149,6 +149,8 @@ def parse_program(text):
         try:
             if verb == 'crop' and len(nums) >= 4:                      # GGA_ZOOM: a request to look closer at a box (x y = top-left corner, w h = size, 0-999 units); never played
                 ops.append({'op': 'crop', 'box': (_clamp(int(nums[0]), 0, 998), _clamp(int(nums[1]), 0, 998), _clamp(int(nums[2]), 1, 999), _clamp(int(nums[3]), 1, 999))})
+            elif verb == 'back':                                       # GGA_BACK: look at the screenshot the answer N back was given on (1-4); never played
+                ops.append({'op': 'back', 'n': _clamp(int(nums[0]) if nums else 1, 1, 4)})
             elif verb in ('mark', 'rmark') and nums:                   # GGA_MARKS: click the numbered object (resolved in _step from the blobs of the screenshot)
                 ops.append({'op': 'mark', 'id': int(nums[0]), 'b': 'left' if verb == 'mark' else 'right'})
             elif verb == 'hmark' and nums:
@@ -245,6 +247,8 @@ def fmt_program(ops):
             out.append(f"drag {o['xy'][0]} {o['xy'][1]} {o['xy2'][0]} {o['xy2'][1]}")
         elif k == 'crop':
             out.append('crop ' + ' '.join(str(v) for v in o['box']))
+        elif k == 'back':
+            out.append(f"back {o['n']}")
         elif k == 'tap':
             out.append(f"tap {o['key']}" + (f" {o['n']}" if o['n'] > 1 else ''))
         elif k == 'hold':
@@ -812,6 +816,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.scout = Explorer()
         self.scout_step = -2
         self.blobs, self.ids = [], nav.StableIds()               # GGA_MARKS: the numbered objects of this picture, and their numbers kept from picture to picture
+        self.dec_frames, self.look_log = deque(maxlen=6), []      # GGA_BACK: (time, picture) of the latest actor calls, and every look asked for (time, kind, argument)
         self.zoom_box, self.zoom_log = None, []   # GGA_ZOOM: the box the player looked at this step, and every (time, box)
         self.run_over = (False, 0.0)         # GGA_RESTART: (does the coach's latest card say the run is over, the game time it judged)
         self._player_reset()                 # GGA_PLAYER: the CPU track of the player
@@ -1090,10 +1095,11 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
             if _nt.SELFCHECK and self.nt.pace in ('slow', 'turn') and self.frozen < 3:
                 text = self._self_check(text, info, el, aimg, skey)
             self.zoom_box = None
-            if self._zoom_ok():                                  # GGA_ZOOM: the player asked for a closer look: a second call with the enlarged part
+            self.dec_frames.append((el, aimg))
+            if self._zoom_ok():                                  # GGA_ZOOM / GGA_BACK: the player asked for a closer look: a second call with the enlarged part or the earlier screenshot
                 text = self._zoom_pass(text, aimg, plain, el)
 
-        ops = [o for o in adapt_keys(parse_program(text), self.brief) if o['op'] != 'crop']     # a crop request is answered above, never played
+        ops = [o for o in adapt_keys(parse_program(text), self.brief) if o['op'] not in ('crop', 'back')]     # a look request is answered above, never played
         ops = self._nav_ops(ops, plain)
         if self._turn_mode() and ops:
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]                    # one move per reply in a turn-based game

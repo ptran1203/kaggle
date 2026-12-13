@@ -8,6 +8,7 @@ import re
 import time
 
 from lv import nav, see_forms
+from lv import backend as _backend
 from lv.backend import MANAGER, SEE_FORM, WHY, restrict
 from lv.common import COACH, T, _result
 from lv.hack_prompts import hack_block          # HACK experiment only, see lv/hack_prompts.py
@@ -112,6 +113,7 @@ _SEE_HIGH = ('Reply with exactly two lines. SEE: at most 45 words in the form "<
              'If the same input was tried two or more times and the screen barely changed, it did not work: choose a different input. ACT: ONE line of commands that does exactly what you said.')
 ZOOM = os.environ.get('GGA_ZOOM', '0') == '1'                   # slow and turn-based games: the actor may answer "crop X Y W H" to see that part enlarged, then answers again
 PREV = os.environ.get('GGA_PREV', '0') == '1'                   # slow and turn-based games: the actor also gets the screenshot of its previous answer with that answer drawn on it (rings = clicks, key caps = keys)
+LOOKS = max(1, int(os.environ.get('GGA_LOOKS', '3')))         # turn-based games: how many looks (crop / back) the actor may ask for before it must act; other slow games get one
 MULTI = int(os.environ.get('GGA_MULTI', '0'))                  # slow and turn-based games: the actor also gets this many earlier screenshots (2.5 s apart, oldest first) before the current one
 EFFORT = os.environ.get('GGA_ACTOR_EFFORT', 'med')    # actor effort: low | med | high | auto (turn-based and slow games high, real-time med, low while replies are slow)
 EFFORT_BY_GAME = dict(p.split('=', 1) for p in os.environ.get('GGA_EFFORT_BY_GAME', '').replace(' ', '').split(',') if '=' in p)   # EXPERIMENT ONLY, never for a submission: 'off_line=low,cavebots=med' fixes the actor effort per game id (the mapping is in the config, not in the code)
@@ -123,7 +125,7 @@ _SYSTEMS = {}
 
 def actor_system(mouse, turn, keys, effort='med', zoom=False):
     """SYSTEM_ACT_SEE cut down to this game: no mouse commands and no click-aiming text for keyboard-only games, taps only when turn-based."""
-    key = (bool(mouse), bool(turn), tuple(keys or ()), effort, bool(zoom), nav.on())
+    key = (bool(mouse), bool(turn), tuple(keys or ()), effort, bool(zoom), nav.on(), _backend.BACK, _backend.CROP_OK)
     if key in _SYSTEMS:
         return _SYSTEMS[key]
     head = COMMANDS.split(chr(10))[0] if mouse else 'Commands (MS = milliseconds):'
@@ -142,7 +144,9 @@ def actor_system(mouse, turn, keys, effort='med', zoom=False):
                  '  wait MS                 press nothing for MS (replaces the running input; nothing stays pressed afterwards)']
     if mouse:
         rows.append('  type TEXT               type letters')
-    if zoom:
+    if zoom and _backend.BACK:
+        rows.append('  back N                  look at the screenshot your N-th previous answer was given on (N 1-4, 1 = your last answer), with that answer drawn on it (ring = click or hover spot, key caps = keys), instead of acting; then answer again. Use it to check what an earlier answer did')
+    if zoom and _backend.CROP_OK:
         rows.append('  crop X Y W H            look closer instead of acting: X Y = top-left corner of the part of the screenshot, W H = its size (0-999 units); you get that part enlarged and then answer again. Use it only when you cannot read or tell apart what you need')
     if nav.on() and mouse:
         rows.append('  mark N / rmark N        left / right click the object that carries number N in the screenshot (the small numbers beside things)')
@@ -240,23 +244,56 @@ class ActorMixin:
 
     def _zoom_ok(self):
         """GGA_ZOOM: only in slow and turn-based games (the extra call costs seconds), never while the screen is frozen."""
-        return ZOOM and CMDSET and SEE and self.frozen < 3 and (self._turn_mode() or self.nt.pace == 'slow')
+        return (ZOOM or _backend.BACK) and CMDSET and SEE and self.frozen < 3 and (self._turn_mode() or self.nt.pace == 'slow')
+
+    def _look_picture(self, req, plain, el, k):
+        """One look request ("crop X Y W H" or "back N") -> (the picture, the sentence that names it). k = the number of this look, counted from 1."""
+        from lv.core import IMG_SIDE, zoom_image
+        n_pic = len(self._act_images) + k                  # the position of this look's picture, counted from the first picture
+        if req['op'] == 'crop':
+            zimg = zoom_image(plain, req['box'], self.tuned.get('side') or IMG_SIDE)
+            self.zoom_box = req['box']
+            self.zoom_log.append((round(el, 1), req['box']))
+            x, y, bw, bh = req['box']
+            return zimg, (f'Look {k}: you asked to look closer at the part from x={x} y={y}, {bw} wide and {bh} high. Picture {n_pic} is that part enlarged; its margin numbers are the same 0-999 units '
+                          'as on the full screenshot, so aim with them.')
+        from lv import draw_actions as _draw
+        n = req['n']
+        own = [e for e in self.log if 'mode' in e and e.get('ops') and e.get('t', el) < el - 0.3]
+        e = own[-n] if len(own) >= n else None
+        frames = list(self.dec_frames)[:-1] or list(self.frames)[:-1]          # (the newest decision frame is the one being answered now)
+        if e is None or not frames:
+            return None, f'Look {k}: you asked to look back {n} answers, but you have not given that many answers yet: there is nothing to show.'
+        t, im = min(frames, key=lambda f: abs(f[0] - e['t']))
+        c = im.copy()
+        c.pic_box = _draw.pic_box(im)
+        _draw.draw_ops(c, e['ops'])
+        return c, (f'Look {k}: you asked to look back {n} answer(s). Picture {n_pic} is the screenshot your answer {n} back was given on ({el - t:.0f} s ago) with that answer drawn on it '
+                   '(ring = click or hover spot, key caps at the bottom = keys pressed).')
 
     def _zoom_pass(self, text, aimg, plain, el):
-        """The reply was \"crop X Y W H\": look at that part enlarged (second picture, margin numbers in the full screenshot's units) and ask again; crop cannot be asked twice."""
-        from lv.core import IMG_SIDE, parse_program, zoom_image
-        box = next((o['box'] for o in parse_program(text) if o['op'] == 'crop'), None)
-        if box is None:
-            return text
-        zimg = zoom_image(plain, box, self.tuned.get('side') or IMG_SIDE)
-        self.zoom_box = box
-        self.zoom_log.append((round(el, 1), box))
-        x, y, bw, bh = box
+        """The reply was a look request ("crop X Y W H" = that part enlarged, "back N" = the screenshot of the answer N back): show it and ask again. A turn-based game may look up to GGA_LOOKS times
+        before it must act (each look is answered with one more picture and a new call); other slow games look once. The last call cannot ask for a look."""
+        from lv.core import parse_program
+        budget = LOOKS if self._turn_mode() else 1
         base = self.last_actor_text.rsplit('Screenshot: NOW', 1)[0]
-        prompt = base + (f'You asked to look closer at the part from x={x} y={y}, {bw} wide and {bh} high. The LAST picture is that part enlarged; its margin numbers are the same 0-999 units as on the full '
-                         'screenshot, so aim with them. Now give your commands (you cannot crop again). Your commands:')
-        self.last_actor_text = prompt
-        return MANAGER.generate(self._actor_system(zoom=False), list(self._act_images) + [zimg], prompt, '', T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
+        extra, notes = [], []
+        for k in range(1, budget + 1):
+            req = next((o for o in parse_program(text) if o['op'] in ('crop', 'back')), None)
+            if req is None:
+                return text
+            pic, note = self._look_picture(req, plain, el, k)
+            self.look_log.append((round(el, 1), req['op'], req.get('box') or req.get('n')))
+            print(f"look {k}/{budget} at {el:.0f}s: {req['op']} {req.get('box') or req.get('n')}", flush=True)
+            notes.append(note)
+            if pic is not None:
+                extra.append(pic)
+            last = k == budget
+            prompt = base + ' '.join(notes) + (' Now give your commands (you cannot look again). Your commands:' if last
+                                                 else f' You may look again ({budget - k} more) or give your commands. Your commands:')
+            self.last_actor_text = prompt
+            text = MANAGER.generate(self._actor_system(zoom=not last), list(self._act_images) + extra, prompt, '', T('ACT_MAX_TOKENS'), 'see' if SEE else 'line')
+        return text
 
     def _actor_system(self, zoom=None):
         """The actor's system prompt and grammar for this game right now: mouse commands only when the card says the mouse is used (or the screen is stuck), taps only when turn-based."""

@@ -186,7 +186,7 @@ class Agent:
         self._background(el, delta)
 
         text = self._player(shown, el, info, obs)
-        ops = [o for o in adapt_keys(parse_program(text), self.brief) if o['op'] != 'crop']
+        ops = [o for o in adapt_keys(parse_program(text), self.brief) if o['op'] not in ('crop', 'back')]
         if self._turn() and ops:
             ops = [dict(ops[0], n=1) if ops[0]['op'] == 'tap' else ops[0]]     # one move per reply in a turn-based game
         if not ops:
