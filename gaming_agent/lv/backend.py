@@ -44,14 +44,21 @@ SEE_TAIL = (
 # GGA_SEE_FORM=<name>: the medium SEE line takes another shape (lv/see_forms.py); default "decide"; GGA_SEE_FORM= (empty) = the old plain line; low and high effort keep the plain SEE line
 SEE_FORM = os.environ.get("GGA_SEE_FORM", "decide")
 _see_forms.get(SEE_FORM)                                  # a typo in the name stops here, it does not run the plain form
+# GGA_SLOW_FORM=<name>: slow and turn-based games use this form instead of GGA_SEE_FORM (effort "slow", chosen by actor._actor_effort); empty = off
+SLOW_FORM = os.environ.get("GGA_SLOW_FORM", "")
+if SLOW_FORM:
+    _see_forms.get(SLOW_FORM)
 SEE_GRAMMAR = ACTION_GRAMMAR.replace("root ::=", "program ::=", 1) + (_see_forms.get(SEE_FORM).tail if SEE_FORM else SEE_TAIL)
 # actor effort levels: (characters allowed in the SEE line, extra tokens for it); med is the long-standing default
 SEE_LEVELS = {"low": (140, 60), "med": (int(os.environ.get("GGA_SEE_CHARS", "260")), int(os.environ.get("GGA_SEE_TOKENS", str(_see_forms.get(SEE_FORM).tokens if SEE_FORM else 90)))), "high": (600, 240)}
+if SLOW_FORM:
+    SEE_LEVELS["slow"] = (SEE_LEVELS["med"][0], int(_see_forms.get(SLOW_FORM).tokens))   # the form carries its own token budget (GGA_SLOW_TOKENS)
+_FORM_NOW = [None]                                        # SLOW_FORM while the effort is "slow", else None (= SEE_FORM)
 _SEE_EXTRA = [SEE_LEVELS["med"][1]]
 
 
 def see_tail(chars):
-    form = _see_forms.get(SEE_FORM)
+    form = _see_forms.get(_FORM_NOW[0] or SEE_FORM)
     if form and chars == SEE_LEVELS["med"][0]:
         return form.tail
     return SEE_TAIL.replace("{1," + os.environ.get("GGA_SEE_CHARS", "260") + "}", "{1,%d}" % chars)
@@ -84,7 +91,7 @@ def _build_plain(keys, mouse, turn=False, see_chars=None, zoom=False):
     """Grammar limited to the keys (and the mouse, if used) this game uses; turn-based games: no hold / wait / continue, one command per reply.
     The full grammar when nothing is restricted."""
     marks = _nav.on()
-    if not keys and mouse and not turn and not zoom and not marks and see_chars in (None, SEE_LEVELS["med"][0]):
+    if not keys and mouse and not turn and not zoom and not marks and see_chars in (None, SEE_LEVELS["med"][0]) and not _FORM_NOW[0]:
         return ACTION_GRAMMAR, SEE_GRAMMAR
     alt = " | ".join('"%s"' % (("Digit" + k) if k.isdigit() else k) for k in keys) if keys else None
     nl = chr(10)
@@ -124,8 +131,9 @@ def restrict(keys=None, mouse=True, turn=False, effort="med", zoom=False):
     if _RESTRICT[0] != args:
         _RESTRICT[0] = args
         _SEE_EXTRA[0] = SEE_LEVELS[effort][1]
-        form = _see_forms.get(SEE_FORM)
-        _LEAD[0] = "ACT: " if WHY else (form.lead if form and effort == "med" else "SEE: ")
+        _FORM_NOW[0] = SLOW_FORM if effort == "slow" else None
+        form = _see_forms.get(_FORM_NOW[0] or SEE_FORM)
+        _LEAD[0] = "ACT: " if WHY else (form.lead if form and effort in ("med", "slow") else "SEE: ")
         _GRAMMARS = _build(keys, mouse, turn, SEE_LEVELS[effort][0], zoom)
 
 

@@ -594,7 +594,8 @@ def test_see_forms_grammar_prompt_lead_and_reply_parse():
               'plan2': 'tunnel end at 250 515 | PLAN: first dig the block, then build' + chr(10) + 'ACT: click 250 515',
               'v2fields': 'SCREEN play; ME green figure at x 630 y 745; GOAL battery at x 710 y 660, up-right about 110; HURT none; SO tap ArrowUp; EXPECT GOAL distance shrinks' + chr(10) + 'ACT: tap ArrowUp',
               'rule_first': 'RULE: dig toward the east | NOW: the block at x 250 y 515, dig it' + chr(10) + 'ACT: click 250 515',
-              'decide': 'GO the blue stairs right | BLOCK a red bat top-left at 410 320 | SO tap ArrowDown instead, because the wall is in the way' + chr(10) + 'ACT: tap ArrowDown'}
+              'decide': 'GO the blue stairs right | BLOCK a red bat top-left at 410 320 | SO tap ArrowDown instead, because the wall is in the way' + chr(10) + 'ACT: tap ArrowDown',
+              'slow': 'DID tap ArrowUp -> nothing changed | GO the blue stairs right of me about 20 degrees | BLOCK a red bat above-left of me at 410 320 | SO tap ArrowRight instead, because the wall is above' + chr(10) + 'ACT: tap ArrowRight'}
     assert set(sample) == set(F.FORMS)
     for name, reply in sample.items():
         assert parse_program(reply), name

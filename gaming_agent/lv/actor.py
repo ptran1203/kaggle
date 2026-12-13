@@ -101,6 +101,8 @@ _WHY_TEXT = ('Reply with ONE line in the form "ACT: <reason> => <command>". The 
              'Add a second reason and command only for a fixed sequence that runs in order. Use top, bottom, left and right, never north, south, east or west. '
              'If an earlier input changed nothing, pick a different kind of input. Example of the form: ACT: the object coming from the top will hit me, so I step away to the left => hold KEY1 300')
 SYSTEM_ACT_SEE = SYSTEM_ACT.replace('Reply with ONE line of commands and nothing else.', _WHY_TEXT if WHY else _SEE_MED)   # GGA_WHY=1: reasons after the commands instead of a SEE line
+SLOW_FORM = os.environ.get('GGA_SLOW_FORM', '')       # slow and turn-based games: this SEE form (lv/see_forms.py) is used instead of the medium one; empty = off
+_SEE_SLOW = see_forms.get(SLOW_FORM).instruction if SLOW_FORM else ''
 _SEE_LOW = 'Reply with exactly two lines. SEE: at most 15 words: the main thing and where it is (top, bottom, left, right), then what to do. ACT: ONE line of commands that does exactly that.'
 _SEE_HIGH = ('Reply with exactly two lines. SEE: at most 45 words in the form "<Plan: the rule of your coach that applies now, in a few words>. '
              '<What matters: the target and the one thing that blocks or hurts, each with where it is (top, bottom, left, right ...), the target also as two numbers from the grid, and what your earlier inputs did>. '
@@ -165,7 +167,7 @@ def actor_system(mouse, turn, keys, effort='med', zoom=False):
             out.append('The thin grid lines and the numbers in the black margin mark positions on a 0-999 grid over the game picture (x 0=left edge..999=right edge, y 0=top edge..999=bottom edge). The grid is not part of the game: use it to say where things are.')
     text = SYSTEM_ACT_SEE.replace(COMMANDS, chr(10).join(out))
     if effort != 'med' and not WHY:
-        text = text.replace(_SEE_MED, _SEE_LOW if effort == 'low' else _SEE_HIGH)
+        text = text.replace(_SEE_MED, _SEE_SLOW if effort == 'slow' else _SEE_LOW if effort == 'low' else _SEE_HIGH)
     if not mouse:
         text = text.replace('- Click exactly on the centre of the buttons and targets you see.' + chr(10), '')
         text = text.replace('click its button (Play, Start, Retry, Continue, OK, Next) or press the key it names', 'press the key it names')
@@ -281,7 +283,7 @@ class ActorMixin:
             return EFFORT
         prev = getattr(self, 'effort', 'med')
         if turn or self.nt.pace == 'slow':             # nothing (or little) moves while it thinks, but a long SEE overthinks: stay at med
-            eff = 'med'
+            eff = 'slow' if SLOW_FORM else 'med'
         else:
             from lv.backend import TIMINGS
             lat = TIMINGS['see'][-4:]
