@@ -196,6 +196,17 @@ def summary(results):
     print("Scores are read on Kaggle by OCR (asteroid money, blarglike status line, cavebots HUD); `python rescore.py <dir>` re-checks them locally.")
 
 
+def live_stats(out):
+    """', 215 decisions (2.4/s; code 180, act 35)' from the live.json that play.py rewrites every second ('' until it exists)."""
+    try:
+        d = json.loads((Path(out) / "live.json").read_text())
+        n, t = int(d["decisions"]), max(float(d["t"]), 1e-6)
+        modes = ", ".join(f"{k} {v}" for k, v in sorted(d.get("modes", {}).items(), key=lambda kv: -kv[1]))
+        return f", {n} decisions ({n / t:.1f}/s" + (f"; {modes}" if modes else "") + ")"
+    except (OSError, ValueError, KeyError, TypeError):
+        return ""
+
+
 def live(proc, out, title, timeout_s, show=False):
     """Without show: one text line every 30 s. With show: refresh one picture about once a second (the newest frame)."""
     if not show:
@@ -204,7 +215,7 @@ def live(proc, out, title, timeout_s, show=False):
             time.sleep(1.0)
             if int(time.time() - t0) % 30 == 0:
                 n = len(list((out / "frames").glob("*.jpg"))) if (out / "frames").exists() else 0
-                print(f"{title}: {time.time() - t0:5.0f}s" + (f", {n} frames" if (out / "frames").exists() else ""), flush=True)
+                print(f"{title}: {time.time() - t0:5.0f}s" + (f", {n} frames" if (out / "frames").exists() else "") + live_stats(out), flush=True)
                 time.sleep(1.0)
         if proc.poll() is None:
             proc.kill()
@@ -226,7 +237,7 @@ def live(proc, out, title, timeout_s, show=False):
                 handle.update(IPImage(data=buf.getvalue()))
             except Exception:
                 pass
-        print(f"{title}: {time.time() - t0:5.0f}s, {len(frames)} frames", end=chr(13), flush=True)
+        print(f"{title}: {time.time() - t0:5.0f}s, {len(frames)} frames{live_stats(out)}", end=chr(13), flush=True)
     print()
     if proc.poll() is None:
         proc.kill()

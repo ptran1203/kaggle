@@ -12,5 +12,19 @@ def test_minutes_win_unless_it_is_the_rerun():
     assert exp_run.game_minutes(many, True) == 10 and exp_run.game_minutes({"games": [], "minutes": 1}, True) == 10
 
 
+def test_the_progress_line_shows_decisions_per_second_by_mode():
+    import json, tempfile
+    from pathlib import Path
+    d = Path(tempfile.mkdtemp())
+    assert exp_run.live_stats(d) == '', 'nothing yet'
+    (d / "live.json").write_text(json.dumps({"t": 90.0, "ticks": 419, "decisions": 215, "modes": {"code": 180, "act": 35}}))
+    assert exp_run.live_stats(d) == ", 215 decisions (2.4/s; code 180, act 35)", exp_run.live_stats(d)
+    (d / "live.json").write_text("{broken")
+    assert exp_run.live_stats(d) == '', 'a half-written file is ignored'
+    (d / "live.json").write_text(json.dumps({"t": 0.0, "decisions": 0, "modes": {}}))
+    assert exp_run.live_stats(d) == ", 0 decisions (0.0/s)"
+
+
 if __name__ == "__main__":
     test_minutes_win_unless_it_is_the_rerun(); print("ok   test_minutes_win_unless_it_is_the_rerun")
+    test_the_progress_line_shows_decisions_per_second_by_mode(); print("ok   test_the_progress_line_shows_decisions_per_second_by_mode")

@@ -161,6 +161,7 @@ def main():
         pl = Player(page)
         sc = Scorer(a.game, g.get("scoring"))
         t0 = time.time(); n = 0
+        ndec, dec_modes = 0, {}                              # decisions so far, and by mode: written to live.json every second for the progress line of exp_run
         total = a.minutes * 60
         while True:
             now = time.time() - t0
@@ -181,6 +182,10 @@ def main():
                     (lambda im: (lambda b: (im.save(b, "JPEG", quality=50), b.getvalue())[1])(io.BytesIO()))(
                         Image.open(io.BytesIO(jpg)).convert("RGB").resize((640, 400))))
             if n % 5 == 0:
+                try:
+                    (run / "live.json").write_text(json.dumps({"t": round(now, 1), "ticks": n, "decisions": ndec, "modes": dec_modes}))
+                except OSError:
+                    pass
                 sc.update(page, jpg, now)
                 if a.score_frames and a.game != "off_line":
                     (run / "score").mkdir(exist_ok=True)
@@ -192,6 +197,9 @@ def main():
                     params = validate(act.tool, act.params, W, H)
                     steps[pending_obs_i].update(tool=act.tool, params=params, meta=act.meta or {})
                     steps[pending_obs_i]["lat"] = round(now - steps[pending_obs_i]["t"], 3)      # seconds from observation to action
+                    ndec += 1
+                    mode_name = (act.meta or {}).get("mode") or "?"
+                    dec_modes[mode_name] = dec_modes.get(mode_name, 0) + 1
                     steps[pending_obs_i]["stale"] = round(float((np.abs(_gray(jpg) - handed) > 25).mean() * 100), 2)   # % of pixels that changed while the agent thought
                     prog = to_program(Action(act.tool, params), pl.keys) if act.tool != "scroll" else None
                     if act.tool == "scroll":
