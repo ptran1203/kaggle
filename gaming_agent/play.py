@@ -152,6 +152,9 @@ def main():
         br = pw.chromium.launch(headless=not a.headed, args=cargs)
         vid = {"record_video_dir": str(run / "video"), "record_video_size": {"width": 800, "height": 500}} if a.video else {}
         ctx = br.new_context(viewport={"width": W, "height": H}, **vid)
+        if g.get("split") == "pool":
+            from scorer import CANVAS_TEXT_HOOK
+            ctx.add_init_script(CANVAS_TEXT_HOOK)         # test-pool games: records canvas texts so a score drawn on a canvas can be read
         page = ctx.new_page()
         page.goto(url)
         page.wait_for_timeout(1500)
@@ -234,7 +237,7 @@ def main():
     if not a.no_frames:
         shutil.copy(HERE / "viewer.html", run / "viewer.html")
     result = {"game": a.game, "agent": a.agent, "minutes": a.minutes, "raw_best": sc.best,
-              "score": sc.normalized(), "scored": sc.supported, "note": "approximate local score (OCR / JS read)"}
+              "score": sc.normalized(), "scored": sc.supported, "score_source": sc.how, "note": "approximate local score (OCR / JS read)"}
     if aborted:
         result["error"] = aborted
     (run / "result.json").write_text(json.dumps(result, indent=1))

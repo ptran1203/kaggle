@@ -109,7 +109,9 @@ def main(code: Path, show=False, frames=False, **override):
         if planner == "flashnext":                         # Flash-Next as the coach only: started first, smaller GPU share, actor stays on the llama-server below
             extra["GGA_PLANNER_URL"], extra["GGA_PLANNER_MODEL"] = start_flash_planner(code), "flashnext"
             planner = None
-        if model == "flashnext":                           # Qwen3.8-Flash-Next on SGLang: started here (lv/kserver.start_flashnext runs flashnext_server.py) unless it already answers
+        if model == "none":                                # baseline agents (agent_idle.py, agent_random.py): no model server, no GPU
+            pass
+        elif model == "flashnext":                         # Qwen3.8-Flash-Next on SGLang: started here (lv/kserver.start_flashnext runs flashnext_server.py) unless it already answers
             extra["GGA_BACKEND"] = "flashnext"
             from lv import kserver
             kserver.start_flashnext()

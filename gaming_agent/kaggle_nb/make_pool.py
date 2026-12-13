@@ -31,6 +31,12 @@ GAMES = [
     ("tetris", "tetr.js", "index.html", "Puzzle", "Tetris", "simonlc/tetr.js", "MIT", "Falling blocks: complete lines to clear them and score.", "Arrow keys move and rotate the piece."),
 ]
 
+# Where each game keeps its score: JS expressions tried in order (scorer.py adds two general ones after them: a "Score" text in the page, a "Score" text drawn on a canvas).
+# The ones without an entry rely on the general ones and may read nothing: the report then says unreadable. Found by reading each game's source, not by running it.
+JS = {"2048": ["document.querySelector('.score-container').firstChild.textContent"], "asteroids": ["Game.score"], "platformer": ["points"], "pacman": ["_SCORE"],
+      "radiusraid": ["$.score"], "snake": ["document.getElementById('sidebar-score').textContent"],
+      "sokoban": ["document.getElementById('level').textContent"]}          # sokoban: the level reached (progress; the game has no score)
+
 
 def build():
     if OUT.exists():
@@ -43,9 +49,9 @@ def build():
         dst = OUT / "assets" / genre / folder
         shutil.copytree(src, dst, ignore=shutil.ignore_patterns(".git", "node_modules", ".github", "*.md"))
         games["pool_" + gid] = {"title": title, "genre": genre, "description": desc, "controls": controls, "split": "pool", "published": False,
-                                "entry": f"{genre}/{folder}/{entry}", "scoring": {"metric": "score", "direction": "maximize", "reference": 1}}
+                                "entry": f"{genre}/{folder}/{entry}", "scoring": {"metric": "score", "direction": "maximize", "reference": 1, "js": JS.get(gid, [])}}
         lic.append(f"- {title}: https://github.com/{repo} ({license_})")
-    (OUT / "games.json").write_text(json.dumps({"comment": "test pool (kaggle_nb/make_pool.py); scoring is a placeholder, these games are not scored", "default_viewport": {"width": 1600, "height": 1000},
+    (OUT / "games.json").write_text(json.dumps({"comment": "test pool (kaggle_nb/make_pool.py); scoring.js lists where each game keeps its score; there is no reference, the games are rated against the idle and random baselines", "default_viewport": {"width": 1600, "height": 1000},
                                                  "default_minutes": 5, "games": games}, indent=1), encoding="utf-8")
     (OUT / "LICENSES.md").write_text("\n".join(lic) + "\n", encoding="utf-8")
     (OUT / "dataset-metadata.json").write_text(json.dumps({"title": "GGA game pool", "id": f"{USER}/{SLUG}", "licenses": [{"name": "other"}]}, indent=1), encoding="utf-8")
