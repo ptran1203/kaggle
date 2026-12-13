@@ -829,6 +829,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.extra_lines, self.last_actor_text, self.review_future = [], '', None     # GGA_PROMPT_REVIEW=apply: lines the coach added to the actor prompt
         self.move_fact = ''                  # coach mode: how far one input moves the player (MOVE line)
         self.plan_t = None
+        self._form_shown = False             # the actor prints its SEE form once per game (actor._actor_effort)
         self.learned = _learned.Learned()   # the actor's verdicts on its own inputs (lv/learned.py), cleared with the game
         self.log = deque(maxlen=40)         # {'t', 'step', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30. change/result are filled in one screenshot after the reply's own next one (see the settle loop in step)
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)

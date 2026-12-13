@@ -290,8 +290,11 @@ class ActorMixin:
             avg = sum(lat) / len(lat) if lat else 0.0
             slow_replies = EFFORT == 'auto' and (avg > 2.0 or (prev == 'low' and avg > 1.5))      # 'auto' only: a short SEE while replies take over 2 s
             eff = 'low' if slow_replies else 'med'
-        if eff != prev:
-            print(f'actor effort {prev} -> {eff} (pace {self.nt.pace}, turn-based {turn})', flush=True)
+        if eff != prev or not self._form_shown:                  # also once at the start of every game, so the log says which SEE form is in force
+            from lv.backend import SEE_FORM
+            form = SLOW_FORM if eff == 'slow' else (SEE_FORM or 'plain') if eff == 'med' else 'plain'
+            print(f'actor effort {prev} -> {eff}, SEE form {form} (pace {self.nt.pace}, turn-based {turn})', flush=True)
+            self._form_shown = True
         self.effort = eff
         return eff
 
