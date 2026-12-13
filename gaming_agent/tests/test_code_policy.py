@@ -237,6 +237,44 @@ def test_the_self_check_runs_policies_that_read_pixels_on_recorded_scenes():
     assert AC.self_check(AC.compile_policy("def policy(scene):\n    return scene.rgb.nonexistent"), trace, True).startswith('it raised')
     assert AC.self_check(AC.compile_policy("def policy(scene):\n    return 'handoff'"), trace, False) is None, 'a handoff is a valid return'
 
+def test_a_pixel_policy_is_not_rejected_for_the_time_the_frame_takes_and_a_really_slow_one_is():
+    import io
+    trace = []
+    for i in range(20):
+        img = Image.open(io.BytesIO(test_loop.frame(i))).convert('RGB')
+        trace.append(AC.S.analyze(img, trace[-1] if trace else None, 0.2))
+    pix = AC.compile_policy("def policy(scene):\n    a = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.3, 0.7))\n    b = scene.centroid(scene.color_mask((0, 100, 200), (100, 200, 255)))\n    return ['ArrowLeft'] if a is None else ['ArrowRight']")
+    r = AC.self_check(pix, trace, False)
+    assert r is None, r
+    slow = AC.compile_policy("def policy(scene):\n    t = 0\n    for i in range(8000000):\n        t += i\n    return ['ArrowLeft']")
+    r = AC.self_check(slow, trace, False)
+    assert r and r.startswith('it is too slow') and 'ms per call' in r, r
+
+
+def test_key_names_are_forgiven_and_isinstance_is_available():
+    assert AC.parse_out(['enter'], 100, 100)[0] == ['Enter'] and AC.parse_out('ArrowLeft', 100, 100)[0] == ['ArrowLeft']
+    assert AC.parse_out(('space', (5, 6)), 100, 100) == (['Space'], [], (5, 6))
+    assert AC.parse_out(['arrowleft', 'mouse'], 100, 100) == (['ArrowLeft'], ['left'], None)
+    try:
+        AC.parse_out(['banana'], 100, 100)
+        assert False
+    except ValueError:
+        pass
+    assert AC.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if isinstance(scene.t, float) else []")(types.SimpleNamespace(t=1.0)) == ['ArrowLeft']
+
+
+def test_a_policy_that_keeps_asking_for_help_is_asked_again_less_and_less_often():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ('handoff', 'cannot find the player')")
+    old = AC.write_policy, AC.WAKE
+    AC.write_policy, AC.WAKE = fake, True
+    try:
+        _play(agent, info, None, n=300)                                       # 60 s of a policy that always hands off (the rewrite is the same policy)
+        n = agent.wakes['the policy asked for help']
+        assert 2 <= n <= 5, n                                                 # 8, 16, 32 ... s apart, not every 8 s (that would be 7)
+    finally:
+        AC.write_policy, AC.WAKE = old
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -248,4 +286,7 @@ if __name__ == '__main__':
     test_wake_events_are_off_by_default_and_a_scene_change_then_does_nothing()
     test_a_live_policy_gets_the_frame_and_the_helpers_and_its_step_time_is_in_the_numbers()
     test_the_self_check_runs_policies_that_read_pixels_on_recorded_scenes()
+    test_a_pixel_policy_is_not_rejected_for_the_time_the_frame_takes_and_a_really_slow_one_is()
+    test_key_names_are_forgiven_and_isinstance_is_available()
+    test_a_policy_that_keeps_asking_for_help_is_asked_again_less_and_less_often()
     print('ok')

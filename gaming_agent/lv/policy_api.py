@@ -2,7 +2,8 @@
 
     scene.w, scene.h, scene.t, scene.blobs      as before (blob: name, cx, cy, w, h, area, vx, vy in px/s, y grows downward)
     scene.state                                  a dict that lives as long as the policy does (remember things between steps)
-    scene.find(name=None, near=None, min_area=0) blobs of a colour, nearest to `near` (a blob or (x, y)) first, else the biggest first
+    scene.find(name=None, near=None, min_area=0) a LIST of blobs of a colour (maybe empty), nearest to `near` (a blob or (x, y)) first, else the biggest first
+    scene.nearest(name=None, near=None, min_area=0) ONE blob (the first of find) or None
     scene.me(name=None)                          the player's blob: of that colour, the one nearest to where it was last step (first step: the biggest)
     scene.lead(b, secs)                          (x, y) where blob b will be in `secs` seconds if it keeps its velocity
     scene.coming(b, secs=1.0, margin=0)          True if b's path passes within reach of me in the next `secs` seconds
@@ -14,6 +15,7 @@
 Pure numpy: tests/test_policy_api.py runs it without a model.
 """
 import math
+import time
 
 import numpy as np
 
@@ -56,6 +58,7 @@ def cv2_for_policy():
 class PolicyScene:
     def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None):
         self.w, self.h, self.blobs, self.t = w, h, blobs, t
+        self.rgb_s = 0.0                                 # seconds spent building the frame (the self-check does not count it against the policy)
         self._rgb_src, self._rgb = rgb, None            # rgb: an array, or a function that makes it (built only when a policy reads scene.rgb)
         self.state = state if state is not None else {}
 
@@ -63,14 +66,19 @@ class PolicyScene:
     @property
     def rgb(self):
         if self._rgb is None:
+            t0 = time.perf_counter()
             src = self._rgb_src() if callable(self._rgb_src) else self._rgb_src
             self._rgb = np.zeros((self.h, self.w, 3), np.uint8) if src is None else np.asarray(src, dtype=np.uint8)
             self._rgb.flags.writeable = False
+            self.rgb_s = time.perf_counter() - t0
         return self._rgb
 
     def color_mask(self, lo, hi):
         a = self.rgb
-        return np.all((a >= np.asarray(lo, np.uint8)) & (a <= np.asarray(hi, np.uint8)), axis=2)
+        m = (a[..., 0] >= lo[0]) & (a[..., 0] <= hi[0])               # channel by channel: about three times faster than comparing the whole array
+        m &= (a[..., 1] >= lo[1]) & (a[..., 1] <= hi[1])
+        m &= (a[..., 2] >= lo[2]) & (a[..., 2] <= hi[2])
+        return m
 
     def centroid(self, mask, rows=None):
         m = mask
@@ -92,6 +100,10 @@ class PolicyScene:
             x, y = self._xy(near)
             return sorted(out, key=lambda b: (b["cx"] - x) ** 2 + (b["cy"] - y) ** 2)
         return sorted(out, key=lambda b: -b.get("area", 0))
+
+    def nearest(self, name=None, near=None, min_area=0):
+        found = self.find(name, near, min_area)
+        return found[0] if found else None
 
     def me(self, name=None):
         cands = [b for b in self.find(name) if b.get("kind", "thing") == "thing"] or self.find(name)

@@ -134,6 +134,23 @@ def test_the_prompt_tells_the_model_about_the_helpers():
     assert ('cv2 (OpenCV)' in AC.SYSTEM) == (AC.CV2 is not None)
 
 
+def test_nearest_gives_one_blob_and_color_mask_matches_the_plain_comparison():
+    s = scene([blob('red', 100, 100), blob('red', 600, 100), blob('green', 500, 700)])
+    assert s.nearest('red', near=(590, 90))['cx'] == 600 and s.nearest('blue') is None
+    assert isinstance(s.find('red'), list)
+    rng = np.random.default_rng(1)
+    a = rng.integers(0, 256, (60, 80, 3), dtype=np.uint8)
+    lo, hi = (50, 20, 100), (200, 180, 255)
+    want = np.all((a >= np.asarray(lo, np.uint8)) & (a <= np.asarray(hi, np.uint8)), axis=2)
+    assert (scene([], w=80, h=60, rgb=a).color_mask(lo, hi) == want).all()
+    import time as _t
+    big = scene([], w=1600, h=1000, rgb=np.zeros((1000, 1600, 3), np.uint8))
+    big.rgb
+    t0 = _t.perf_counter(); big.color_mask((0, 150, 0), (100, 255, 100)); big.color_mask((0, 100, 200), (100, 200, 255))
+    assert _t.perf_counter() - t0 < 0.15, 'two masks on a full frame stay well inside one step'
+    assert big.rgb_s > 0
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):

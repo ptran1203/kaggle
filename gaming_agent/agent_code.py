@@ -37,11 +37,12 @@ POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy 
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
 WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
 WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 3.0))  # the general agent plays this long after a wake event
+SELF_CHECK_S_PER_CALL = 0.12   # a written policy must answer in this many seconds on average on the recorded scenes (the step is 0.2 s; the frame build is not counted)
 WAKE_COOLDOWN_S = 8.0     # least time between two wake events (a scrolling background must not wake it every step)
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
-                  "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter")}
+                  "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow")}
 # Arms: strategies the agent can play in one attempt. GGA_ARMS="plain,see,code" lets it sample among them per game;
 # a single name fixes the strategy. Each arm sets knobs on lv.core before the attempt; "code" plays the written policy.
 ARM_KNOBS = {"general": {}, "plain": {"SEE": False}, "see": {"SEE": True}, "code": {}, "idle": {}}   # idle: press nothing (baseline)
@@ -70,7 +71,8 @@ Rules: pure Python, no imports (math is available), no printing, no file or netw
 API_TEXT = """
 
 The scene also has helpers, so you write less code (blobs are dicts like above):
-    scene.find(name=None, near=None, min_area=0)  blobs of that colour word, nearest to `near` (a blob or (x, y)) first, else biggest first
+    scene.find(name=None, near=None, min_area=0)  a LIST of blobs of that colour word (maybe empty), nearest to `near` (a blob or (x, y)) first, else biggest first
+    scene.nearest(name=None, near=None)  ONE blob or None (the first of find): use this when you want a single blob
     scene.me(name=None)        the player's blob (of that colour; it keeps following the same one from step to step)
     scene.lead(b, secs)        (x, y) where blob b will be in `secs` seconds at its current velocity: aim there, not at b
     scene.coming(b, secs=1.0)  True if b is moving so that it will hit or pass me within `secs` seconds
@@ -78,6 +80,7 @@ The scene also has helpers, so you write less code (blobs are dicts like above):
     scene.toward(b, axes='x') / scene.away(b, axes='x')   list of arrow keys to move toward / away from b ('x', 'y' or 'xy')
     scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
 Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
+Return 'handoff' rarely: if you cannot find the player, press the keys that usually move it instead of giving up. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
 If the blob list misses something you need (a thin line, a bar, a small icon), look at the pixels: scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates,
 np (numpy) is available, scene.color_mask(lo, hi) gives a boolean mask of pixels whose channels are all between two (r, g, b) triples, and scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
 Example: line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.4, 0.9)); then steer toward line[0].
@@ -141,13 +144,20 @@ def see_line(image, question):
     return r["content"].strip()
 
 
+CANON = {k.lower(): k for k in sorted(KEYS_OK) + sorted(MOUSE)}
+
+
 def parse_out(res, w, h):
     """Policy output -> (keys, buttons, aim). `res` is keys or (keys, (x, y)); 'Mouse'/'RightMouse' in keys hold that button."""
     aim = None
-    if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], (list, tuple)):
+    if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], (list, tuple, str)) and res[0] != 'handoff':
         res, aim = res
     if res is None:
         res = []
+    if isinstance(res, str):                                    # one key as a plain string
+        res = [res]
+    if isinstance(res, (list, tuple)):                          # 'enter', 'arrowleft', 'space' are the keys they say
+        res = [CANON.get(k.lower(), k) if isinstance(k, str) else k for k in res]
     if not isinstance(res, (list, tuple)) or any(k not in KEYS_OK and k not in MOUSE for k in res):
         raise ValueError(f"returned {str(res)[:80]}, which is not a list of allowed key names")
     buttons = [MOUSE[k] for k in res if k in MOUSE]
@@ -159,12 +169,13 @@ def parse_out(res, w, h):
 
 def self_check(fn, trace, first_try):
     """Run a compiled policy on recorded scenes. Returns None if fine, else a sentence telling the model what is wrong."""
-    outs, t0, state = [], time.time(), {}
+    outs, t0, state, scenes = [], time.time(), {}, []
     for scn in trace[-15:]:                              # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
         try:
             small = scn.get("_small")
             rgb = (lambda s=small, w=scn["w"], h=scn["h"]: np.asarray(Image.fromarray(s.astype("uint8")).resize((w, h), Image.NEAREST))) if small is not None else None
-            res = fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=rgb, state=state))
+            scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=rgb, state=state))
+            res = fn(scenes[-1])
             if handoff_reason(res) is not None:
                 outs.append((("handoff",), (), None))
                 continue
@@ -172,8 +183,9 @@ def self_check(fn, trace, first_try):
         except Exception as e:
             return f"it raised or returned something invalid ({repr(e)[:120]}) on a recorded scene"
         outs.append((tuple(keys), tuple(buttons), aim))
-    if time.time() - t0 > 0.5:
-        return "it is too slow (must take a few milliseconds per call)"
+    spent = time.time() - t0 - sum(s.rgb_s for s in scenes)          # the policy's own time: building the frame is not its fault
+    if spent > SELF_CHECK_S_PER_CALL * max(1, len(outs)):
+        return f"it is too slow ({1000 * spent / max(1, len(outs)):.0f} ms per call; it must stay under {1000 * SELF_CHECK_S_PER_CALL:.0f}): use fewer pixel operations, or work on the blobs"
     if first_try and len(outs) >= 8 and len(set(outs)) == 1:
         return f"it returns the same output {list(outs[0][0])} for every recorded scene, so it does not react to the objects"
     return None
@@ -279,10 +291,12 @@ class Agent:
 
     def wake(self, reason, el):
         """A wake event: the general agent plays for WAKE_HOLD_S and the policy is rewritten from this screen (the request carries the reason). False when it is off, no policy plays, or one just happened."""
-        if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < WAKE_COOLDOWN_S:
+        kind = reason.split(":")[0]
+        cool = WAKE_COOLDOWN_S * (2 ** min(3, self.wakes[kind])) if kind.startswith("the policy asked") else WAKE_COOLDOWN_S      # a policy that keeps asking for help is not fixed by being asked again at once
+        if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < cool:
             return False
         self.wake_last, self.wake_until, self.wake_reason = el, el + WAKE_HOLD_S, reason
-        self.wakes[reason.split(":")[0]] += 1
+        self.wakes[kind] += 1
         log(f"[wake] {reason} at {el:.0f} s: the general agent plays for {WAKE_HOLD_S:g} s, the policy is rewritten from this screen")
         if self.fails < 3 and self.pending is None and self.candidate is None:
             self.want_rewrite, self.periodic = True, True
