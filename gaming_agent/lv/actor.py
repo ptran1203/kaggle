@@ -302,6 +302,19 @@ class ActorMixin:
         """Inputs the model chose (grid units). The CPU scout fill-ins and scripted OCR actions have no mode: they say nothing about what the model's own commands did."""
         return [e for e in self.log if 'mode' in e]
 
+    def _judge_entry(self, e, before, after, info):
+        """GGA_JUDGE: ask the referee, on its own thread, whether the input `e` moved the player toward its goal (BEFORE and AFTER pictures). The verdict is stored on the logged input."""
+        from lv import judge
+        ask = [self._actor_brief(info)]
+        if self.strategy:
+            ask.append('STRATEGY from the coach: ' + self.strategy)
+        ask.append(f"The agent's input: {e['cmd'][:120]}")
+        if e.get('see'):
+            ask.append('What the agent wanted (its own words): ' + e['see'][:140])
+        ask.append('Screenshot 1 is BEFORE the input, screenshot 2 is AFTER it.')
+        text = chr(10).join(ask)
+        judge.submit(e, lambda: MANAGER.generate(judge.SYSTEM_JUDGE, [before, after], text, 'JUDGE:', 60, 'judge'))
+
     def _learned_text(self):
         """The block of what the actor's own verdicts say worked and failed in this game ('' until it has judged a few inputs)."""
         own = self._own_log()

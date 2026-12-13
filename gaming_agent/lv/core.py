@@ -6,6 +6,7 @@ from lv.backend import MANAGER, restrict  # LOCAL: backend lives in its own modu
 from lv import notes as _nt
 from lv import nav
 from lv import learned as _learned
+from lv import judge as _judge
 from lv import diffimg as _diff
 from lv import clickinfo
 from lv.tuner import TunerMixin
@@ -829,6 +830,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.extra_lines, self.last_actor_text, self.review_future = [], '', None     # GGA_PROMPT_REVIEW=apply: lines the coach added to the actor prompt
         self.move_fact = ''                  # coach mode: how far one input moves the player (MOVE line)
         self.plan_t = None
+        self._view_prev = None               # the picture of the previous step: the BEFORE of the judge (GGA_JUDGE)
         self._form_shown = False             # the actor prints its SEE form once per game (actor._actor_effort)
         self.learned = _learned.Learned()   # the actor's verdicts on its own inputs (lv/learned.py), cleared with the game
         self.log = deque(maxlen=40)         # {'t', 'step', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30. change/result are filled in one screenshot after the reply's own next one (see the settle loop in step)
@@ -960,9 +962,11 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.nt.tick_moved(moved)
         # The screenshot after a reply is handed out at the moment the reply starts to play (before its inputs apply), so the change between the last two
         # screenshots belongs to the reply made one step earlier; the newest reply stays pending (change None) until the next screenshot.
+        settled = None
         for e in self.log:
             if e['change'] is None and e.get('step', 0) < self.steps:
                 e['change'] = delta
+                settled = e if 'mode' in e and e['mode'].startswith('act') else settled
                 dcmd = dcmd or e.get('cmd') or ''
                 if e.get('cmd'):
                     st = self.input_stats.setdefault(re.sub('[0-9]+', 'N', e['cmd'])[:70], [0, 0])
@@ -972,6 +976,9 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
                 if not moved and e['key'] and 'mode' in e:
                     self.noop.setdefault(e['key'], set()).add(e['cmd'])
         self.prev_small, self.prev_medium = small, medium
+        if settled is not None and not first and _judge.on() and self._view_prev is not None:
+            self._judge_entry(settled, self._view_prev, view, info)          # background: never waits for the answer
+        self._view_prev = view
         self.frozen = 0 if moved else self.frozen + 1
         if self._turn_mode():
             self.frozen = 0                              # turn-based: a still screen means 'your move', not 'stuck'
@@ -1106,7 +1113,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         said = see.group(1) if see else (re.sub(r'^\s*ACT\s*:\s*', '', (text or '').split('=>')[0]) if '=>' in (text or '') and self.mode.startswith('act') else '')
         if said and self.mode.startswith('act'):             # the DID part of this reply judges the input played just before it
             vd, prev = _learned.parse_verdict(said), next((e for e in reversed(self.log) if 'mode' in e), None)
-            if vd and prev is not None:
+            if vd and prev is not None and not prev.get('judged'):           # the referee (GGA_JUDGE) wins over the actor's own DID
                 prev['verdict'] = vd
         entry = {'t': el, 'land': el + _land_s(), 'step': self.steps, 'cmd': cmd, 'change': None, 'key': skey if ops else None, 'see': said[:140], 'mode': self.mode,
                  'ops': copy.deepcopy(ops) if self.mode in ('act', 'plan') else None, 'brief': self.brief_v if self.mode.startswith('act') else None, 'zoom': getattr(self, 'zoom_box', None), 'click': click}

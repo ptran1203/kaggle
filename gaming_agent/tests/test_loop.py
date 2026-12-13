@@ -917,6 +917,50 @@ def test_actor_memory_credits_the_verdict_to_the_real_previous_input_and_shows_i
         done(agent)
 
 
+def test_judge_runs_in_the_background_and_its_verdict_feeds_the_memory():
+    """GGA_JUDGE=1: the referee gets the BEFORE and AFTER pictures on its own thread; its verdict is stored on the logged input and shows in the next actor prompt, also in a fast game
+    whose actor reply has no DID part. The actor's step does not wait for it."""
+    from lv import judge
+    from lv import learned
+    os.environ['GGA_JUDGE'] = '1'
+    wait_s, learned.WAIT_S = learned.WAIT_S, 3.0           # no score reading in this fake game: a verdict counts after 3 s instead of 45
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    plain = model.generate
+    seen = []
+
+    def gen(system, images, text, prefill, max_new, mode, **k):
+        if mode == 'judge':
+            time.sleep(0.4)                                   # a slow judge must not slow the steps down
+            seen.append((len(images), text, prefill))
+            model.add(mode, text)
+            return 'JUDGE: bad: was the block near the player, now it is far'
+        return plain(system, images, text, prefill, max_new, mode, **k)
+    MANAGER.generate = gen
+    try:
+        t0 = time.time()
+        run(agent, 14)
+        judge.wait()
+        assert seen and seen[0][0] == 2 and seen[0][2] == 'JUDGE:' and 'The agent' in seen[0][1], seen[:1]
+        own = [e for e in agent.log if 'mode' in e]
+        assert any(e.get('judged') and e['verdict'][0] == 'bad' for e in own), 'the verdict is stored on a logged input'
+        run(agent, 3, t0=14.2)
+        late = [t for m, t in model.calls if m == 'see'][-1]
+        assert 'What you learned in this game' in late and 'tap ArrowRight: bad' in late, late[-600:]
+    finally:
+        learned.WAIT_S = wait_s
+        os.environ.pop('GGA_JUDGE', None)
+        done(agent)
+
+
+def test_judge_is_off_by_default():
+    agent, model = make_agent([CARD_FAST], plan_every=1000)
+    try:
+        run(agent, 6)
+        assert model.n('judge') == 0
+    finally:
+        done(agent)
+
+
 def core_sys_text():
     from lv import coach
     return coach.SYSTEM_COACH

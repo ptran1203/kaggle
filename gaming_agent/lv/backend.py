@@ -147,6 +147,8 @@ class ModelTooSlow(RuntimeError):
 
 
 def _slow(mode, seconds, timed_out=False):
+    if mode == "judge":                                  # the background referee (lv/judge.py) may be slow or fail: its call is dropped, it never stops the run
+        return
     limit = MAX_REPLY_S * (4 if mode in ("plan", "tune") else 1)
     if MAX_REPLY_S > 0 and (seconds > limit or timed_out):
         msg = (f"ModelTooSlow: a {mode} request got no reply in {seconds:.0f} s (the request timed out; limit {limit:.0f} s)" if timed_out
@@ -422,7 +424,7 @@ class VisualBackend:
         # LOCAL: plans use the same native /completion route as actions (the chat route returned only
         # <|content_thinking|> tokens on stock llama.cpp), prefilled with "SCREEN: ", no grammar.
         effort, thought = "0", None
-        if COACH_THINK and PROMPT not in NO_THINK_PASS and mode != "tune":           # the coach thinks first (the tuner does not) (its own thinking message, capped), then writes the card after it
+        if COACH_THINK and PROMPT not in NO_THINK_PASS and mode not in ("tune", "judge"):           # the coach thinks first (the tuner and the judge do not) (its own thinking message, capped), then writes the card after it
             effort, thought = COACH_THINK, ""
             think = server_json("/completion", dict(
                 prompt=dict(prompt_string=action_prefix(system, text, self.marker, len(frames), effort=effort, thought=""), multimodal_data=frames),

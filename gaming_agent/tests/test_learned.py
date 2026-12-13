@@ -64,6 +64,27 @@ def test_the_score_number_is_read_from_text():
     assert L.trend(10, [(5, '3'), (20, '1')]) == 'fell' and L.trend(10, [(5, '3')]) is None and L.trend(10, [(5, '3'), (20, '3')]) == 'flat'
 
 
+def test_judge_reply_parses():
+    from lv import judge
+    assert judge.parse('JUDGE: bad: was the wall 300 away, now 100 away') == ('bad', 'was the wall 300 away, now 100 away')
+    assert judge.parse('JUDGE: no change: was the same, now the same') == ('none', 'was the same, now the same')
+    assert judge.parse('JUDGE: good') == ('good', '') and judge.parse('the input was fine') is None and judge.parse(None) is None
+
+
+def test_a_busy_judge_skips_and_a_failing_call_is_dropped():
+    from lv import judge
+    e1, e2, e3 = {}, {}, {}
+    gate = __import__('threading').Event()
+    assert judge.submit(e1, lambda: (gate.wait(5), 'JUDGE: good: was far, now near')[1])
+    assert not judge.submit(e2, lambda: 'JUDGE: bad: x'), 'one judge call at a time'
+    gate.set(); judge.wait()
+    assert e1['verdict'] == ('good', 'was far, now near') and e1['judged'] and 'verdict' not in e2
+    def boom():
+        raise TimeoutError('slow')
+    assert judge.submit(e3, boom); judge.wait()
+    assert 'verdict' not in e3, 'a failing call leaves no verdict and does not raise'
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_"):
