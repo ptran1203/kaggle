@@ -833,7 +833,7 @@ class Agent(ActorMixin, CoachMixin, TunerMixin, PlayerMixin):
         self.plan_t = None
         self._view_prev = None               # the picture of the previous step: the BEFORE of the judge (GGA_JUDGE)
         self._form_shown = False             # the actor prints its SEE form once per game (actor._actor_effort)
-        self.insights = _insights.Memory()  # GGA_INSIGHTS / GGA_NOTES: the rules and the board notes the background helper writes (lv/insights.py), cleared with the game
+        self.insights = _insights.Memory()  # GGA_INSIGHTS / GGA_SCRATCHPAD: the rules and the board notes the background helper writes (lv/insights.py), cleared with the game
         self.learned = _learned.Learned()   # the actor's verdicts on its own inputs (lv/learned.py), cleared with the game
         self.log = deque(maxlen=40)         # {'t', 'step', 'cmd', 'change', 'key', 'see', 'mode'}; prompts show the last few, the review the last ~30. change/result are filled in one screenshot after the reply's own next one (see the settle loop in step)
         self.frames = deque(maxlen=48)      # (elapsed, PIL image)

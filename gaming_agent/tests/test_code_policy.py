@@ -218,6 +218,25 @@ def test_wake_events_are_off_by_default_and_a_scene_change_then_does_nothing():
     finally:
         AC.write_policy = old
 
+def test_a_live_policy_gets_the_frame_and_the_helpers_and_its_step_time_is_in_the_numbers():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    h, w, c = scene.rgb.shape\n    me = scene.me()\n    return ['ArrowRight'] if (w, h) == (scene.w, scene.h) and (me is None or scene.lead(me, 1.0)) else ['ArrowLeft']")
+    played = _play(agent, info, None, n=40)
+    assert ['ArrowRight'] in played and ['ArrowLeft'] not in played, 'scene.rgb has the frame size the blobs use'
+    assert agent.cur and agent.cur['ms'] > 0 and 'ms per step' in agent._kpi(agent.cur, 8.0), agent.cur
+
+
+def test_the_self_check_runs_policies_that_read_pixels_on_recorded_scenes():
+    import io
+    trace = []
+    for i in range(20):
+        img = Image.open(io.BytesIO(test_loop.frame(i))).convert('RGB')
+        trace.append(AC.S.analyze(img, trace[-1] if trace else None, 0.2))
+    pix = AC.compile_policy("def policy(scene):\n    m = scene.color_mask((200, 0, 0), (255, 120, 120))\n    c = scene.centroid(m)\n    return ['ArrowLeft'] if c is None or c[0] < scene.w / 2 else ['ArrowRight']")
+    r = AC.self_check(pix, trace, True)
+    assert r is None or 'does not react' in r, r                       # it ran on every recorded scene without raising and within the time limit
+    assert AC.self_check(AC.compile_policy("def policy(scene):\n    return scene.rgb.nonexistent"), trace, True).startswith('it raised')
+    assert AC.self_check(AC.compile_policy("def policy(scene):\n    return 'handoff'"), trace, False) is None, 'a handoff is a valid return'
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -227,4 +246,6 @@ if __name__ == '__main__':
     test_a_scene_change_gives_the_screen_to_the_general_agent_for_a_while_and_asks_for_a_rewrite()
     test_a_policy_that_returns_handoff_wakes_the_model_with_its_reason()
     test_wake_events_are_off_by_default_and_a_scene_change_then_does_nothing()
+    test_a_live_policy_gets_the_frame_and_the_helpers_and_its_step_time_is_in_the_numbers()
+    test_the_self_check_runs_policies_that_read_pixels_on_recorded_scenes()
     print('ok')

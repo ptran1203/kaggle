@@ -1,0 +1,140 @@
+"""The scene a written policy gets (lv/policy_api.py): helpers over the blobs, the raw frame, and the limited numpy / cv2."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import numpy as np
+from lv import policy_api as PA
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import test_loop  # noqa: F401  (sets up the fake harness package that agent_code imports)
+
+
+def blob(name, cx, cy, w=20, h=20, vx=0, vy=0, area=400, kind='thing'):
+    return dict(name=name, cx=cx, cy=cy, w=w, h=h, area=area, vx=vx, vy=vy, kind=kind)
+
+
+def scene(blobs, w=1000, h=800, **k):
+    return PA.PolicyScene(w, h, blobs, 1.0, **k)
+
+
+def test_find_me_and_lead():
+    s = scene([blob('red', 100, 100, area=50), blob('red', 600, 100, area=900), blob('green', 500, 700, area=600), blob('blue', 0, 0, area=9999, kind='frame')])
+    assert [b['cx'] for b in s.find('red')] == [600, 100], 'biggest first'
+    assert [b['cx'] for b in s.find('red', near=(90, 90))] == [100, 600], 'nearest first'
+    assert s.find('red', min_area=100)[0]['cx'] == 600 and len(s.find('red', min_area=100)) == 1
+    assert s.me('green')['cx'] == 500
+    assert scene([blob('red', 100, 100, area=50), blob('red', 600, 100, area=900), blob('blue', 0, 0, area=9999, kind='frame')]).me()['cx'] == 600, 'without a colour the biggest thing, never a frame'
+    s2 = scene([blob('green', 480, 700, area=600), blob('green', 900, 700, area=900)], state={'_me': (500, 700)})
+    assert s2.me('green')['cx'] == 480, 'it keeps following the one nearest to where it was'
+    assert s.lead(blob('red', 100, 100, vx=50, vy=-200), 1.0) == (150, 0), 'clamped to the screen'
+    assert s.lead(blob('red', 100, 100, vx=50, vy=100), 2.0) == (200, 300)
+
+
+def test_coming_is_about_the_path_not_the_distance():
+    me = blob('green', 500, 700)
+    s = scene([me])
+    s.me('green')
+    assert s.coming(blob('red', 500, 400, vy=300), 1.0), 'straight down at me, arrives in 1 s'
+    assert not s.coming(blob('red', 800, 400, vy=300), 1.0), 'falls 300 px to my right'
+    assert not s.coming(blob('red', 500, 100, vy=300), 1.0), 'too far to arrive within 1 s'
+    assert s.coming(blob('red', 500, 100, vy=300), 3.0)
+    assert not s.coming(blob('red', 500, 400, vy=-300), 2.0), 'moving away'
+    assert not s.coming(blob('red', 500, 650), 1.0), 'a still blob is not coming'
+    assert s.coming(blob('red', 560, 400, vy=300), 1.0, margin=60) and not s.coming(blob('red', 560, 400, vy=300), 1.0)
+
+
+def test_dodge_and_steering_keys():
+    s = scene([blob('green', 500, 700)])
+    s.me()
+    assert s.dodge_dir([blob('red', 560, 400)]) == 'ArrowLeft', 'threat to my right: go left'
+    assert s.dodge_dir([blob('red', 440, 400)]) == 'ArrowRight'
+    left = scene([blob('green', 60, 700)]); left.me()
+    assert left.dodge_dir([blob('red', 20, 400)]) == 'ArrowRight', 'never into the wall'
+    right = scene([blob('green', 950, 700)]); right.me()
+    assert right.dodge_dir([blob('red', 990, 400)]) == 'ArrowLeft'
+    t = blob('red', 800, 100)
+    assert s.toward(t) == ['ArrowRight'] and s.away(t) == ['ArrowLeft']
+    assert s.toward(t, 'xy') == ['ArrowRight', 'ArrowUp'] and s.away(t, 'xy') == ['ArrowLeft', 'ArrowDown']
+    assert s.toward(blob('red', 505, 700)) == [], 'within 2% of the screen: no key'
+    assert scene([]).toward(t) == [] and scene([]).dodge_dir([t]) in ('ArrowLeft', 'ArrowRight')
+
+
+def line_frame(w=1000, h=800, x=700):
+    a = np.zeros((h, w, 3), np.uint8)
+    a[:, x - 3:x + 3] = (30, 220, 30)
+    return a
+
+
+def test_the_frame_is_built_when_read_and_a_colour_line_is_found():
+    calls = []
+    s = scene([], rgb=lambda: calls.append(1) or line_frame())
+    assert not calls, 'a policy that only reads the blobs never builds the frame'
+    m = s.color_mask((0, 150, 0), (110, 255, 110))
+    assert calls == [1] and m.shape == (800, 1000) and m.sum() == 6 * 800
+    x, y, n = s.centroid(m, rows=(0.4, 0.9))
+    assert abs(x - 699.5) < 1 and 320 <= y <= 720 and n == 6 * 400
+    assert s.centroid(s.color_mask((250, 0, 0), (255, 5, 5))) is None
+    assert not s.rgb.flags.writeable
+    assert scene([]).rgb.shape == (800, 1000, 3), 'no frame given: black, not a crash'
+
+
+def test_numpy_and_cv2_keep_to_pixels_and_arrays():
+    n = PA.np_for_policy()
+    assert n.where(np.array([0, 1, 1]))[0].tolist() == [1, 2] and n.zeros((2, 2)).shape == (2, 2) and n.linalg.norm(np.array([3.0, 4.0])) == 5.0
+    for bad in ('load', 'save', 'fromfile', 'memmap', 'loadtxt', 'ctypeslib', '__import__', '_core'):
+        try:
+            getattr(n, bad)
+            assert False, bad
+        except AttributeError:
+            pass
+    c = PA.cv2_for_policy()
+    if c is None:
+        return
+    mask = c.inRange(line_frame(), (0, 150, 0), (110, 255, 110))
+    assert int((mask > 0).sum()) == 6 * 800
+    cnts, _ = c.findContours(mask, c.RETR_EXTERNAL, c.CHAIN_APPROX_SIMPLE)
+    assert len(cnts) == 1 and c.boundingRect(cnts[0])[2] == 6
+    for bad in ('imread', 'imwrite', 'VideoCapture', 'FileStorage', 'setNumThreads', '__loader__', '_native'):
+        try:
+            getattr(c, bad)
+            assert False, bad
+        except AttributeError:
+            pass
+
+
+def test_a_written_policy_can_use_all_of_it():
+    import agent_code as AC
+    code = ("def policy(scene):\n"
+            "    line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.4, 0.9))\n"
+            "    me = scene.me('green')\n"
+            "    if line is None or me is None:\n        return ['ArrowUp']\n"
+            "    k = np.sign(line[0] - me['cx'])\n"
+            "    return ['ArrowRight'] if k > 0 else ['ArrowLeft']\n")
+    fn = AC.compile_policy(code)
+    s = scene([blob('green', 400, 700)], rgb=line_frame())
+    assert fn(s) == ['ArrowRight']
+    cv = ("def policy(scene):\n    m = cv2.inRange(scene.rgb, (0, 150, 0), (110, 255, 110))\n    return ['ArrowLeft'] if cv2.countNonZero(m) > 0 else []\n")
+    if AC.CV2 is not None:
+        assert AC.compile_policy(cv)(scene([], rgb=line_frame())) == ['ArrowLeft']
+    bad = AC.compile_policy("def policy(scene):\n    return [str(np.load)]")
+    try:
+        bad(scene([]))
+        assert False
+    except AttributeError:
+        pass
+    try:
+        AC.compile_policy("import os\ndef policy(scene):\n    return []")
+        assert False, 'imports are still not allowed'
+    except ImportError:
+        pass
+
+
+def test_the_prompt_tells_the_model_about_the_helpers():
+    import agent_code as AC
+    for word in ('scene.lead', 'scene.coming', 'scene.dodge_dir', 'scene.rgb', 'scene.color_mask', 'scene.centroid', "'handoff'"):
+        assert word in AC.SYSTEM, word
+    assert ('cv2 (OpenCV)' in AC.SYSTEM) == (AC.CV2 is not None)
+
+
+if __name__ == "__main__":
+    for n, f in list(globals().items()):
+        if n.startswith("test_") and callable(f):
+            f(); print("ok  ", n)

@@ -1,4 +1,4 @@
-"""GGA_INSIGHTS=1 and GGA_NOTES=1: what the actor keeps in mind about a game, written by a background helper call (lv/judge.submit_job), never by the actor's own step.
+"""GGA_INSIGHTS=1 and GGA_SCRATCHPAD=1: what the actor keeps in mind about a game, written by a background helper call (lv/judge.submit_job), never by the actor's own step.
 
 INSIGHTS are rules that carry to a new board or a later moment ("when two same tiles sit in a row: dragging one toward the other merges them, because the score rose each time").
 Every few settled inputs the helper reads them (with the referee's or the actor's verdicts when there are some, and what changed on screen) and the rules so far, and writes the list again:
@@ -36,7 +36,7 @@ def on_rules():
 
 
 def on_notes():
-    return os.environ.get('GGA_NOTES', '0') == '1'
+    return os.environ.get('GGA_SCRATCHPAD', '0') == '1'      # (not GGA_NOTES: that is the coach's harness notes, lv/notes.py)
 
 
 def words(s):

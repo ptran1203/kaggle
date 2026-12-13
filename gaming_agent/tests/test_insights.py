@@ -1,4 +1,4 @@
-"""Rules and notes of the background helper (lv/insights.py, GGA_INSIGHTS / GGA_NOTES)."""
+"""Rules and notes of the background helper (lv/insights.py, GGA_INSIGHTS / GGA_SCRATCHPAD)."""
 import os, sys, threading
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from lv import insights as I
@@ -63,7 +63,7 @@ def test_helper_jobs_run_one_per_name_and_a_stale_or_failing_one_is_dropped():
 
 
 def test_both_are_off_by_default():
-    for k in ('GGA_INSIGHTS', 'GGA_NOTES'):
+    for k in ('GGA_INSIGHTS', 'GGA_SCRATCHPAD'):
         os.environ.pop(k, None)
     assert not I.on_rules() and not I.on_notes()
 

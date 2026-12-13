@@ -936,27 +936,29 @@ def test_judge_runs_in_the_background_and_its_verdict_feeds_the_memory():
             return 'JUDGE: bad: was the block near the player, now it is far'
         return plain(system, images, text, prefill, max_new, mode, **k)
     MANAGER.generate = gen
+    submitted, real_submit = [], judge.submit
+    judge.submit = lambda e, call: (submitted.append(e), real_submit(e, call))[1]        # the log keeps 40 inputs: the judged ones may have rolled off by the end of the run
     try:
         t0 = time.time()
         run(agent, 14)
         judge.wait()
         assert seen and seen[0][0] == 2 and seen[0][2] == 'JUDGE:' and 'The agent' in seen[0][1], seen[:1]
-        own = [e for e in agent.log if 'mode' in e]
-        assert any(e.get('judged') and e['verdict'][0] == 'bad' for e in own), 'the verdict is stored on a logged input'
+        assert any(e.get('judged') and e['verdict'][0] == 'bad' for e in submitted), 'the verdict is stored on a logged input'
         run(agent, 3, t0=14.2)
         late = [t for m, t in model.calls if m == 'see'][-1]
         assert 'What you learned in this game' in late and 'tap ArrowRight: bad' in late, late[-600:]
     finally:
+        judge.submit = real_submit
         learned.WAIT_S = wait_s
         os.environ.pop('GGA_JUDGE', None)
         done(agent)
 
 
 def test_insights_and_notes_are_written_in_the_background_and_shown_to_actor_and_coach():
-    """GGA_INSIGHTS=1 / GGA_NOTES=1: a helper call writes rules from the latest inputs and notes from the screenshot, on the worker thread; the next actor prompt shows both (not the per-input
+    """GGA_INSIGHTS=1 / GGA_SCRATCHPAD=1: a helper call writes rules from the latest inputs and notes from the screenshot, on the worker thread; the next actor prompt shows both (not the per-input
     block), the coach card shows the rules with the line that tells it to fix a strategy rule they contradict. The step never waits."""
     from lv import judge
-    os.environ['GGA_INSIGHTS'] = os.environ['GGA_NOTES'] = '1'
+    os.environ['GGA_INSIGHTS'] = os.environ['GGA_SCRATCHPAD'] = '1'
     agent, model = make_agent([CARD_FAST], plan_every=1.0)
     plain = model.generate
     seen = []
@@ -984,7 +986,7 @@ def test_insights_and_notes_are_written_in_the_background_and_shown_to_actor_and
         assert '_learned_text(coach=True)' in open(os.path.join(os.path.dirname(core.__file__), 'coach.py'), encoding='utf-8').read(), 'the coach card asks for the coach version'
         assert core.Agent().insights.rules == [], 'a new game starts without them'
     finally:
-        os.environ.pop('GGA_INSIGHTS', None); os.environ.pop('GGA_NOTES', None)
+        os.environ.pop('GGA_INSIGHTS', None); os.environ.pop('GGA_SCRATCHPAD', None)
         done(agent)
 
 

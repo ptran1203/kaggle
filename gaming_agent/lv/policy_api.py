@@ -1,0 +1,152 @@
+"""What a written control policy (agent_code.py) gets: a `scene` with the measured blobs, helper functions over them, and (only if the policy touches it) the raw frame.
+
+    scene.w, scene.h, scene.t, scene.blobs      as before (blob: name, cx, cy, w, h, area, vx, vy in px/s, y grows downward)
+    scene.state                                  a dict that lives as long as the policy does (remember things between steps)
+    scene.find(name=None, near=None, min_area=0) blobs of a colour, nearest to `near` (a blob or (x, y)) first, else the biggest first
+    scene.me(name=None)                          the player's blob: of that colour, the one nearest to where it was last step (first step: the biggest)
+    scene.lead(b, secs)                          (x, y) where blob b will be in `secs` seconds if it keeps its velocity
+    scene.coming(b, secs=1.0, margin=0)          True if b's path passes within reach of me in the next `secs` seconds
+    scene.dodge_dir(threats)                     'ArrowLeft' or 'ArrowRight': away from the threats, and never into the nearest side wall
+    scene.toward(b, axes='x') / scene.away(b, axes='x')   list of arrow keys that move me toward / away from blob b ('x', 'y' or 'xy'; nothing within 2% of the screen)
+    scene.rgb                                    the frame as a uint8 numpy array (h, w, 3), read only; same pixel coordinates as the blobs
+    scene.color_mask(lo, hi)                     boolean (h, w) mask of pixels with every channel in [lo, hi] (each a 3-tuple)
+    scene.centroid(mask, rows=None)              (x, y, count) of the mask (rows=(0.5, 0.9) keeps the screen band 50% to 90% down), None when it is empty
+Pure numpy: tests/test_policy_api.py runs it without a model.
+"""
+import math
+
+import numpy as np
+
+# numpy and cv2 as the policy sees them: only the pixel and array functions, nothing that reads or writes files or loads code
+NP_BLOCKED = {"load", "save", "savez", "savez_compressed", "savetxt", "loadtxt", "genfromtxt", "fromfile", "fromregex", "memmap", "lib", "ctypeslib", "testing",
+              "f2py", "distutils", "show_config", "DataSource", "fromstring", "frombuffer"}
+CV2_ALLOWED = ("inRange", "cvtColor", "threshold", "adaptiveThreshold", "findContours", "contourArea", "boundingRect", "moments", "connectedComponents",
+               "connectedComponentsWithStats", "HoughLinesP", "HoughLines", "Canny", "erode", "dilate", "morphologyEx", "GaussianBlur", "blur", "medianBlur",
+               "matchTemplate", "minMaxLoc", "resize", "bitwise_and", "bitwise_or", "bitwise_not", "absdiff", "countNonZero", "mean", "split", "merge",
+               "getStructuringElement", "distanceTransform", "minAreaRect", "approxPolyDP", "arcLength", "fitLine", "circle", "line", "rectangle")
+CV2_CONSTANTS = ("COLOR_RGB2GRAY", "COLOR_RGB2HSV", "COLOR_RGB2BGR", "COLOR_GRAY2RGB", "THRESH_BINARY", "THRESH_BINARY_INV", "THRESH_OTSU", "RETR_EXTERNAL", "RETR_LIST",
+                 "CHAIN_APPROX_SIMPLE", "MORPH_OPEN", "MORPH_CLOSE", "MORPH_RECT", "MORPH_ELLIPSE", "TM_CCOEFF_NORMED", "TM_SQDIFF_NORMED", "INTER_AREA", "INTER_NEAREST", "CV_8U")
+
+
+class _Limited:
+    """A module that hands out only some of its names."""
+
+    def __init__(self, module, allowed=None, blocked=()):
+        self._m, self._ok, self._no = module, None if allowed is None else set(allowed), set(blocked)
+
+    def __getattr__(self, name):
+        if name.startswith("_") or name in self._no or (self._ok is not None and name not in self._ok):
+            raise AttributeError(f"{name} is not available to a policy")
+        return getattr(self._m, name)
+
+
+def np_for_policy():
+    return _Limited(np, blocked=NP_BLOCKED)
+
+
+def cv2_for_policy():
+    """The limited cv2, or None when OpenCV is not installed."""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    return _Limited(cv2, allowed=CV2_ALLOWED + CV2_CONSTANTS)
+
+
+class PolicyScene:
+    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None):
+        self.w, self.h, self.blobs, self.t = w, h, blobs, t
+        self._rgb_src, self._rgb = rgb, None            # rgb: an array, or a function that makes it (built only when a policy reads scene.rgb)
+        self.state = state if state is not None else {}
+
+    # -- pixels ---------------------------------------------------------------------------------------
+    @property
+    def rgb(self):
+        if self._rgb is None:
+            src = self._rgb_src() if callable(self._rgb_src) else self._rgb_src
+            self._rgb = np.zeros((self.h, self.w, 3), np.uint8) if src is None else np.asarray(src, dtype=np.uint8)
+            self._rgb.flags.writeable = False
+        return self._rgb
+
+    def color_mask(self, lo, hi):
+        a = self.rgb
+        return np.all((a >= np.asarray(lo, np.uint8)) & (a <= np.asarray(hi, np.uint8)), axis=2)
+
+    def centroid(self, mask, rows=None):
+        m = mask
+        if rows is not None:
+            r0, r1 = int(rows[0] * mask.shape[0]), int(rows[1] * mask.shape[0])
+            m = np.zeros_like(mask)
+            m[r0:r1] = mask[r0:r1]
+        ys, xs = np.nonzero(m)
+        return (float(xs.mean()), float(ys.mean()), int(xs.size)) if xs.size else None
+
+    # -- blobs ----------------------------------------------------------------------------------------
+    @staticmethod
+    def _xy(p):
+        return (p["cx"], p["cy"]) if isinstance(p, dict) else (p[0], p[1])
+
+    def find(self, name=None, near=None, min_area=0):
+        out = [b for b in self.blobs if (name is None or b.get("name") == name) and b.get("area", 0) >= min_area]
+        if near is not None:
+            x, y = self._xy(near)
+            return sorted(out, key=lambda b: (b["cx"] - x) ** 2 + (b["cy"] - y) ** 2)
+        return sorted(out, key=lambda b: -b.get("area", 0))
+
+    def me(self, name=None):
+        cands = [b for b in self.find(name) if b.get("kind", "thing") == "thing"] or self.find(name)
+        if not cands:
+            return None
+        last = self.state.get("_me")
+        b = min(cands, key=lambda c: (c["cx"] - last[0]) ** 2 + (c["cy"] - last[1]) ** 2) if last else cands[0]
+        self.state["_me"] = (b["cx"], b["cy"])
+        return b
+
+    def lead(self, b, secs):
+        x = b["cx"] + b.get("vx", 0) * secs
+        y = b["cy"] + b.get("vy", 0) * secs
+        return (max(0, min(self.w - 1, round(x))), max(0, min(self.h - 1, round(y))))
+
+    def coming(self, b, secs=1.0, margin=0):
+        me = self.me()
+        if me is None or b is me:
+            return False
+        px, py = b["cx"] - me["cx"], b["cy"] - me["cy"]
+        vx, vy = b.get("vx", 0), b.get("vy", 0)
+        v2 = vx * vx + vy * vy
+        if v2 < 1e-6:
+            return False                                  # not moving: it is not coming, it is in the way (use find / away for that)
+        t = max(0.0, min(secs, -(px * vx + py * vy) / v2))
+        d = math.hypot(px + vx * t, py + vy * t)
+        reach = (b["w"] + b["h"]) / 4 + (me["w"] + me["h"]) / 4 + margin
+        return d <= reach
+
+    def dodge_dir(self, threats):
+        me = self.me()
+        if me is None or not threats:
+            return "ArrowLeft" if (me and me["cx"] > self.w / 2) else "ArrowRight"
+        near = me["cx"] < 0.12 * self.w, me["cx"] > 0.88 * self.w
+        if near[0]:
+            return "ArrowRight"
+        if near[1]:
+            return "ArrowLeft"
+        mean_x = sum(t["cx"] + t.get("vx", 0) * 0.5 for t in threats) / len(threats)
+        return "ArrowLeft" if mean_x >= me["cx"] else "ArrowRight"
+
+    def _dirs(self, b, axes, sign):
+        me = self.me()
+        if me is None:
+            return []
+        keys = []
+        dx, dy = (b["cx"] - me["cx"]) * sign, (b["cy"] - me["cy"]) * sign
+        if "x" in axes and abs(b["cx"] - me["cx"]) > 0.02 * self.w:
+            keys.append("ArrowRight" if dx > 0 else "ArrowLeft")
+        if "y" in axes and abs(b["cy"] - me["cy"]) > 0.02 * self.h:
+            keys.append("ArrowDown" if dy > 0 else "ArrowUp")
+        return keys
+
+    def toward(self, b, axes="x"):
+        return self._dirs(b, axes, 1)
+
+    def away(self, b, axes="x"):
+        return self._dirs(b, axes, -1)

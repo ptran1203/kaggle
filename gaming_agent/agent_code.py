@@ -22,6 +22,7 @@ from gga.protocol import Action  # noqa: E402
 from lv import core as C  # noqa: E402
 from lv import scene as S1  # noqa: E402
 from lv import scene2 as S2  # noqa: E402
+from lv import policy_api as PA  # noqa: E402
 S = S2 if os.environ.get("GGA_SCENE", "1") == "2" else S1        # GGA_SCENE=2: the blob finder that merges sprites, drops tile patterns and marks what moved
 from lv.backend import MANAGER, STOPS, TIMINGS, action_prefix, server_json  # noqa: E402
 
@@ -66,6 +67,27 @@ def policy(scene):
 Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Use the mouse only if the Controls in the brief say the game uses it. Keep it under 60 lines. Return the string 'handoff' (or ('handoff', 'why')) instead of keys when you cannot tell what is on the screen or the situation is not covered: the general agent then plays for a few seconds and you are asked to rewrite the policy from the new screen. Output only the code."""
 
 
+API_TEXT = """
+
+The scene also has helpers, so you write less code (blobs are dicts like above):
+    scene.find(name=None, near=None, min_area=0)  blobs of that colour word, nearest to `near` (a blob or (x, y)) first, else biggest first
+    scene.me(name=None)        the player's blob (of that colour; it keeps following the same one from step to step)
+    scene.lead(b, secs)        (x, y) where blob b will be in `secs` seconds at its current velocity: aim there, not at b
+    scene.coming(b, secs=1.0)  True if b is moving so that it will hit or pass me within `secs` seconds
+    scene.dodge_dir(threats)   'ArrowLeft' or 'ArrowRight', away from those blobs and not into a wall
+    scene.toward(b, axes='x') / scene.away(b, axes='x')   list of arrow keys to move toward / away from b ('x', 'y' or 'xy')
+    scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
+Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
+If the blob list misses something you need (a thin line, a bar, a small icon), look at the pixels: scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates,
+np (numpy) is available, scene.color_mask(lo, hi) gives a boolean mask of pixels whose channels are all between two (r, g, b) triples, and scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
+Example: line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.4, 0.9)); then steer toward line[0].
+Pixel work is costly: use at most a few numpy operations per call, and only when the blobs are not enough."""
+CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
+SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
+
+CV2 = PA.cv2_for_policy()      # the limited OpenCV a policy may use (None when it is not installed)
+
+
 class Handoff(Exception):
     """The policy asked for help (returned 'handoff')."""
 
@@ -81,7 +103,10 @@ def handoff_reason(res):
 
 def compile_policy(code):
     ns = {}
-    exec(compile(code, "<policy>", "exec"), {"__builtins__": SAFE, "math": math}, ns)
+    env = {"__builtins__": SAFE, "math": math, "np": PA.np_for_policy()}
+    if CV2 is not None:
+        env["cv2"] = CV2
+    exec(compile(code, "<policy>", "exec"), env, ns)
     return ns["policy"]
 
 
@@ -134,10 +159,16 @@ def parse_out(res, w, h):
 
 def self_check(fn, trace, first_try):
     """Run a compiled policy on recorded scenes. Returns None if fine, else a sentence telling the model what is wrong."""
-    outs, t0 = [], time.time()
-    for scn in trace:
+    outs, t0, state = [], time.time(), {}
+    for scn in trace[-15:]:                              # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
         try:
-            keys, buttons, aim = parse_out(fn(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=1.0)), scn["w"], scn["h"])
+            small = scn.get("_small")
+            rgb = (lambda s=small, w=scn["w"], h=scn["h"]: np.asarray(Image.fromarray(s.astype("uint8")).resize((w, h), Image.NEAREST))) if small is not None else None
+            res = fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=rgb, state=state))
+            if handoff_reason(res) is not None:
+                outs.append((("handoff",), (), None))
+                continue
+            keys, buttons, aim = parse_out(res, scn["w"], scn["h"])
         except Exception as e:
             return f"it raised or returned something invalid ({repr(e)[:120]}) on a recorded scene"
         outs.append((tuple(keys), tuple(buttons), aim))
@@ -238,6 +269,7 @@ class Agent:
         self.idle_rewrites, self.files = 0, {}                 # files: policy code -> the .py file it was saved to
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.periodic, self.last_el = False, 0.0
+        self.pstate = {}                       # scene.state of the running policy
         self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
         self.cur, self.versions = None, []                    # stats of the running policy, and of the ones it replaced: {code, t0, steps, idle, outs}
@@ -385,7 +417,8 @@ class Agent:
         """One line on how a policy version did: steps, share of steps that pressed nothing, its most used outputs, the score readings during its life."""
         a, b = self._span(v["t0"])
         top = ", ".join(f"{'+'.join(k) or 'nothing'} x{n}" for k, n in v["outs"].most_common(3))
-        return (f"ran {v['steps']} steps over {now - v['t0']:.0f} s, pressed nothing in {100 * v['idle'] / max(1, v['steps']):.0f}% of them, most used: {top or 'n/a'}; "
+        ms = f", {v.get('ms', 0.0) / max(1, v['steps']):.0f} ms per step" if v.get("ms") else ""
+        return (f"ran {v['steps']} steps over {now - v['t0']:.0f} s{ms}, pressed nothing in {100 * v['idle'] / max(1, v['steps']):.0f}% of them, most used: {top or 'n/a'}; "
                 + (f"score readings {a:g} -> {b:g}" if a is not None else "no score readings"))
 
     def _install(self, code, fn, el):
@@ -499,7 +532,9 @@ class Agent:
             return a
         if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until:
             try:
-                out = self.policy(SimpleNamespace(w=scn["w"], h=scn["h"], blobs=scn["blobs"], t=el - self.alive_since))
+                t_pol = time.perf_counter()
+                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate))
+                t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
                 if ho is not None:
                     raise Handoff(ho)
@@ -508,11 +543,12 @@ class Agent:
                 self.used_policy = True
                 if self.ledger_of is not self.policy:                       # a different policy: its own ledger
                     self.pol_recent.clear(); self.ledger_of = self.policy
+                    self.pstate.clear()
                     if self.cur is None or self.cur["fn"] is not self.policy:      # a policy that did not come through _install (the best one of an attempt start)
                         self._install(self.code, self.policy, el)
                 none = 0 if (keys or buttons or aim) else 1
                 self.pol_recent.append(none)
-                self.cur["steps"] += 1; self.cur["idle"] += none; self.cur["outs"][tuple(keys + [b.title() + "Mouse" for b in buttons])] += 1
+                self.cur["steps"] += 1; self.cur["ms"] = self.cur.get("ms", 0.0) + 1000 * t_pol; self.cur["idle"] += none; self.cur["outs"][tuple(keys + [b.title() + "Mouse" for b in buttons])] += 1
                 if (len(self.pol_recent) >= IDLE_MIN_STEPS and sum(self.pol_recent) >= IDLE_MAX * len(self.pol_recent) and not self.idle_asked
                         and self.pending is None and self.candidate is None and self.fails < 3 and self.idle_rewrites < 3):
                     log(f"[policy idle] it pressed nothing in {sum(self.pol_recent)} of its last {len(self.pol_recent)} steps")

@@ -317,7 +317,7 @@ class ActorMixin:
         judge.submit(e, lambda: MANAGER.generate(judge.SYSTEM_JUDGE, [before, after], text, 'JUDGE:', 60, 'judge'))
 
     def _helpers(self, view, info):
-        """GGA_INSIGHTS / GGA_NOTES: hand the rules and the notes to the background helper (lv/judge.submit_job). Called once per settled input; it only queues a call, the step never waits."""
+        """GGA_INSIGHTS / GGA_SCRATCHPAD: hand the rules and the notes to the background helper (lv/judge.submit_job). Called once per settled input; it only queues a call, the step never waits."""
         from lv import insights as I, judge
         own = [e for e in self._own_log() if e.get('change') is not None]
         if not own:
