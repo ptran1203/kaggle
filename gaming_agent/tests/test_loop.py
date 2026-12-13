@@ -595,7 +595,7 @@ def test_see_forms_grammar_prompt_lead_and_reply_parse():
               'v2fields': 'SCREEN play; ME green figure at x 630 y 745; GOAL battery at x 710 y 660, up-right about 110; HURT none; SO tap ArrowUp; EXPECT GOAL distance shrinks' + chr(10) + 'ACT: tap ArrowUp',
               'rule_first': 'RULE: dig toward the east | NOW: the block at x 250 y 515, dig it' + chr(10) + 'ACT: click 250 515',
               'decide': 'GO the blue stairs right | BLOCK a red bat top-left at 410 320 | SO tap ArrowDown instead, because the wall is in the way' + chr(10) + 'ACT: tap ArrowDown',
-              'slow': 'DID tap ArrowUp -> no change: the player is still at the same place | GO the blue stairs right of me about 20 degrees | BLOCK a red bat above-left of me at 410 320 | SO tap ArrowRight instead, because the wall is above' + chr(10) + 'ACT: tap ArrowRight'}
+              'slow': 'DID tap ArrowUp -> no change: the player is at the same place | GO the blue stairs right of me about 20 degrees | BLOCK a red bat above-left of me at 410 320 | SO tap ArrowRight instead, because the wall is above' + chr(10) + 'ACT: tap ArrowRight'}
     assert set(sample) == set(F.FORMS)
     for name, reply in sample.items():
         assert parse_program(reply), name
@@ -895,7 +895,7 @@ def test_actor_memory_credits_the_verdict_to_the_real_previous_input_and_shows_i
     and a later actor prompt and the coach's card prompt list it under "What you learned in this game"."""
     agent, model = make_agent([CARD_FAST], plan_every=1.0)
     plain = model.generate
-    did = 'SEE: DID click PLAY -> bad: the block went further from the goal | GO the red block top | BLOCK none | SO tap ArrowRight, because x' + chr(10) + 'ACT: tap ArrowRight'
+    did = 'SEE: DID click PLAY -> bad: was the block near the goal, now the block is far | GO the red block top | BLOCK none | SO tap ArrowRight, because x' + chr(10) + 'ACT: tap ArrowRight'
 
     def gen(system, images, text, prefill, max_new, mode, **k):
         if mode == 'see':

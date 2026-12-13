@@ -12,7 +12,7 @@ repeats inputs that did nothing; it reads a button from the brief that is no lon
   screen_first only what is visible; things named by the brief but not on screen are gone  (stops clicking a PLAY button that left the screen)
   plan2        state, then the next two steps, act on the first             (look ahead in multi-step games: dig then build)
   rule_first   name the coach/brief rule that applies, then the target      (the actor barely overlaps with the coach block: makes it read it)
-  slow         for slow and turn-based games (GGA_SLOW_FORM=slow): DID <last input> -> good|bad|no change: <evidence>, then GO / BLOCK placed relative to the player ("left of me", optional "about 60 degrees") when there is one, then SO
+  slow         for slow and turn-based games (GGA_SLOW_FORM=slow): DID <last input> -> good|bad: was <goal before>, now <goal now> (or no change: ...), then GO / BLOCK placed relative to the player ("left of me", optional "about 60 degrees") when there is one, then SO
   decide       ONE goal and ONE blocker by direction word (numbers only as "at X Y" for what it clicks or aims at), then the move   (the plain form let the model list five things with coordinates; a LAST moved/nothing field was dropped: the model said moved 89% of the time)"""
 import os
 from dataclasses import dataclass
@@ -39,8 +39,8 @@ DECIDE_THING_WORDS = max(3, DECIDE_TOKENS // 16)      # 80 tokens -> 5 words for
 DECIDE_SO_WORDS = max(8, DECIDE_TOKENS // 5)          # 80 tokens -> 16 words for SO
 
 # slow: the form for slow and turn-based games (GGA_SLOW_FORM=slow, used instead of GGA_SEE_FORM there). Its token budget is GGA_SLOW_TOKENS; the word limits follow from it like in decide
-SLOW_TOKENS = int(os.environ.get('GGA_SLOW_TOKENS') or 140)
-SLOW_DID_WORDS = max(6, SLOW_TOKENS // 9)             # 140 tokens -> 15 words for "what I did -> what changed"
+SLOW_TOKENS = int(os.environ.get('GGA_SLOW_TOKENS') or 160)
+SLOW_DID_WORDS = max(6, SLOW_TOKENS // 9)             # 160 tokens -> 17 words for the whole DID part (the input, then the verdict and its was / now evidence)
 SLOW_THING_WORDS = max(3, SLOW_TOKENS // 28)          # -> 5 words for GO and for BLOCK
 SLOW_SO_WORDS = max(8, SLOW_TOKENS // 9)              # -> 15 words for SO
 _SIDES = '"above-left" | "above-right" | "below-left" | "below-right" | "above" | "below" | "left" | "right"'
@@ -95,14 +95,14 @@ FORMS = {
               "what ::= [a-zA-Z '-]{1,%d}" % (DECIDE_THING_WORDS * 8), 'where ::= "top-left" | "top-right" | "bottom-left" | "bottom-right" | "top" | "bottom" | "left" | "right" | "centre"',
               'aim ::= (" at " num " " num)?', "so ::= [a-zA-Z ,.'()/%%+-]{1,%d}" % int(DECIDE_SO_WORDS * 6.25), 'num ::= [0-9]{1,3}'), DECIDE_TOKENS),
     'slow': Form(
-        'Reply with exactly two lines. Line 1 starts with SEE: and has four parts in this order: "DID <your previous input, in a few words> -> <good, bad or no change>: <the evidence on the screen, against your goal> | '
+        'Reply with exactly two lines. Line 1 starts with SEE: and has four parts in this order: "DID <your previous input, in a few words> -> good: was <your goal as it looked in the previous screenshot>, now <your goal as it looks now> | bad: was <...>, now <...> | no change: <what stayed the same>. '
         'GO <the ONE thing you go for, by its look> <where> | BLOCK <the ONE thing that blocks or hurts you, by its look, then where, or none> | SO <your move>, because <what it changes>". '
-        'Judge your previous input by comparing this screenshot with your previous one (when you have it) and your goal: good only if you can name what got closer to your goal or what you gained; bad if it took you away from the goal, toward a blocker, or lost something; no change if the screen is the same. Do not write good because you hoped it would work. If you have no previous input yet, write DID none -> no change: start. '
+        'Judge your previous input by comparing this screenshot with your previous one (when you have it) and your goal. good only if the was / now pair shows your goal got closer or you gained something; bad if it took you away from the goal, toward a blocker, or lost something; no change if nothing about your goal differs. Things that happen without any input (a timer counting, energy refilling, animation) are never evidence. Do not write good because you hoped it would work. If you have no previous input yet, write DID none -> no change: start. '
         'Where: if a character you control (the player) is on the screen, say where each thing is relative to it: left of me, right of me, above me, below me, above-left of me, above-right of me, below-left of me or below-right of me; '
         'add " about N degrees" (0 = right of me, 90 = above me, 180 = left of me, 270 = below me) only when you can judge the angle. If no character is on the screen, say where on the screen: top, bottom, left, right, top-left, top-right, bottom-left, bottom-right or centre. '
         'Keep it short: DID at most %d words, the thing in GO and in BLOCK at most %d words each, SO at most %d words. Do not list what is on the screen. Write no numbers, except degrees, and when you will click or aim at something (or must say where a blocker is to click around it): then add " at X Y" (two numbers from the grid) right after its place. '
         'If DID says bad or no change, SO must be a different kind of input. ' % (SLOW_DID_WORDS, SLOW_THING_WORDS, SLOW_SO_WORDS) + GRID + ' Line 2: "ACT: <ONE line of commands that does exactly that move>".',
-        _tail('root ::= "DID " did " | GO " go " | BLOCK " blk " | SO " so "\\n" "ACT: " program', 'did ::= dtxt " -> " verdict ": " dtxt', 'verdict ::= "good" | "bad" | "no change"', "dtxt ::= [a-zA-Z0-9 ,.'()/%%+-]{1,%d}" % (SLOW_DID_WORDS * 5),
+        _tail('root ::= "DID " did " | GO " go " | BLOCK " blk " | SO " so "\\n" "ACT: " program', 'did ::= itxt " -> " (("good" | "bad") ": was " dtxt ", now " dtxt | "no change: " dtxt)', "itxt ::= [a-zA-Z0-9 ,.'()/%%+-]{1,%d}" % (SLOW_DID_WORDS * 2), "dtxt ::= [a-zA-Z0-9 .'()/%%+-]{1,%d}" % (SLOW_DID_WORDS * 3),
               'go ::= what " " where aim', 'blk ::= "none" | what " " where aim', "what ::= [a-zA-Z '-]{1,%d}" % (SLOW_THING_WORDS * 8),
               'where ::= rel | scr', 'rel ::= side " of me" deg?', 'side ::= ' + _SIDES, 'deg ::= " about " num " degrees"', 'scr ::= ' + _PLACES,
               'aim ::= (" at " num " " num)?', "so ::= [a-zA-Z ,.'()/%%+-]{1,%d}" % int(SLOW_SO_WORDS * 6.25), 'num ::= [0-9]{1,3}'), SLOW_TOKENS),

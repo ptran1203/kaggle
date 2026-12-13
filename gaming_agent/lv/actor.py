@@ -304,7 +304,8 @@ class ActorMixin:
 
     def _learned_text(self):
         """The block of what the actor's own verdicts say worked and failed in this game ('' until it has judged a few inputs)."""
-        self.learned.settle(self._own_log())
+        own = self._own_log()
+        self.learned.settle(own, self.score_all if getattr(self, 'score_all', None) else list(self.scores), max((e['t'] for e in own), default=0.0))
         return self.learned.text()
 
     def _log_text(self, n):
