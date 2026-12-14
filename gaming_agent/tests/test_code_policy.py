@@ -382,6 +382,76 @@ def test_the_wake_hold_is_short_and_shorter_when_the_policy_asked():
         AC.write_policy, AC.WAKE = old
 
 
+def _recorded(n=30):
+    import io
+    trace = []
+    for i in range(n):
+        img = Image.open(io.BytesIO(test_loop.frame(i))).convert('RGB')
+        scn = AC.S.analyze(img, trace[-1] if trace else None, 0.2)
+        scn['_small'] = AC.np.asarray(img.resize((scn['w'] // 4, scn['h'] // 4)), dtype=AC.np.uint8)
+        trace.append(scn)
+    return trace
+
+
+GOOD_SEEN = "def policy(scene):\n    m = scene.me()\n    scene.state['seen'] = {'player': m, 'hazards': [], 'targets': scene.find('white')[:2]}\n    return ['ArrowLeft'] if m and m['cx'] < scene.w / 2 else ['ArrowRight']"
+BAND_SEEN = "def policy(scene):\n    m = scene.me()\n    scene.state['seen'] = {'player': {'cx': scene.w / 2, 'cy': scene.h - 10, 'w': scene.w, 'h': 60}}\n    return ['ArrowLeft'] if m and m['cx'] < scene.w / 2 else ['ArrowRight']"
+
+
+def test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one():
+    trace = _recorded()
+    runs = lambda code: AC.perception_run(AC.compile_policy(code), trace)
+    assert AC.perception_numbers(runs(GOOD_SEEN)) is None, AC.perception_numbers(runs(GOOD_SEEN))
+    assert "did not set scene.state['seen']" in AC.perception_numbers(runs("def policy(scene):\n    return ['ArrowLeft']"))
+    assert 'covers more than 5%' in AC.perception_numbers(runs(BAND_SEEN))
+    assert 'only 0 of' in AC.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
+    jump = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 30 if n % 2 else scene.w - 30, 'cy': 50, 'w': 20, 'h': 20}}\n    return []"
+    assert 'jumps across the screen' in AC.perception_numbers(runs(jump))
+    assert AC.seen_of({'seen': 'junk'}) is None and AC.seen_of({'seen': {'player': (5, 6), 'hazards': [(1, 2, 3, 4)], 'targets': [{'cx': 1, 'cy': 1}]}}) == ((5.0, 6.0, 16.0, 16.0), [(1.0, 2.0, 3.0, 4.0)], [(1.0, 1.0, 16.0, 16.0)])
+
+
+def test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames():
+    import shutil
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    AC.FILES.update(game='fake', n=0)
+    trace = _recorded()
+    systems, texts, sheets = [], [], []
+    verdicts = ['OK']
+
+    def ask(system, text, image):
+        systems.append(system); texts.append(text)
+        return replies.pop(0)
+
+    def review(sheet):
+        sheets.append(sheet.size)
+        return verdicts.pop(0) if len(verdicts) > 1 else verdicts[0]
+    old = AC.ask_model, AC.see_line, AC.review_line, AC.REVIEW
+    AC.ask_model, AC.see_line, AC.review_line, AC.REVIEW = ask, (lambda image, q: 'a line'), review, True
+    try:
+        replies = [BAND_SEEN, GOOD_SEEN]                                   # numbers: the band is not a player -> back to the model, no picture call
+        code, fn, tries = AC.write_policy('brief', Image.new('RGB', (64, 64)), trace, tries=3)
+        assert tries == 1 and code == GOOD_SEEN and 'covers more than 5%' in texts[1] and len(sheets) == 1, (tries, texts[1][-300:], sheets)
+        assert 'scene.state[\'seen\']' in systems[0] and sheets[0] == (960, 600)
+        replies, texts[:], sheets[:], verdicts[:] = [GOOD_SEEN, GOOD_SEEN], [], [], ['BAD: the cyan box is on the text', 'OK']      # the picture: the reviewer says BAD once
+        code, fn, tries = AC.write_policy('brief', Image.new('RGB', (64, 64)), trace, tries=3)
+        assert tries == 1 and 'the cyan box is on the text' in texts[1] and len(sheets) == 2
+        replies, texts[:], sheets[:], verdicts[:] = [GOOD_SEEN, GOOD_SEEN], [], [], ['BAD: still wrong']                                # always BAD: used anyway on the last try
+        code, fn, tries = AC.write_policy('brief', Image.new('RGB', (64, 64)), trace, tries=2)
+        assert tries == 1 and code == GOOD_SEEN and 'unresolved' in AC.LOG.read_text(), tries
+        assert any(f.name.startswith('review_fake') and f.suffix == '.jpg' for f in AC.POLICY_DIR.iterdir()), 'the drawn frames are saved next to the policies'
+        AC.REVIEW = False
+        replies = [BAND_SEEN]
+        systems[:] = []
+        assert AC.write_policy('brief', Image.new('RGB', (64, 64)), trace, tries=1)[2] == 0 and "scene.state['seen']" not in systems[0], 'off by default: no record asked, no check'
+    finally:
+        AC.ask_model, AC.see_line, AC.review_line, AC.REVIEW = old
+
+
+def test_the_trace_keeps_recorded_pixels():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    _play(agent, info, None, n=12)
+    assert agent.trace and agent.trace[-1]['_small'].shape[2] == 3 and agent.trace[-1]['_small'].shape[1] == agent.trace[-1]['w'] // 4
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -401,4 +471,7 @@ if __name__ == '__main__':
     test_after_a_death_the_controller_presses_the_start_key_itself_and_then_hands_over()
     test_no_scripted_restart_for_a_click_start_or_when_it_is_off()
     test_the_wake_hold_is_short_and_shorter_when_the_policy_asked()
+    test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one()
+    test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
+    test_the_trace_keeps_recorded_pixels()
     print('ok')

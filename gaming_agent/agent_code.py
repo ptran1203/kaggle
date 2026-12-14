@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -35,6 +35,7 @@ IDLE_MAX = 0.8            # a policy that presses nothing in this share of its s
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
+REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
 WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
 WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 2.0))  # the general agent plays this long after a scene-change wake event
@@ -92,6 +93,15 @@ Example: line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), r
 Pixel work is costly: use at most a few numpy operations per call, and only when the blobs are not enough."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
 SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
+
+
+SEEN_TEXT = """
+
+Also record what you think is on the screen, on every step: scene.state['seen'] = {'player': blob or None, 'hazards': [blobs], 'targets': [blobs]}
+(blobs are dicts with cx, cy, w, h, so scene.me() and scene.find() results work; for something you found from pixels build {'cx': x, 'cy': y, 'w': w, 'h': h}).
+player = what your keys or mouse move; hazards = what hurts you or ends the run; targets = what the Brief says to reach, collect, destroy or stay on.
+Before the policy is used it is run on recorded screenshots, these boxes are drawn on four of them (cyan = player, red = hazards, yellow = targets) and checked; wrong boxes send it back to you.
+Decide what the player is first (it is one object that stays on the screen and moves when you press keys); never pick a background band, a panel, text or a life icon."""
 
 def restart_key(start):
     """The key the coach's START line says to press (Space, Enter or a capital letter like R), else None (a click or anything else: the general agent does it)."""
@@ -206,6 +216,112 @@ def self_check(fn, trace, first_try):
     return None
 
 
+def _item(it, default=16.0):
+    """One recorded thing -> (cx, cy, w, h), or None."""
+    try:
+        if isinstance(it, dict):
+            return float(it["cx"]), float(it["cy"]), float(it.get("w", default)), float(it.get("h", default))
+        if len(it) >= 4:
+            return float(it[0]), float(it[1]), float(it[2]), float(it[3])
+        return float(it[0]), float(it[1]), default, default
+    except Exception:
+        return None
+
+
+def seen_of(state):
+    """(player or None, hazards, targets) from scene.state['seen'], or None when the policy did not set it."""
+    try:
+        s = state.get("seen")
+        if not isinstance(s, dict):
+            return None
+        pl = _item(s["player"]) if s.get("player") else None
+        return pl, [b for b in (_item(i) for i in list(s.get("hazards") or [])[:40]) if b], [b for b in (_item(i) for i in list(s.get("targets") or [])[:40]) if b]
+    except Exception:
+        return None
+
+
+def perception_run(fn, trace, n=40):
+    """Run the policy over the last n recorded scenes with one shared state, as it runs live; returns [(scene dict, seen or None)]."""
+    state, out = {}, []
+    for scn in trace[-n:]:
+        small = scn.get("_small")
+        rgb = (lambda s=small, w=scn["w"], h=scn["h"]: np.asarray(Image.fromarray(s.astype("uint8")).resize((w, h), Image.NEAREST))) if small is not None else None
+        state.pop("seen", None)
+        try:
+            fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=rgb, state=state))
+        except Exception:
+            pass
+        out.append((scn, seen_of(state)))
+    return out
+
+
+def perception_numbers(runs):
+    """A sentence about what is wrong with the recorded boxes (plain numbers, no model), or None."""
+    n = len(runs)
+    if n < 4:
+        return None
+    if sum(1 for _, s in runs if s is None) > 0.5 * n:
+        return "it did not set scene.state['seen'] = {'player': ..., 'hazards': [...], 'targets': [...]} on the recorded scenes (set it on every step, before any return)"
+    found = [(scn, s[0]) for scn, s in runs if s and s[0]]
+    if len(found) < 0.6 * n:
+        return f"it found a player in only {len(found)} of {n} recorded scenes: the player does not vanish, find it in every scene (by what it looks like and does, not one colour name)"
+    if sum(1 for scn, p in found if p[2] * p[3] > 0.05 * scn["w"] * scn["h"]) > 0.3 * len(found):
+        return "the 'player' box covers more than 5% of the screen in many scenes: that is a background band or panel, not the player"
+    jumps = sum(1 for (s1, a), (_, b) in zip(found, found[1:]) if math.hypot(a[0] - b[0], a[1] - b[1]) > 0.2 * s1["w"])
+    if jumps > 0.25 * len(found):
+        return f"the player box jumps across the screen in {jumps} of {len(found)} steps: it does not follow one object"
+    return None
+
+
+def review_sheet(runs, k=4):
+    """Four recorded frames side by side with the policy's boxes (cyan player, red hazards, yellow targets); None without recorded pixels."""
+    if not runs or runs[0][0].get("_small") is None:
+        return None
+    pick = [runs[round(i * (len(runs) - 1) / (k - 1))] for i in range(k)]
+    W, H = 480, 300
+    sheet = Image.new("RGB", (W * 2, H * 2))
+    for i, (scn, s) in enumerate(pick):
+        im = Image.fromarray(scn["_small"].astype("uint8")).resize((W, H))
+        d, sx, sy = ImageDraw.Draw(im), W / scn["w"], H / scn["h"]
+        if s:
+            pl, haz, tar = s
+            for items, col, wd in ((haz, (255, 60, 60), 2), (tar, (255, 220, 0), 2), ([pl] if pl else [], (0, 255, 255), 3)):
+                for x, y, w, h in items:
+                    d.rectangle([(x - w / 2) * sx, (y - h / 2) * sy, (x + w / 2) * sx, (y + h / 2) * sy], outline=col, width=wd)
+        d.text((4, 3), str(i + 1), fill=(255, 255, 0))
+        sheet.paste(im, ((i % 2) * W, (i // 2) * H))
+    return sheet
+
+
+def review_line(sheet):
+    """The model looks at the four drawn frames: 'OK' or 'BAD: what is wrong'."""
+    buf = io.BytesIO(); sheet.save(buf, "JPEG", quality=85)
+    import base64
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    q = ("This picture has 4 numbered frames of a browser game. A program marked what it thinks it sees: a CYAN box = the PLAYER (what the user controls), RED boxes = HAZARDS, YELLOW boxes = TARGETS. "
+         "Check the boxes by eye in every frame. Answer in one line: OK if the cyan box is on the same real player in each frame (or the player is really not visible) and the red and yellow boxes sit on real objects with nothing important left out; "
+         "otherwise BAD: and say what is wrong (for example: cyan box on the background, on text or on a life icon, enemies without a box, boxes on the score text).")
+    t0 = time.time()
+    prefix = action_prefix("You check object detection on game screenshots and answer in one short factual line.", q, MANAGER.marker, 1, lead="VERDICT: ")
+    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
+                                        n_predict=90, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=120)
+    TIMINGS["review"].append(time.time() - t0)
+    return r["content"].strip()
+
+
+def review_policy(fn, trace):
+    """The perception review of a policy that passed the self-check: (problem sentence or None, the drawn sheet or None)."""
+    runs = perception_run(fn, trace)
+    problem = perception_numbers(runs)
+    sheet = review_sheet(runs)
+    if problem is None and sheet is not None:
+        say = review_line(sheet)
+        log("[review] " + say)
+        if not say.upper().startswith("OK"):
+            problem = "a reviewer looking at the boxes you recorded, drawn on four recorded frames (cyan = player, red = hazards, yellow = targets), said: " + say
+    return problem, sheet
+
+
 def write_policy(text, image, trace, tries=3, end_image=None):
     """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again.
     The model first states what it sees now (and what ended the last attempt); that line is added to the prompt."""
@@ -219,13 +335,26 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         log(f"[observation failed] {repr(e)[:120]}")
     msg = text
     for i in range(tries):
-        code = ask_model(SYSTEM, msg, image)
+        code = ask_model(SYSTEM + (SEEN_TEXT if REVIEW else ""), msg, image)
+        soft = False
         try:
             fn = compile_policy(code)
             problem = self_check(fn, trace, i == 0)
+            if problem is None and REVIEW:
+                problem, sheet = review_policy(fn, trace)
+                soft = problem is not None
+                if sheet is not None:
+                    try:
+                        POLICY_DIR.mkdir(parents=True, exist_ok=True)
+                        sheet.save(POLICY_DIR / f"review_{FILES['game']}_{FILES['n'] + 1:02d}_try{i + 1}.jpg", quality=85)
+                    except OSError:
+                        pass
         except Exception as e:
             problem = f"it does not compile: {repr(e)[:160]}"
         if problem is None:
+            return code, fn, i
+        if soft and i == tries - 1:                      # out of tries and the code runs: use it, the perception doubt stays in the log
+            log(f"[review unresolved after {tries} tries, using the policy anyway] {problem}")
             return code, fn, i
         log(f"[policy try {i + 1} failed] {problem}")
         save_policy(code, f"REJECTED (try {i + 1}): {problem}", "rejected")
@@ -559,6 +688,8 @@ class Agent:
         if alive:
             self.prev_scene, self.prev_t = scn, el
             self.last_img = img
+            if "_small" not in scn:                                   # recorded pixels for the self-check and the perception review (scene2 sets its own)
+                scn["_small"] = np.asarray(img.resize((max(1, scn["w"] // 4), max(1, scn["h"] // 4))), dtype=np.uint8)
             self.trace = (self.trace + [scn])[-60:]
             wants = "code" in ARMS and (self.arm == "code" or self.policy is None) and self.eligible()
             if (POLICY_EVERY_S > 0 and self.policy is not None and self.arm == "code" and not self.want_rewrite and self.pending is None

@@ -9,7 +9,12 @@ One offline agent plays every browser game from screenshots. Two kinds of player
 
 ```mermaid
 flowchart TD
-    G["Game in browser<br/>runs on its own, 200 ms grid"] -->|screenshot| A
+    G["Game in browser<br/>runs on its own, 200 ms grid"] -->|screenshot| 
+    
+    
+    
+    
+    A
     subgraph LV["General agent (lv/)"]
         A["ACTOR, about 1 s per call<br/>SEE a short look, then ACT one input"]
         C["COACH, a card every ~30 s<br/>GAME, CONTROLS, PACE, THREAT, STRATEGY, AVOID, START"]
@@ -84,6 +89,7 @@ Notes on the paste: `"_agent"` appears twice, so the last one (`agent_code.py`) 
 | `GGA_SEE_FORM` | decide | form for real-time games (empty = old plain line) |
 | `GGA_SEE_TOKENS` / `GGA_SLOW_TOKENS` | 80 / 160 | length of the SEE line; word limits follow |
 | `GGA_CODE_KIND` | hostile | controller plays only hostile real-time games (`any` = all) |
+| `GGA_REVIEW` | 0 | perception review: a new policy must also record `scene.state['seen']` (player, hazards, targets); plain numbers check it (player found, not a background band, does not jump), then the model looks at those boxes drawn on 4 recorded frames and says OK or BAD (saved as `policies/review_*.jpg`); BAD sends it back, on the last try the policy is used anyway |
 | `GGA_FAST_RESTART` | 1 | after a death the controller presses the START key itself (3 tries) |
 | `GGA_WAKE_HOLD_S` / `GGA_WAKE_HANDOFF_HOLD_S` | 2 / 1 | seconds the general agent plays after a wake event |
 | `GGA_POLICY_EVERY` | 30 | seconds between controller rewrites |
