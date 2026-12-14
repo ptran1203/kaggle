@@ -473,6 +473,38 @@ def test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_unti
         AC.REVIEW = old
 
 
+def test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs():
+    import io
+    from lv import judge as J
+    calls = []
+    answers = {1: 'PLAYING', 2: 'STUCK: the game over screen with a PLAY button, click PLAY', 3: 'STUCK: still the menu'}
+
+    def fake_watch(image, cmds):
+        calls.append(list(cmds))
+        return answers.get(len(calls), 'PLAYING')
+    old = AC.WATCHDOG, AC.WATCH_EVERY_S, AC.WATCH_BACK_S, AC.watch_line
+    AC.WATCHDOG, AC.WATCH_EVERY_S, AC.WATCH_BACK_S, AC.watch_line = True, 2.0, 1.0, fake_watch
+    try:
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        played, t = [], 0.0
+        for i in range(120):
+            obs = types.SimpleNamespace(image=test_loop.frame(i), elapsed_s=t, info=info, frames=[(t, test_loop.frame(i))], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
+            a = agent.step(obs, [])
+            J.wait()
+            played.append(a.params['steps'][0]['keys'] if a.tool == 'sequence' and a.params.get('steps') else None)
+            t = round(t + 0.2, 3)
+        assert len(calls) >= 4 and any('hold ArrowRight' in c for c in calls[1]), calls[:3]
+        assert ['ArrowRight'] in played[:20] and ['ArrowRight'] in played[-10:], 'it plays before the stuck verdict and again after the playing verdict'
+        assert sum(1 for k in played if k == ['Enter']) >= 5, 'the general agent held the screen while the watchdog said stuck'
+        assert agent.watch_off is False
+        AC.WATCHDOG, calls[:] = False, []
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        _play(agent, info, None, n=40); J.wait()
+        assert calls == [], 'off by default: no look at the screen'
+    finally:
+        AC.WATCHDOG, AC.WATCH_EVERY_S, AC.WATCH_BACK_S, AC.watch_line = old
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -496,4 +528,5 @@ if __name__ == '__main__':
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
     test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
+    test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()
     print('ok')

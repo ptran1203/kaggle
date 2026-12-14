@@ -23,6 +23,7 @@ from lv import core as C  # noqa: E402
 from lv import scene as S1  # noqa: E402
 from lv import scene2 as S2  # noqa: E402
 from lv import policy_api as PA  # noqa: E402
+from lv import judge as J  # noqa: E402   (the background helper thread: the watchdog runs on it)
 S = S2 if os.environ.get("GGA_SCENE", "1") == "2" else S1        # GGA_SCENE=2: the blob finder that merges sprites, drops tile patterns and marks what moved
 from lv.backend import MANAGER, STOPS, TIMINGS, action_prefix, server_json  # noqa: E402
 
@@ -36,6 +37,9 @@ IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
+WATCHDOG = os.environ.get("GGA_WATCHDOG", "0") == "1"   # a background model call looks at the screen while the controller plays and says whether the game is running or stuck on a menu / game over / dialog; stuck: the general agent plays until it says running again
+WATCH_EVERY_S = float(os.environ.get("GGA_WATCH_EVERY", 15))   # seconds between two looks while the controller plays
+WATCH_BACK_S = 5.0        # seconds between two looks while the general agent holds the screen because of the watchdog
 LOST_STEPS = 10           # with GGA_REVIEW: this many steps in a row without a player box (2 s) and the general agent plays instead of the policy (a menu, a game-over screen, a cutscene)
 FOUND_STEPS = 3           # ... and the policy plays again after this many steps with the player in view
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
@@ -104,6 +108,22 @@ Also record what you think is on the screen, on every step: scene.state['seen'] 
 player = what your keys or mouse move; hazards = what hurts you or ends the run; targets = what the Brief says to reach, collect, destroy or stay on.
 Before the policy is used it is run on recorded screenshots, these boxes are drawn on four of them (cyan = player, red = hazards, yellow = targets) and checked; wrong boxes send it back to you.
 Decide what the player is first (it is one object that stays on the screen and moves when you press keys); never pick a background band, a panel, text or a life icon."""
+
+def watch_line(image, cmds):
+    """One line from the model: 'PLAYING' or 'STUCK: what the screen shows and what to press or click to go on' (a background call)."""
+    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
+    import base64
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    q = ("This is the current screenshot of a browser game. A program has been sending these inputs for the last seconds: " + (", ".join(cmds[-4:]) or "none") + ". "
+         "Is the game running right now (the player can be controlled and things on the screen move because of the game), or is it stopped on a menu, title, game-over or results screen, a dialog, or otherwise stuck? "
+         "Answer in one line: PLAYING, or STUCK: what the screen shows and what to press or click to go on.")
+    t0 = time.time()
+    prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", q, MANAGER.marker, 1, lead="STATE: ")
+    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
+                                        n_predict=60, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=60)
+    TIMINGS["watch"].append(time.time() - t0)
+    return r["content"].strip()
+
 
 def restart_key(start):
     """The key the coach's START line says to press (Space, Enter or a capital letter like R), else None (a click or anything else: the general agent does it)."""
@@ -433,6 +453,7 @@ class Agent:
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
+        self.watch_t, self.watch_off, self.cmds = -1e9, False, collections.deque(maxlen=8)      # watchdog: time of the last look, whether the general agent holds the screen because it said stuck, the last inputs played
         self.lost, self.found, self.ctl_off = 0, 0, False      # steps without / with the player in view, and whether the general agent has the screen for that reason
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
@@ -517,6 +538,18 @@ class Agent:
         top = max(means.values()) or 1.0
         arms = list(means)
         return self.rng.choices(arms, [math.exp(means[a] / top / ARM_TEMP) for a in arms])[0]
+
+    def _watch(self, img, el):
+        """Queue one look at the screen on the helper thread; its answer switches the controller off (stuck) or back on (playing)."""
+        thumb = img.copy(); thumb.thumbnail((768, 480))
+        cmds = list(self.cmds)
+
+        def done(say):
+            stuck = say.upper().lstrip(" *\"'").startswith("STUCK")
+            if stuck != self.watch_off:
+                log(f"[watchdog] {'stuck' if stuck else 'playing again'} at {el:.0f} s: {say[:140]}")
+            self.watch_off = stuck
+        J.submit_job("watch", lambda: watch_line(thumb, cmds), done, max_age=20.0)
 
     def start_attempt(self):
         self.lost, self.found, self.ctl_off = 0, 0, False
@@ -726,7 +759,10 @@ class Agent:
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
             return a
-        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and self.eligible():
+        if WATCHDOG and alive and self.arm == "code" and self.policy is not None and el - self.watch_t >= (WATCH_BACK_S if self.watch_off else WATCH_EVERY_S):
+            self.watch_t = el
+            self._watch(img, el)
+        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and not self.watch_off and self.eligible():
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
@@ -768,6 +804,7 @@ class Agent:
                         self.idle_asked, self.want_rewrite = True, True       # rewrite now, from this frame, not after the attempt ends
                 cmd = "hold " + "+".join(keys + [b.title() + "Mouse" for b in buttons]) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
                 self.note_cmd(cmd)
+                self.cmds.append(cmd)
                 step = {"keys": keys, "buttons": buttons, "duration_ms": 200}
                 if aim:
                     step["x"], step["y"] = aim
