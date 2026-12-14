@@ -452,6 +452,16 @@ def test_the_trace_keeps_recorded_pixels():
     assert agent.trace and agent.trace[-1]['_small'].shape[2] == 3 and agent.trace[-1]['_small'].shape[1] == agent.trace[-1]['w'] // 4
 
 
+def test_a_policy_can_look_at_the_frames_before_the_current_one():
+    code = ("def policy(scene):\n    d = scene.diff(1, 4)\n    scene.state['n'] = scene.state.get('n', 0) + 1\n"
+            "    scene.state.setdefault('none', 0)\n    if d is None:\n        scene.state['none'] += 1\n"
+            "    scene.state['p4'] = scene.past_rgb(4) is not None\n    return ['ArrowRight'] if scene.state['n'] % 2 else ['ArrowLeft']")
+    agent, info, written, fake = _wake_agent(code)
+    played = _play(agent, info, None, n=30)
+    assert played[-1] in (['ArrowRight'], ['ArrowLeft']) and not any(k == ['Enter'] for k in played[10:]), played[-5:]
+    assert agent.pstate.get('p4') is True and agent.pstate['none'] <= 4, agent.pstate
+
+
 def test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again():
     code = ("def policy(scene):\n    if 3 < scene.t < 8:\n        return ['ArrowUp']\n"
             "    scene.state['seen'] = {'player': scene.me(), 'hazards': [], 'targets': []}\n    return ['ArrowRight']")
@@ -572,6 +582,7 @@ if __name__ == '__main__':
     test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one()
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
+    test_a_policy_can_look_at_the_frames_before_the_current_one()
     test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
     test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()
     test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server()

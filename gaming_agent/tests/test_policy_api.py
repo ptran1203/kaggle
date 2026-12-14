@@ -151,6 +151,16 @@ def test_nearest_gives_one_blob_and_color_mask_matches_the_plain_comparison():
     assert big.rgb_s > 0
 
 
+def test_past_frames_diff_and_small():
+    a = np.zeros((40, 60, 3), np.uint8); b = a.copy(); b[10:14, 20:24] = (200, 100, 50)
+    s = PA.PolicyScene(60, 40, [], rgb=b, past=lambda k: a if k <= 4 else None)
+    d = s.diff(1)
+    assert d.shape == (40, 60) and d.dtype == np.uint8 and int(d.max()) == 200 and int((d > 0).sum()) == 16
+    assert s.diff(1, 2).shape == (20, 30) and s.small(4).shape == (10, 15, 3)
+    assert s.past_rgb(5) is None and s.diff(0) is None
+    assert PA.PolicyScene(60, 40, [], rgb=b).diff(1) is None and PA.PolicyScene(60, 40, [], rgb=b).past_rgb(1) is None
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):

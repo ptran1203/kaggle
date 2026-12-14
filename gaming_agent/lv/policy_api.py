@@ -12,6 +12,9 @@
     scene.rgb                                    the frame as a uint8 numpy array (h, w, 3), read only; same pixel coordinates as the blobs
     scene.color_mask(lo, hi)                     boolean (h, w) mask of pixels with every channel in [lo, hi] (each a 3-tuple)
     scene.centroid(mask, rows=None)              (x, y, count) of the mask (rows=(0.5, 0.9) keeps the screen band 50% to 90% down), None when it is empty
+    scene.past_rgb(k=1)                          the frame k steps ago (k = 1..4, 0.2 s apart) as a uint8 array (h, w, 3), or None when there is no such frame yet
+    scene.diff(k=1, step=1)                      uint8 array: how much each pixel changed since k steps ago (max over channels), sampled every `step` pixels; None when no past frame
+    scene.small(step=4)                          the frame sampled every `step` pixels (rgb[::step, ::step]): 16 times fewer pixels at step 4; multiply coordinates back by step
 Pure numpy: tests/test_policy_api.py runs it without a model.
 """
 import math
@@ -56,11 +59,12 @@ def cv2_for_policy():
 
 
 class PolicyScene:
-    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None):
+    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None, past=None):
         self.w, self.h, self.blobs, self.t = w, h, blobs, t
         self.rgb_s = 0.0                                 # seconds spent building the frame (the self-check does not count it against the policy)
         self._rgb_src, self._rgb = rgb, None            # rgb: an array, or a function that makes it (built only when a policy reads scene.rgb)
         self.state = state if state is not None else {}
+        self._past = past                                # past(k) -> uint8 (h, w, 3) or None
 
     # -- pixels ---------------------------------------------------------------------------------------
     @property
@@ -72,6 +76,24 @@ class PolicyScene:
             self._rgb.flags.writeable = False
             self.rgb_s = time.perf_counter() - t0
         return self._rgb
+
+    def past_rgb(self, k=1):
+        if self._past is None or not (1 <= int(k) <= 4):
+            return None
+        a = self._past(int(k))
+        return None if a is None else np.asarray(a, dtype=np.uint8)
+
+    def diff(self, k=1, step=1):
+        p = self.past_rgb(k)
+        if p is None:
+            return None
+        step = max(1, int(step))
+        a = self.rgb[::step, ::step].astype(np.int16)
+        return np.abs(a - p[::step, ::step].astype(np.int16)).max(axis=2).astype(np.uint8)
+
+    def small(self, step=4):
+        step = max(1, int(step))
+        return self.rgb[::step, ::step]
 
     def color_mask(self, lo, hi):
         a = self.rgb

@@ -94,10 +94,13 @@ The scene also has helpers, so you write less code (blobs are dicts like above):
     scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
 Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
 Return 'handoff' rarely: if you cannot find the player, press the keys that usually move it instead of giving up. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
-If the blob list misses something you need (a thin line, a bar, a small icon), look at the pixels: scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates,
-np (numpy) is available, scene.color_mask(lo, hi) gives a boolean mask of pixels whose channels are all between two (r, g, b) triples, and scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
-Example: line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.4, 0.9)); then steer toward line[0].
-Pixel work is costly: use at most a few numpy operations per call, and only when the blobs are not enough."""
+Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all "black", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot, read off the real colour of the things you need, and find them yourself:
+    scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates; np (numpy) is available; scene.color_mask(lo, hi) gives a boolean mask of the pixels whose channels are all between two (r, g, b) triples; scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
+    scene.small(step=4) is the frame sampled every 4 pixels (16 times cheaper: use it for whole-screen work, and multiply the coordinates back by the step).
+    Motion: scene.past_rgb(k) is the frame k steps ago (k = 1..4, 0.2 s apart) or None at the start; scene.diff(k, step) is a uint8 array of how much each pixel changed since k steps ago (None at the start). Things that move show up in diff; the background and the player's own colour stay. The player is the thing that stays in view and moves when you press keys; hazards usually move on their own. Remember in scene.state where you saw it and what keys you pressed, and check that it moved.
+    cv2.connectedComponentsWithStats on a mask gives one box per object (x, y, w, h, area): keep the ones whose size and shape fit (ignore specks and huge bands that cover a whole edge of the screen), and pick by size, position and motion, not by the colour word.
+Example: m = scene.color_mask((0, 150, 0), (110, 255, 110)); n, lab, st, cen = cv2.connectedComponentsWithStats(m.astype('uint8')); keep rows of st with 30 < area < 3000; steer toward the nearest one's centre.
+Budget: the whole call must stay under about 100 ms, so use a few numpy or cv2 operations per call, on scene.small() when you can. Use the blob list only for what pixels do not give you (velocities, a quick first look)."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
 SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
 
@@ -237,14 +240,29 @@ def parse_out(res, w, h):
     return keys, buttons, aim
 
 
+def _rgb_of(scn):
+    """The recorded frame of a trace scene as a function that builds it at full size (None when the scene kept no pixels)."""
+    small = scn.get("_small")
+    if small is None:
+        return None
+    return lambda s=small, w=scn["w"], h=scn["h"]: np.asarray(Image.fromarray(s.astype("uint8")).resize((w, h), Image.NEAREST))
+
+
+def _past_of(seq, i):
+    """past(k) for the scene at seq[i]: the frame k scenes earlier, from the recorded trace."""
+    def past(k):
+        f = _rgb_of(seq[i - k]) if i - k >= 0 else None
+        return None if f is None else f()
+    return past
+
+
 def self_check(fn, trace, first_try):
     """Run a compiled policy on recorded scenes. Returns None if fine, else a sentence telling the model what is wrong."""
     outs, t0, state, scenes = [], time.time(), {}, []
-    for scn in trace[-15:]:                              # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
+    base = max(0, len(trace) - 15)
+    for i, scn in enumerate(trace[base:], base):         # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
         try:
-            small = scn.get("_small")
-            rgb = (lambda s=small, w=scn["w"], h=scn["h"]: np.asarray(Image.fromarray(s.astype("uint8")).resize((w, h), Image.NEAREST))) if small is not None else None
-            scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=rgb, state=state))
+            scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
             res = fn(scenes[-1])
             if handoff_reason(res) is not None:
                 outs.append((("handoff",), (), None))
@@ -288,12 +306,11 @@ def seen_of(state):
 def perception_run(fn, trace, n=40):
     """Run the policy over the last n recorded scenes with one shared state, as it runs live; returns [(scene dict, seen or None)]."""
     state, out = {}, []
-    for scn in trace[-n:]:
-        small = scn.get("_small")
-        rgb = (lambda s=small, w=scn["w"], h=scn["h"]: np.asarray(Image.fromarray(s.astype("uint8")).resize((w, h), Image.NEAREST))) if small is not None else None
+    base = max(0, len(trace) - n)
+    for i, scn in enumerate(trace[base:], base):
         state.pop("seen", None)
         try:
-            fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=rgb, state=state))
+            fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
         except Exception:
             pass
         out.append((scn, seen_of(state)))
@@ -473,6 +490,7 @@ class Agent:
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
+        self.frames, self.prev_frames = collections.deque(maxlen=4), []
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.watch_t, self.watch_off, self.cmds = -1e9, False, collections.deque(maxlen=8)      # watchdog: time of the last look, whether the general agent holds the screen because it said stuck, the last inputs played
         self.lost, self.found, self.ctl_off = 0, 0, False      # steps without / with the player in view, and whether the general agent has the screen for that reason
@@ -517,6 +535,8 @@ class Agent:
         diff = 0.0 if self.prev_gray is None else float(np.abs(gray - self.prev_gray).mean())
         self.big_change = 0.0 if self.prev_gray is None else float((np.abs(gray - self.prev_gray) > 40).mean())      # share of the screen that jumped: a scene change, not sprites moving
         self.prev_gray = gray
+        self.prev_frames = list(self.frames)               # the 4 frames before this one, for scene.past_rgb / scene.diff
+        self.frames.append(img)
         self.motion = (self.motion + [diff > 0.35])[-4:]
         moving = sum(self.motion) >= 2
         if moving:
@@ -787,7 +807,8 @@ class Agent:
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
-                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate))
+                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate,
+                                                  past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None))
                 t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
                 if ho is not None:
