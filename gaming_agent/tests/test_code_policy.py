@@ -452,6 +452,27 @@ def test_the_trace_keeps_recorded_pixels():
     assert agent.trace and agent.trace[-1]['_small'].shape[2] == 3 and agent.trace[-1]['_small'].shape[1] == agent.trace[-1]['w'] // 4
 
 
+def test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again():
+    code = ("def policy(scene):\n    if 3 < scene.t < 8:\n        return ['ArrowUp']\n"
+            "    scene.state['seen'] = {'player': scene.me(), 'hazards': [], 'targets': []}\n    return ['ArrowRight']")
+    old = AC.REVIEW
+    try:
+        AC.REVIEW = True
+        agent, info, written, fake = _wake_agent(code)
+        played = _play(agent, info, None, n=80)
+        up = sum(1 for k in played if k == ['ArrowUp'])
+        general = sum(1 for k in played[15:60] if k == ['Enter'])
+        assert 8 <= up <= 12, up                                    # about LOST_STEPS steps of the empty-handed policy, then the general agent
+        assert general >= 15, general
+        assert played[-1] == ['ArrowRight'] and played[10] == ['ArrowRight'], (played[10], played[-1])      # it plays again once it sees the player
+        AC.REVIEW = False
+        agent, info, written, fake = _wake_agent(code)
+        played = _play(agent, info, None, n=80)
+        assert sum(1 for k in played if k == ['ArrowUp']) >= 24 and ['Enter'] not in played[10:], 'without GGA_REVIEW nothing changes'
+    finally:
+        AC.REVIEW = old
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -474,4 +495,5 @@ if __name__ == '__main__':
     test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one()
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
+    test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
     print('ok')

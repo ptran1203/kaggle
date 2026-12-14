@@ -36,6 +36,8 @@ IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
+LOST_STEPS = 10           # with GGA_REVIEW: this many steps in a row without a player box (2 s) and the general agent plays instead of the policy (a menu, a game-over screen, a cutscene)
+FOUND_STEPS = 3           # ... and the policy plays again after this many steps with the player in view
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
 WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
 WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 2.0))  # the general agent plays this long after a scene-change wake event
@@ -114,6 +116,10 @@ def restart_key(start):
 
 
 CV2 = PA.cv2_for_policy()      # the limited OpenCV a policy may use (None when it is not installed)
+
+
+class Lost(Exception):
+    """The policy sees no player: the general agent plays this step."""
 
 
 class Handoff(Exception):
@@ -427,6 +433,7 @@ class Agent:
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
+        self.lost, self.found, self.ctl_off = 0, 0, False      # steps without / with the player in view, and whether the general agent has the screen for that reason
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
@@ -512,6 +519,7 @@ class Agent:
         return self.rng.choices(arms, [math.exp(means[a] / top / ARM_TEMP) for a in arms])[0]
 
     def start_attempt(self):
+        self.lost, self.found, self.ctl_off = 0, 0, False
         self.arm = self.pick_arm()
         self.used_policy = False
         self.ops = collections.Counter()
@@ -721,11 +729,26 @@ class Agent:
         if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and self.eligible():
             try:
                 t_pol = time.perf_counter()
+                self.pstate.pop("seen", None)
                 out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate))
                 t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
                 if ho is not None:
                     raise Handoff(ho)
+                if REVIEW:                                      # a policy that records what it sees plays only while it sees the player
+                    sn = seen_of(self.pstate)
+                    if sn is None or sn[0] is None:
+                        self.lost, self.found = self.lost + 1, 0
+                    else:
+                        self.lost, self.found = 0, self.found + 1
+                    if not self.ctl_off and self.lost >= LOST_STEPS:
+                        self.ctl_off = True
+                        log(f"[controller] no player in view for {LOST_STEPS} steps at {el:.0f} s: the general agent plays until the policy sees it again")
+                    elif self.ctl_off and self.found >= FOUND_STEPS:
+                        self.ctl_off = False
+                        log(f"[controller] player in view again at {el:.0f} s: the policy plays")
+                    if self.ctl_off:
+                        raise Lost()
                 keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.last_keys = keys
                 self.used_policy = True
@@ -751,6 +774,8 @@ class Agent:
                 a = Action("sequence", {"steps": [step]})
                 a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0}
                 return a
+            except Lost:
+                pass
             except Handoff as h:
                 self.wake("the policy asked for help" + (f": {h}" if str(h) else ""), el)
             except Exception as e:
