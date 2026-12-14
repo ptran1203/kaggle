@@ -548,7 +548,7 @@ class Agent:
     def pick_arm(self):
         """Every arm once, then sample by softmax of mean reward (relative to the best arm): good arms get most attempts,
         the others keep a share. Score is the best single attempt, so trying the others costs little. "code" waits for a policy."""
-        cands = [a for a in ARMS if a != "code" or self.policy is not None]
+        cands = [a for a in ARMS if a != "code" or self.policy is not None] or [ARMS[0]]      # no policy yet and "code" the only arm: still "code" (the general agent plays until one is written)
         untried = [a for a in cands if not self.stats[a] and self.duds[a] < 2]
         if untried:
             return untried[0]

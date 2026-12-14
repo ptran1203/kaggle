@@ -534,6 +534,22 @@ def test_with_flash_next_every_model_call_of_the_controller_goes_through_the_bac
         AC.FLASH, AC.MANAGER.generate, AC.server_json = old
 
 
+def test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm():
+    agent = AC.Agent.__new__(AC.Agent)
+    agent.pool = AC.ThreadPoolExecutor(1)
+    agent.reset_game()
+    old = AC.ARMS
+    AC.ARMS = ['code']
+    try:
+        assert agent.policy is None and agent.pick_arm() == 'code'          # was an IndexError: every attempt start without a policy lost the step
+        agent.start_attempt()
+        assert agent.arm == 'code' and agent.want_rewrite
+        agent.duds['code'] = 2
+        assert agent.pick_arm() == 'code'
+    finally:
+        AC.ARMS = old
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -559,4 +575,5 @@ if __name__ == '__main__':
     test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
     test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()
     test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server()
+    test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm()
     print('ok')
