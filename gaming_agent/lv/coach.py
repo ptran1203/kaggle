@@ -34,6 +34,11 @@ REVIEW_LINE = ('REVIEW: your verdict on your last advice from REVIEW OF YOUR LAS
 LAYOUT = os.environ.get('GGA_LAYOUT', '0') == '1'                # the coach also describes the fixed layout of the screen (play area, readouts, buttons, exits, the area the player stays in), with places on the 0-999 grid; the player reads it as 'Screen layout'
 LAYOUT_LINE = ('LAYOUT: the parts of the screen that stay where they are, each with its place on the 0-999 grid as an x range and a y range: the play area, the score / lives / time readouts, buttons, walls, exits and doors, and the spot of a start or restart button; '
                'if the player stays in one area or on one line (the bottom row, the left lane, the middle) say which range. Never what moves around (the player\'s own position now, enemies, pickups). Look at several screenshots to see what really stays put; write none when the screen has no fixed parts (write unchanged when still right)\n')
+CTL_COACH = os.environ.get('GGA_CODE_KIND', 'hostile') == 'coach'   # GGA_CODE_KIND=coach: the coach also writes MODE (code or agent) and the controller plays only while it says code
+MODE_LINE = ('MODE: who plays now, that word first, then the reason in one sentence. code = a fast controller (a small program written from what you know about the game, '
+             'reacting five times a second) plays; agent = the general player, who looks at the screen about once a second and decides, plays. Choose code when the game is real-time and the player must '
+             'react within a second (dodging, aiming, steering, collecting moving things) and the CONTROLLER results below are not worse than the general player\'s; choose agent for menus, puzzles, '
+             'turn-based, strategy, text or slow games, when the controller scored worse or got stuck, or when you cannot yet tell. Switch whenever the evidence says so; keep the mode while it works\n')
 FIXES = os.environ.get('GGA_FIXES', '0') == '1'                  # the coach is shown the player's mistakes with what the player said, finds why they went wrong and writes the corrections
 FIXES_LINE = ('FIXES: the corrections for the mistakes listed in PLAYER MISTAKES, at most 3, written to the player ("you"), each as: what you did (the exact input and where, in the player\'s words), what it did to the screen, '
               'why it is wrong, then "instead" with the exact input to use and one example of it from this screen (a command in the player\'s language aimed at a named thing you can see). Be concrete so the player knows how to play it right; '
@@ -120,7 +125,7 @@ NEXT: one input or idea you have not tried yet that the journal does not already
 {REVIEW_LINE if SELFREVIEW else ''}STRATEGY: what the player should do from now on, as rules built on your GAME MODEL (above all EFFECTS and MOTION), JOURNAL and the log (when X appears do Y; always avoid Z; first A, then B): concrete keys and kinds of target, no positions of moving things. Reason like this: what limits the player (lives, time, energy, resources, moves) and what gains the most; in a game where things come at the player, where it should stand or how it should move so that it sees what hurts it early and has time to react (for example, if the dangerous things always arrive from one side, stay on the far side, or keep moving across their path); in a game of rules or resources, which move or purchase pays back most and in what order, using the usual rules of that kind of game; always take what gives points when it is safe and keep clear of what costs more than it gives. Never repeat the game description, the controls or your earlier strategy, and never mention starting, restarting or menus (that is START). If you learned nothing new write: unchanged
 {EVIDENCE_LINE if EVIDENCE else ''}START: how to start the game from its title screen and how to restart it after a death or game over, as one order: the exact click (the button and where it is, from the grid) or key press; only that, no tactics; write unknown until you have seen it (write unchanged when still right)
 AVOID: what the player must not do, as direct orders about things it can see (example: do not steer into the grey wall); 3 rules at most (write unchanged when still right, or none)
-{EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}{STATE_LINE if RESTART else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
+{EXAMPLES_LINE if EXAMPLES else ''}{FIXES_LINE if FIXES else ''}{MODE_LINE if CTL_COACH else ''}{STATE_LINE if RESTART else ''}SCORE: the score, money or level shown now, for yourself only, or ?'''
 
 JOURNAL_MAX = 30 if _nt.ON else 14                       # lessons kept in the journal (GGA_NOTES keeps more: the coach checks them against the decision strips)
 SYSTEM_PROMPT_REVIEW = ('You are the coach of a player in a browser game. Read the prompt the player gets and the game model you built. Say what is wrong, missing or misleading for THIS game, as at most 3 lines, nothing else: '
@@ -254,6 +259,8 @@ class CoachMixin:
             ptext = self._player_text()
             if ptext:
                 text.append(ptext)
+        if COACH and CTL_COACH and callable(getattr(self, 'ctl_report', None)):
+            text.append(self.ctl_report())
         if COACH and SELFREVIEW:
             review = self._review_text(el)
             if review:
@@ -391,13 +398,19 @@ class CoachMixin:
             if m:
                 fields[m.group(1)] = m.group(2).strip()
         if COACH:
-            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|THREAT|PLAYBOOK|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
+            for m in re.finditer(r'(?m)^\s*(EFFECTS|EFFECT|GAME|CONTROLS|OBJECTS|LAYOUT|MOTION|PACE|THREAT|MODE|PLAYBOOK|METRICS|WORKS|FAILS|MOVE|NEXT|STRATEGY|BECAUSE|START|AVOID|EXAMPLES|FIXES|STATE|WIN|TEST|REVIEW)\s*:\s*(.*)', out):
                 fields[m.group(1)] = m.group(2).strip()
             if applied is not None:                          # streamed: fields already used from the finished lines are not applied twice
                 for k in list(fields):
                     if k in applied:
                         del fields[k]
                 applied.update(fields)
+            if CTL_COACH and fields.get('MODE'):
+                word = re.sub(r'^\W+', '', fields['MODE'].lower()).split(' ')[0].strip('.,:;*')
+                if word in ('code', 'agent'):
+                    if word != getattr(self, 'ctl_mode', None):
+                        print(f"[coach] MODE {word} at {el:.0f} s: {fields['MODE'][:160]}", flush=True)
+                    self.ctl_mode, self.ctl_why = word, fields['MODE'][:200]
             if fields.get('WIN'):
                 self.win = fields['WIN'][:400]
             if fields.get('TEST'):

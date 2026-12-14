@@ -306,6 +306,41 @@ def test_the_controller_plays_only_hostile_real_time_games():
         AC.KIND, AC.write_policy = old_kind, old_w
 
 
+def test_with_code_kind_coach_the_coach_picks_who_plays_and_can_switch_and_sees_the_controller_results():
+    from lv import coach as C, core
+    old_kind, old_c = AC.KIND, C.CTL_COACH
+    AC.KIND, C.CTL_COACH = 'coach', True
+    try:
+        coach = core.Agent()
+        coach._read_plan('GAME: dodge' + chr(10) + 'MODE: code, shots come fast and I must react within a second', 5.0)
+        assert coach.ctl_mode == 'code'
+        coach._read_plan('MODE: maybe' + chr(10) + 'GAME: dodge', 6.0)
+        assert coach.ctl_mode == 'code', 'an unreadable MODE keeps the old one'
+        assert 'MODE' not in coach.game_model, 'the actor does not see MODE'
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        AC.write_policy = fake
+        agent.base.general = types.SimpleNamespace(game_model={}, nt=types.SimpleNamespace(pace='fast'), score_all=[])
+        assert agent.eligible() is False, 'before the coach has spoken the general agent plays'
+        agent.base.general.ctl_mode, agent.base.general.ctl_why = 'code', 'real-time'
+        assert agent.eligible() is True
+        agent.base.general.ctl_mode = 'agent'
+        assert agent.eligible() is False, 'the coach can switch it off at any card'
+        agent.base.general.ctl_mode = 'code'
+        played = _play(agent, info, None, n=30)
+        assert ['ArrowRight'] in played
+        rep = agent.report()
+        assert 'CONTROLLER' in rep and 'playing now: the controller' in rep and 'no attempt finished yet' in rep and 'MODE' in rep, rep
+        agent.on_death(12.0)
+        assert 'attempt 1: controller played' in agent.report() and 'survived 12 s' in agent.report()
+        agent.base.general.ctl_mode = 'agent'
+        assert 'playing now: the general player' in agent.report()
+        import subprocess
+        out = subprocess.run([sys.executable, '-c', 'from lv import coach as C; print("MODE: who plays now" in C.SYSTEM_COACH)'], env={**os.environ, 'GGA_CODE_KIND': 'coach'}, capture_output=True, text=True).stdout
+        assert out.strip() == 'True', out
+    finally:
+        AC.KIND, C.CTL_COACH = old_kind, old_c
+
+
 def _play_moving(agent, info, pattern):
     """One step per entry of `pattern` (True = the screen moves, False = it stays put); returns (mode, keys) of every step."""
     out, t = [], 0.0
@@ -588,6 +623,7 @@ if __name__ == '__main__':
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
     test_a_policy_can_look_at_the_frames_before_the_current_one()
+    test_with_code_kind_coach_the_coach_picks_who_plays_and_can_switch_and_sees_the_controller_results()
     test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
     test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()
     test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server()
