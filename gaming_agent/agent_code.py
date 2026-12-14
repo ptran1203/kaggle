@@ -36,6 +36,7 @@ IDLE_MAX = 0.8            # a policy that presses nothing in this share of its s
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
+FLASH = os.environ.get("GGA_BACKEND") == "flashnext"   # the model is Flash-Next on SGLang (OpenAI-style API through MANAGER.generate): there is no llama-server /completion to call
 REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
 WATCHDOG = os.environ.get("GGA_WATCHDOG", "0") == "1"   # a background model call looks at the screen while the controller plays and says whether the game is running or stuck on a menu / game over / dialog; stuck: the general agent plays until it says running again
 WATCH_EVERY_S = float(os.environ.get("GGA_WATCH_EVERY", 15))   # seconds between two looks while the controller plays
@@ -109,6 +110,12 @@ player = what your keys or mouse move; hazards = what hurts you or ends the run;
 Before the policy is used it is run on recorded screenshots, these boxes are drawn on four of them (cyan = player, red = hazards, yellow = targets) and checked; wrong boxes send it back to you.
 Decide what the player is first (it is one object that stays on the screen and moves when you press keys); never pick a background band, a panel, text or a life icon."""
 
+def flash_text(system, text, image, max_new):
+    """The same question through the active backend's generate() (Flash-Next): the reply without a leading SEE: / STATE: / VERDICT: label. Helper mode: a slow reply never stops the run."""
+    out = MANAGER.generate(system, [image], text, "", max_new, "judge")
+    return re.sub(r"^\s*(SEE|STATE|VERDICT)\s*:\s*", "", out or "").strip()
+
+
 def watch_line(image, cmds):
     """One line from the model: 'PLAYING' or 'STUCK: what the screen shows and what to press or click to go on' (a background call)."""
     buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
@@ -117,6 +124,8 @@ def watch_line(image, cmds):
     q = ("This is the current screenshot of a browser game. A program has been sending these inputs for the last seconds: " + (", ".join(cmds[-4:]) or "none") + ". "
          "Is the game running right now (the player can be controlled and things on the screen move because of the game), or is it stopped on a menu, title, game-over or results screen, a dialog, or otherwise stuck? "
          "Answer in one line: PLAYING, or STUCK: what the screen shows and what to press or click to go on.")
+    if FLASH:
+        return flash_text("You look at one frame of a browser game and answer in one short factual line.", q, image, 60)
     t0 = time.time()
     prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", q, MANAGER.marker, 1, lead="STATE: ")
     r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
@@ -165,6 +174,14 @@ def compile_policy(code):
 
 
 def ask_model(system, text, image):
+    if FLASH:                                            # Flash-Next answers a chat message: take the code out of its reply (fenced or not)
+        t0 = time.time()
+        out = MANAGER.generate(system, [image], text, "", POLICY_TOKENS, "judge") or ""
+        TIMINGS["policy"].append(time.time() - t0)
+        m = re.search(r"```(?:python)?\s*\n(.*?)(?:```|\Z)", out, re.S)
+        body = m.group(1) if m else out
+        i = body.find("def policy")
+        return body[i:].rstrip() if i >= 0 else "def policy(scene):" + chr(10) + body.rstrip()
     buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
     import base64
     b64 = base64.b64encode(buf.getvalue()).decode()
@@ -187,6 +204,8 @@ def see_line(image, question):
     buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
     import base64
     b64 = base64.b64encode(buf.getvalue()).decode()
+    if FLASH:
+        return flash_text("You look at one frame of a browser game and answer in one short factual line.", question, image, 70)
     t0 = time.time()
     prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", question, MANAGER.marker, 1, lead="SEE: ")
     r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
@@ -327,6 +346,8 @@ def review_line(sheet):
     q = ("This picture has 4 numbered frames of a browser game. A program marked what it thinks it sees: a CYAN box = the PLAYER (what the user controls), RED boxes = HAZARDS, YELLOW boxes = TARGETS. "
          "Check the boxes by eye in every frame. Answer in one line: OK if the cyan box is on the same real player in each frame (or the player is really not visible) and the red and yellow boxes sit on real objects with nothing important left out; "
          "otherwise BAD: and say what is wrong (for example: cyan box on the background, on text or on a life icon, enemies without a box, boxes on the score text).")
+    if FLASH:
+        return flash_text("You check object detection on game screenshots and answer in one short factual line.", q, sheet, 90)
     t0 = time.time()
     prefix = action_prefix("You check object detection on game screenshots and answer in one short factual line.", q, MANAGER.marker, 1, lead="VERDICT: ")
     r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,

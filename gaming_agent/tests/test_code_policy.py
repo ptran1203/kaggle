@@ -505,6 +505,35 @@ def test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_bac
         AC.WATCHDOG, AC.WATCH_EVERY_S, AC.WATCH_BACK_S, AC.watch_line = old
 
 
+def test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server():
+    calls = []
+
+    def fake_generate(system, images, text, prefill, max_new, mode, budget=None, on_partial=None):
+        calls.append((mode, len(images), max_new))
+        return replies.pop(0)
+
+    def no_server(*a, **k):
+        raise AssertionError('server_json (the llama-server) must not be called with Flash-Next')
+    old = AC.FLASH, AC.MANAGER.generate, AC.server_json
+    AC.FLASH, AC.MANAGER.generate, AC.server_json = True, fake_generate, no_server
+    img = Image.new('RGB', (64, 64))
+    try:
+        replies = ["Here it is:\n```python\ndef policy(scene):\n    return ['ArrowLeft']\n```\nDone."]
+        code = AC.ask_model('sys', 'text', img)
+        assert code == "def policy(scene):\n    return ['ArrowLeft']" and AC.compile_policy(code)(types.SimpleNamespace(blobs=[])) == ['ArrowLeft']
+        replies = ["    return ['ArrowUp']"]
+        assert AC.ask_model('sys', 'text', img) == "def policy(scene):\n    return ['ArrowUp']"        # a bare body gets the header
+        replies = ['SEE: the player is at the bottom']
+        assert AC.see_line(img, 'where?') == 'the player is at the bottom'
+        replies = ['STATE: PLAYING']
+        assert AC.watch_line(img, ['hold ArrowLeft']) == 'PLAYING'
+        replies = ['VERDICT: OK']
+        assert AC.review_line(img) == 'OK'
+        assert [c[0] for c in calls] == ['judge'] * 5 and all(c[1] == 1 for c in calls), calls
+    finally:
+        AC.FLASH, AC.MANAGER.generate, AC.server_json = old
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -529,4 +558,5 @@ if __name__ == '__main__':
     test_the_trace_keeps_recorded_pixels()
     test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
     test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()
+    test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server()
     print('ok')
