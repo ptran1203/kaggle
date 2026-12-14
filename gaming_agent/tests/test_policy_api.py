@@ -161,6 +161,29 @@ def test_past_frames_diff_and_small():
     assert PA.PolicyScene(60, 40, [], rgb=b).diff(1) is None and PA.PolicyScene(60, 40, [], rgb=b).past_rgb(1) is None
 
 
+def test_blobs_from_pixels_track_velocity_and_work_with_the_helpers():
+    state = {}
+    def frame(x):
+        a = np.zeros((100, 200, 3), np.uint8); a[40:50, x:x + 10] = (250, 10, 10); a[5:8, 150:152] = (250, 10, 10)
+        return a
+    objs = []
+    for t, x in ((1.0, 20), (1.2, 40)):
+        s = PA.PolicyScene(200, 100, [], t, rgb=frame(x), state=state)
+        objs = s.blobs_from(s.color_mask((200, 0, 0), (255, 60, 60)), min_area=30)
+    assert len(objs) == 1, 'the 6 px speck is dropped'
+    b = objs[0]
+    assert abs(b['cx'] - 45) <= 1 and abs(b['vx'] - 100) <= 6 and b['vy'] == 0 and b['area'] == 100, b
+    assert s.me(among=objs) is b and abs(s.lead(b, 1.0)[0] - 145) <= 6 and s.color_at(45, 45) == (250, 10, 10)
+
+
+def test_moving_blobs_are_what_changed_since_the_last_step():
+    a = np.zeros((100, 200, 3), np.uint8); b = a.copy(); b[40:50, 60:70] = 255
+    s = PA.PolicyScene(200, 100, [], 1.0, rgb=b, past=lambda k: a)
+    mv = s.moving_blobs(min_area=20)
+    assert len(mv) == 1 and 55 <= mv[0]['cx'] <= 75 and mv[0]['name'] == 'moving', mv
+    assert PA.PolicyScene(200, 100, [], 1.0, rgb=b).moving_blobs() == []
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):

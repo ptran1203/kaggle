@@ -4,7 +4,7 @@
     scene.state                                  a dict that lives as long as the policy does (remember things between steps)
     scene.find(name=None, near=None, min_area=0) a LIST of blobs of a colour (maybe empty), nearest to `near` (a blob or (x, y)) first, else the biggest first
     scene.nearest(name=None, near=None, min_area=0) ONE blob (the first of find) or None
-    scene.me(name=None)                          the player's blob: of that colour, the one nearest to where it was last step (first step: the biggest)
+    scene.me(name=None, among=None)              the player's blob: of that colour (or out of the list `among`, e.g. from blobs_from), the one nearest to where it was last step (first step: the biggest)
     scene.lead(b, secs)                          (x, y) where blob b will be in `secs` seconds if it keeps its velocity
     scene.coming(b, secs=1.0, margin=0)          True if b's path passes within reach of me in the next `secs` seconds
     scene.dodge_dir(threats)                     'ArrowLeft' or 'ArrowRight': away from the threats, and never into the nearest side wall
@@ -15,6 +15,10 @@
     scene.past_rgb(k=1)                          the frame k steps ago (k = 1..4, 0.2 s apart) as a uint8 array (h, w, 3), or None when there is no such frame yet
     scene.diff(k=1, step=1)                      uint8 array: how much each pixel changed since k steps ago (max over channels), sampled every `step` pixels; None when no past frame
     scene.small(step=4)                          the frame sampled every `step` pixels (rgb[::step, ::step]): 16 times fewer pixels at step 4; multiply coordinates back by step
+    scene.blobs_from(mask, min_area=20, max_area=None, name='px', scale=1)  blobs (same dicts as scene.blobs, plus vx, vy from the object matched in the last step; `name` keeps the tracks apart) of a boolean mask:
+                                                 find objects by pixel colour, then use lead / coming / toward / me(among=...) on them. `scale`: the mask was sampled every `scale` pixels
+    scene.moving_blobs(k=1, thresh=40, min_area=20, max_area=None)         blobs of what changed since k steps ago (things that move: the player when you press keys, hazards); [] at the start
+    scene.color_at(x, y)                         (r, g, b) of the pixel: sample the colour of something you found, to find it again next step
 Pure numpy: tests/test_policy_api.py runs it without a model.
 """
 import math
@@ -95,6 +99,44 @@ class PolicyScene:
         step = max(1, int(step))
         return self.rgb[::step, ::step]
 
+    def color_at(self, x, y):
+        a = self.rgb
+        r, c = max(0, min(self.h - 1, int(y))), max(0, min(self.w - 1, int(x)))
+        return tuple(int(v) for v in a[r, c])
+
+    def blobs_from(self, mask, min_area=20, max_area=None, name="px", scale=1):
+        import cv2
+        scale = max(1, int(scale))
+        n, _, st, cen = cv2.connectedComponentsWithStats(np.asarray(mask).astype(np.uint8), connectivity=8)
+        out = []
+        for i in range(1, n):
+            x, y, w, h, area = (int(v) for v in st[i])
+            area *= scale * scale
+            if area < min_area or (max_area is not None and area > max_area):
+                continue
+            out.append({"name": name, "cx": int(cen[i][0] * scale), "cy": int(cen[i][1] * scale), "w": w * scale, "h": h * scale, "area": area, "vx": 0, "vy": 0})
+        out.sort(key=lambda b: -b["area"])
+        out = out[:40]
+        trk = self.state.get("_trk_" + name)
+        if trk and self.t > trk[0]:                       # match each object to the nearest one of the last step (within a few of its own sizes): its velocity
+            dt = self.t - trk[0]
+            for b in out:
+                reach = max(60.0, 2.5 * max(b["w"], b["h"]))
+                cand = [p for p in trk[1] if math.hypot(p["cx"] - b["cx"], p["cy"] - b["cy"]) <= reach]
+                if cand:
+                    p = min(cand, key=lambda p: math.hypot(p["cx"] - b["cx"], p["cy"] - b["cy"]) + 0.5 * abs(p["area"] - b["area"]) ** 0.5)
+                    b["vx"], b["vy"] = round((b["cx"] - p["cx"]) / dt), round((b["cy"] - p["cy"]) / dt)
+        self.state["_trk_" + name] = (self.t, [dict(b) for b in out])
+        return out
+
+    def moving_blobs(self, k=1, thresh=40, min_area=20, max_area=None):
+        import cv2
+        d = self.diff(k, 2)
+        if d is None:
+            return []
+        m = cv2.dilate((d > thresh).astype(np.uint8), np.ones((3, 3), np.uint8))
+        return self.blobs_from(m, min_area, max_area, name="moving", scale=2)
+
     def color_mask(self, lo, hi):
         a = self.rgb
         m = (a[..., 0] >= lo[0]) & (a[..., 0] <= hi[0])               # channel by channel: about three times faster than comparing the whole array
@@ -127,8 +169,9 @@ class PolicyScene:
         found = self.find(name, near, min_area)
         return found[0] if found else None
 
-    def me(self, name=None):
-        cands = [b for b in self.find(name) if b.get("kind", "thing") == "thing"] or self.find(name)
+    def me(self, name=None, among=None):
+        pool = self.find(name) if among is None else sorted(among, key=lambda b: -b.get("area", 0))
+        cands = [b for b in pool if b.get("kind", "thing") == "thing"] or pool
         if not cands:
             return None
         last = self.state.get("_me")

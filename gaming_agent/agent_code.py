@@ -78,7 +78,7 @@ def policy(scene):
     #   aim: optional (x, y) in screenshot pixels to point the mouse at, e.g. the nearest enemy
     #   example with the mouse: return ['ArrowLeft', 'Mouse'], (enemy['cx'], enemy['cy'])
 
-Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Use the mouse only if the Controls in the brief say the game uses it. Keep it under 60 lines. Return the string 'handoff' (or ('handoff', 'why')) instead of keys when you cannot tell what is on the screen or the situation is not covered: the general agent then plays for a few seconds and you are asked to rewrite the policy from the new screen. Output only the code."""
+Rules: pure Python, no imports (math is available), no printing, no file or network access. Work out from the screenshot and the blob list which blob is the player and which are hazards, targets or guides, identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things), then steer to reach the goal in the brief. Use the mouse only if the Controls in the brief say the game uses it. Keep it under 60 lines. Return the string 'handoff' (or ('handoff', 'why')) instead of keys when you cannot tell what is on the screen or the situation is not covered: the general agent then plays for a few seconds and you are asked to rewrite the policy from the new screen. Output only the code. Begin the function body with 3 to 5 comment lines that are your plan: `# player: how you recognise it (shape, size, position, what moves when keys are pressed; not just a colour word)`, `# hazards/targets: how you recognise them`, `# rule: what to press and when`; then the code."""
 
 
 API_TEXT = """
@@ -99,6 +99,8 @@ Prefer PIXELS to the blob list. The blob colour words are coarse (many dark thin
     scene.small(step=4) is the frame sampled every 4 pixels (16 times cheaper: use it for whole-screen work, and multiply the coordinates back by the step).
     Motion: scene.past_rgb(k) is the frame k steps ago (k = 1..4, 0.2 s apart) or None at the start; scene.diff(k, step) is a uint8 array of how much each pixel changed since k steps ago (None at the start). Things that move show up in diff; the background and the player's own colour stay. The player is the thing that stays in view and moves when you press keys; hazards usually move on their own. Remember in scene.state where you saw it and what keys you pressed, and check that it moved.
     cv2.connectedComponentsWithStats on a mask gives one box per object (x, y, w, h, area): keep the ones whose size and shape fit (ignore specks and huge bands that cover a whole edge of the screen), and pick by size, position and motion, not by the colour word.
+Identify things by shape, size and position as well as colour: width/height ratio, how full the box is (area / (w*h)), size as a share of the screen, near which edge. Ignore bands that span a screen edge, text and tiny specks.
+    To use the helpers on what you found by pixels: objs = scene.blobs_from(mask, min_area=20, max_area=3000) gives blobs like scene.blobs (with vx, vy tracked from the last step); then scene.me(among=objs), scene.lead(b, 1), scene.coming(b), scene.toward(b), scene.dodge_dir(objs) work on them. scene.moving_blobs() gives blobs of what changed since the last step (movers: the player after you press keys, hazards, bullets). scene.color_at(x, y) gives the (r, g, b) of a pixel, to sample the colour of something you found and find it again.
 Example: m = scene.color_mask((0, 150, 0), (110, 255, 110)); n, lab, st, cen = cv2.connectedComponentsWithStats(m.astype('uint8')); keep rows of st with 30 < area < 3000; steer toward the nearest one's centre.
 Budget: the whole call must stay under about 100 ms, so use a few numpy or cv2 operations per call, on scene.small() when you can. Use the blob list only for what pixels do not give you (velocities, a quick first look)."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
@@ -332,6 +334,10 @@ def perception_numbers(runs):
     jumps = sum(1 for (s1, a), (_, b) in zip(found, found[1:]) if math.hypot(a[0] - b[0], a[1] - b[1]) > 0.2 * s1["w"])
     if jumps > 0.25 * len(found):
         return f"the player box jumps across the screen in {jumps} of {len(found)} steps: it does not follow one object"
+    moved = [k for scn, _ in found for k in scn.get("_keys", []) if k.startswith("Arrow") or k in "wasd"]
+    xs, ys = [p[0] for _, p in found], [p[1] for _, p in found]
+    if len(moved) >= 0.5 * len(found) and max(xs) - min(xs) < 0.02 * found[0][0]["w"] and max(ys) - min(ys) < 0.02 * found[0][0]["h"]:
+        return "the player box never moved on the recorded scenes although movement keys were being pressed: it is a static marker or panel, not what the keys move (look for what moves: scene.moving_blobs())"
     return None
 
 
@@ -770,6 +776,7 @@ class Agent:
         if alive:
             self.prev_scene, self.prev_t = scn, el
             self.last_img = img
+            scn["_keys"] = list(self.last_keys)                       # what was held on the step before this scene: the perception check wants to know if keys were pressed
             if "_small" not in scn:                                   # recorded pixels for the self-check and the perception review (scene2 sets its own)
                 scn["_small"] = np.asarray(img.resize((max(1, scn["w"] // 4), max(1, scn["h"] // 4))), dtype=np.uint8)
             self.trace = (self.trace + [scn])[-60:]

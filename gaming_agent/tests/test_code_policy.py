@@ -406,6 +406,11 @@ def test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_
     assert 'only 0 of' in AC.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
     jump = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 30 if n % 2 else scene.w - 30, 'cy': 50, 'w': 20, 'h': 20}}\n    return []"
     assert 'jumps across the screen' in AC.perception_numbers(runs(jump))
+    static = "def policy(scene):\n    scene.state['seen'] = {'player': {'cx': 400, 'cy': 300, 'w': 20, 'h': 20}}\n    return []"
+    assert AC.perception_numbers(runs(static)) is None, 'no keys were pressed on the recording: a still player is fine'
+    for scn in trace:
+        scn['_keys'] = ['ArrowRight']
+    assert 'never moved' in AC.perception_numbers(runs(static))
     assert AC.seen_of({'seen': 'junk'}) is None and AC.seen_of({'seen': {'player': (5, 6), 'hazards': [(1, 2, 3, 4)], 'targets': [{'cx': 1, 'cy': 1}]}}) == ((5.0, 6.0, 16.0, 16.0), [(1.0, 2.0, 3.0, 4.0)], [(1.0, 1.0, 16.0, 16.0)])
 
 
