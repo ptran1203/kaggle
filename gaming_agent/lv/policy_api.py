@@ -137,6 +137,82 @@ class PolicyScene:
         m = cv2.dilate((d > thresh).astype(np.uint8), np.ones((3, 3), np.uint8))
         return self.blobs_from(m, min_area, max_area, name="moving", scale=2)
 
+    def learn(self, name, b, pad=2):
+        """Remember what blob b looks like (a small picture cut from this frame) under `name`, to find it again with match(). Up to 3 pictures per name (animation frames); pixels that changed since the last step (a health bar, a flash) are left out of the picture."""
+        import cv2
+        a = self.rgb
+        x0, y0 = max(0, int(b["cx"] - b["w"] / 2) - pad), max(0, int(b["cy"] - b["h"] / 2) - pad)
+        x1, y1 = min(a.shape[1], int(b["cx"] + b["w"] / 2) + pad + 1), min(a.shape[0], int(b["cy"] + b["h"] / 2) + pad + 1)
+        if x1 - x0 < 4 or y1 - y0 < 4:
+            return False
+        patch = a[y0:y1:2, x0:x1:2].copy()
+        mask = np.ones(patch.shape[:2], np.uint8)
+        d = self.diff(1, 2)
+        if d is not None:
+            dd = d[y0 // 2:y0 // 2 + patch.shape[0], x0 // 2:x0 // 2 + patch.shape[1]]
+            if dd.shape[:2] == mask.shape:
+                mask[dd > 40] = 0
+                if mask.sum() < 0.5 * mask.size:      # most of it moved: the picture is of a blur, keep it whole
+                    mask[:] = 1
+        pics = self.state.setdefault("_tpl_" + name, [])
+        for q, _ in pics:
+            if q.shape == patch.shape and float(np.abs(q.astype(np.int16) - patch).mean()) < 6:
+                return True                           # already known
+        pics.append((patch, mask))
+        del pics[:-3]
+        return True
+
+    def match(self, name, thresh=0.8, max_n=10):
+        """Blobs (cx, cy, w, h, area, vx, vy) where a picture learn()ed under `name` is found again in this frame, best first; [] if none (or nothing learned). Looks near where it was last time first, then everywhere."""
+        import cv2
+        pics = self.state.get("_tpl_" + name)
+        if not pics:
+            return []
+        a = self.rgb[::2, ::2]
+        last = self.state.get("_tplpos_" + name)
+        found = []
+        for window in ([last] if last else []) + [None]:
+            found = []
+            for patch, mask in pics:
+                ph, pw = patch.shape[:2]
+                x0 = y0 = 0
+                img = a
+                if window:
+                    r = 3 * max(ph, pw) + 60
+                    x0, y0 = max(0, int(window[0] / 2) - r), max(0, int(window[1] / 2) - r)
+                    img = a[y0:int(window[1] / 2) + r, x0:int(window[0] / 2) + r]
+                if img.shape[0] < ph or img.shape[1] < pw:
+                    continue
+                res = cv2.matchTemplate(img, patch, cv2.TM_SQDIFF_NORMED, mask=np.repeat(mask[:, :, None], 3, axis=2).astype(np.float32) * 1.0)
+                score = 1.0 - np.nan_to_num(res, nan=1.0, posinf=1.0)
+                for _ in range(max_n):
+                    _, mx, _, loc = cv2.minMaxLoc(score)
+                    if mx < thresh:
+                        break
+                    found.append({"name": name, "cx": int((x0 + loc[0] + pw / 2) * 2), "cy": int((y0 + loc[1] + ph / 2) * 2), "w": pw * 2, "h": ph * 2,
+                                  "area": pw * ph * 4, "vx": 0, "vy": 0, "score": round(float(mx), 3)})
+                    score[max(0, loc[1] - ph // 2):loc[1] + ph // 2 + 1, max(0, loc[0] - pw // 2):loc[0] + pw // 2 + 1] = 0     # one hit per place
+            if found:
+                break
+        found.sort(key=lambda b: -b["score"])
+        out = []
+        for b in found:                                # the same place found by two pictures: keep the better
+            if all(abs(b["cx"] - o["cx"]) > b["w"] / 2 or abs(b["cy"] - o["cy"]) > b["h"] / 2 for o in out):
+                out.append(b)
+        out = out[:max_n]
+        if out:
+            self.state["_tplpos_" + name] = (out[0]["cx"], out[0]["cy"])
+        trk = self.state.get("_trk_m_" + name)
+        if trk and self.t > trk[0]:
+            dt = self.t - trk[0]
+            for b in out:
+                cand = [p for p in trk[1] if math.hypot(p["cx"] - b["cx"], p["cy"] - b["cy"]) <= max(60.0, 2.5 * max(b["w"], b["h"]))]
+                if cand:
+                    p = min(cand, key=lambda p: math.hypot(p["cx"] - b["cx"], p["cy"] - b["cy"]))
+                    b["vx"], b["vy"] = round((b["cx"] - p["cx"]) / dt), round((b["cy"] - p["cy"]) / dt)
+        self.state["_trk_m_" + name] = (self.t, [dict(b) for b in out])
+        return out
+
     def color_mask(self, lo, hi):
         a = self.rgb
         m = (a[..., 0] >= lo[0]) & (a[..., 0] <= hi[0])               # channel by channel: about three times faster than comparing the whole array

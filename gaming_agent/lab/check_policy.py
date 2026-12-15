@@ -22,6 +22,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageDraw
 
+BLOBS = os.environ.get("GGA_CODE_BLOBS", "0") == "1"      # same switch as agent_code.py: 0 = the policy gets no blob list
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from lv import policy_api as PA  # noqa: E402
@@ -110,7 +111,7 @@ def self_check(fn, scenes):
     for s in scenes[-15:]:
         try:
             img = s["img"]
-            sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], s["scn"]["blobs"], 1.0, rgb=lambda i=img: np.asarray(i, dtype=np.uint8), state=state, past=_past(scenes, scenes.index(s)))
+            sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], (s["scn"]["blobs"] if BLOBS else []), 1.0, rgb=lambda i=img: np.asarray(i, dtype=np.uint8), state=state, past=_past(scenes, scenes.index(s)))
             built.append(sc)
             res = fn(sc)
             if handoff_reason(res) is not None:
@@ -132,7 +133,7 @@ def run_clip(fn, scenes):
     """Live-agent style replay of one clip. Returns a list of per-step dicts."""
     state, rows, t0 = {}, [], scenes[0]["t"]
     for k, s in enumerate(scenes):
-        sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], s["scn"]["blobs"], s["t"] - t0, rgb=lambda i=s["img"]: np.asarray(i, dtype=np.uint8), state=state, past=_past(scenes, k))
+        sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], (s["scn"]["blobs"] if BLOBS else []), s["t"] - t0, rgb=lambda i=s["img"]: np.asarray(i, dtype=np.uint8), state=state, past=_past(scenes, k))
         t = time.perf_counter()
         row = dict(tick=s["tick"], t=round(s["t"] - t0, 2), err=None, handoff=None, keys=[], buttons=[], aim=None, me=None)
         try:
@@ -190,7 +191,7 @@ def perceive(a, root, out, n_frames=8):
         scenes = load_clip(a.game, c, root)
         state, prev = {}, None
         for i, s in enumerate(scenes):
-            sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], s["scn"]["blobs"], 0.0, rgb=lambda im=s["img"]: np.asarray(im, dtype=np.uint8), state=state)
+            sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], (s["scn"]["blobs"] if BLOBS else []), 0.0, rgb=lambda im=s["img"]: np.asarray(im, dtype=np.uint8), state=state)
             stats["frames"] += 1
             try:
                 res = fn(sc) or {}

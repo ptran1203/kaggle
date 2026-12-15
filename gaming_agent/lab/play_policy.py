@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+BLOBS = os.environ.get("GGA_CODE_BLOBS", "0") == "1"      # same switch as agent_code.py: 0 = the policy gets no blob list
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from gga.protocol import Action  # noqa: E402
@@ -113,7 +114,7 @@ class Agent:
             try:
                 past = list(self.frames)
                 self.frames.append(view)
-                out = self.fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda v=view: np.asarray(v, dtype=np.uint8), state=self.state,
+                out = self.fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda v=view: np.asarray(v, dtype=np.uint8), state=self.state,
                                               past=lambda k, fr=past: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None))
                 if out == "handoff" or (isinstance(out, tuple) and len(out) == 2 and out[0] == "handoff"):
                     self.handoffs = getattr(self, "handoffs", 0) + 1       # the live controller would give the screen to the general agent; here: press nothing

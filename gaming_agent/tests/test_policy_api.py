@@ -184,6 +184,28 @@ def test_moving_blobs_are_what_changed_since_the_last_step():
     assert PA.PolicyScene(200, 100, [], 1.0, rgb=b).moving_blobs() == []
 
 
+def test_a_learned_picture_is_found_again_with_its_velocity_and_a_changing_health_bar_does_not_break_it():
+    rng = np.random.RandomState(1)
+    sprite = rng.randint(0, 255, (24, 24, 3)).astype(np.uint8)
+    bg = (rng.randint(0, 40, (200, 400, 3))).astype(np.uint8)
+    def frame(x, hp):
+        a = bg.copy(); a[100:124, x:x + 24] = sprite; a[96:99, x:x + 24] = 0; a[96:99, x:x + int(24 * hp)] = (0, 255, 0); a[20:44, 300:324] = sprite[::-1]
+        return a
+    state = {}
+    prev = frame(60, 1.0)
+    s0 = PA.PolicyScene(400, 200, [], 1.0, rgb=frame(64, 1.0), state=state, past=lambda k: prev)
+    me = {'cx': 64 + 12, 'cy': 112, 'w': 24, 'h': 24}
+    assert s0.learn('ship', me)
+    got = []
+    for t, x, hp in ((1.2, 70, 0.6), (1.4, 80, 0.3)):
+        s = PA.PolicyScene(400, 200, [], t, rgb=frame(x, hp), state=state)
+        got = s.match('ship')
+    assert got and abs(got[0]['cx'] - (80 + 12)) <= 3 and abs(got[0]['cy'] - 112) <= 3, got
+    assert abs(got[0]['vx'] - 50) <= 15, got[0]
+    assert PA.PolicyScene(400, 200, [], 2.0, rgb=bg, state=state).match('ship') == [], 'gone: nothing, not a guess'
+    assert PA.PolicyScene(400, 200, [], 2.0, rgb=bg, state={}).match('nothing') == []
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):
