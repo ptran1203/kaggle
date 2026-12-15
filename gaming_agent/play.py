@@ -192,7 +192,7 @@ def main():
                         Image.open(io.BytesIO(jpg)).convert("RGB").resize((640, 400))))
             if n % 5 == 0:
                 try:
-                    (run / "live.json").write_text(json.dumps({"t": round(now, 1), "ticks": n, "decisions": ndec, "modes": dec_modes}))
+                    (run / "live.json").write_text(json.dumps({"t": round(now, 1), "ticks": n, "decisions": ndec, "modes": dec_modes, "best": sc.best}))
                 except OSError:
                     pass
                 sc.update(page, jpg, now)
