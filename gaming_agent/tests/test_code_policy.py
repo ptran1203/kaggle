@@ -719,7 +719,47 @@ def test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs():
     print("ok   test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs")
 
 
+def test_colours_are_measured_from_the_marked_boxes_and_empty_boxes_are_dropped():
+    import numpy as np
+    def scn(px):
+        a = np.full((100, 160, 3), (40, 44, 52), np.uint8)
+        a[40:52, 60:72] = (208, 240, 208)
+        return {"w": 640, "h": 400, "_small": a, "blobs": []}
+    win = [scn(0) for _ in range(4)]
+    good = {"player": (264, 184, 60, 56), "hazards": [], "targets": []}
+    empty = {"player": (500, 100, 60, 56), "hazards": [], "targets": []}      # a wrongly marked box on bare background
+    spec = {"window": win, "idx": [0, 1, 2, 3], "frames": [good, empty, good, empty]}
+    out = AC.measured_colours(spec)
+    assert "player: colour about (208, 240, 208)" in out and "seen in 2 frames" in out, out
+    spec["frames"] = [good, empty, empty, empty]
+    assert AC.measured_colours(spec) == "", "one frame alone is not enough"
+    assert "(0, 150, 0)" not in AC.SYSTEM, "the prompt must not carry a colour to copy"
+
+
+def test_a_retry_is_sampled_hotter_and_told_when_it_repeats_the_earlier_code():
+    shutil_ok = AC.POLICY_DIR.mkdir(parents=True, exist_ok=True)
+    AC.FILES.update(game='fake_retry', n=0)
+    trace = _recorded()
+    seen_t, texts = [], []
+    def ask(system, text, image):
+        seen_t.append(AC.POLICY_TEMP["t"]); texts.append(text)
+        return "def policy(scene):\n    return ["
+    old = AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW
+    try:
+        AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW = ask, (lambda image, q: 'a line'), False, False
+        try:
+            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=3)
+        except ValueError:
+            pass
+    finally:
+        AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW = old
+    assert seen_t == [0.2, 0.5, 0.8][:len(seen_t)] and len(seen_t) == 3, seen_t
+    assert "same code as an earlier try" in texts[2], texts[2][-300:]
+
+
 if __name__ == '__main__':
+    test_colours_are_measured_from_the_marked_boxes_and_empty_boxes_are_dropped()
+    test_a_retry_is_sampled_hotter_and_told_when_it_repeats_the_earlier_code()
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
     test_every_policy_is_saved_as_a_file_with_its_result_and_rejected_ones_too()

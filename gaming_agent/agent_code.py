@@ -49,7 +49,7 @@ WATCH_EVERY_S = float(os.environ.get("GGA_WATCH_EVERY", 15))   # seconds between
 SCREENS = os.environ.get("GGA_SCREENS", "1") == "1"   # a background call sorts the screen (playing / menu / death / settings / dialog) into screens.jsonl; the policy writer is shown the newest screen that needs a restart
 SCREEN_EVERY_S = float(os.environ.get("GGA_SCREEN_EVERY", 4))   # seconds between two looks (sooner when the screen changes a lot); one job at a time, a busy helper skips it
 WATCH_BACK_S = 5.0        # seconds between two looks while the general agent holds the screen because of the watchdog
-COMMIT_S = float(os.environ.get("GGA_COMMIT_S", 30))   # a policy that has started playing keeps the screen this long (game seconds): no wake event, no lost-player gate, no watchdog hand-over (0 = off). The attempt ending, a policy error and the idle rewrite still apply
+COMMIT_S = float(os.environ.get("GGA_COMMIT_S", 0))   # a policy that has started playing keeps the screen this long (game seconds): no wake event, no lost-player gate, no watchdog hand-over (0 = off). The attempt ending, a policy error and the idle rewrite still apply
 LOST_STEPS = 10           # with GGA_REVIEW: this many steps in a row without a player box (2 s) and the general agent plays instead of the policy (a menu, a game-over screen, a cutscene)
 FOUND_STEPS = 3           # ... and the policy plays again after this many steps with the player in view
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
@@ -105,7 +105,7 @@ The scene also has helpers, so you write less code (blobs are dicts like above):
     scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
 Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
 That delay also decides how you steer toward a target: a key held for 0.2 s moves the player some distance, and you only see the result about a second later. A rule like "if the target is left, press left" then overshoots and swings from side to side, and can leave a player that was already on target. Use a dead zone wider than one step of movement (leave it alone when it is close enough), press the correcting key for only one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing.
-If you cannot find the player in a frame, do not guess keys: return ('handoff', 'what you could not find') (the general agent then plays and you are asked again). Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
+If you cannot find the player in a frame, do not hand off and do not stand still: repeat the keys of the last step (kept in scene.state) or sweep left and right while firing, and try again on the next step; return ('handoff', 'why') only for a menu, title or game-over screen with no button you can click. Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
 Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all "black", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot, read off the real colour of the things you need, and find them yourself:
     scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates; np (numpy) is available; scene.color_mask(lo, hi) gives a boolean mask of the pixels whose channels are all between two (r, g, b) triples; scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
     scene.small(step=4) is the frame sampled every 4 pixels (16 times cheaper: use it for whole-screen work, and multiply the coordinates back by the step).
@@ -114,7 +114,7 @@ Prefer PIXELS to the blob list. The blob colour words are coarse (many dark thin
 Identify things by shape, size and position as well as colour: width/height ratio, how full the box is (area / (w*h)), size as a share of the screen, near which edge. Ignore bands that span a screen edge, text and tiny specks.
     To use the helpers on what you found by pixels: objs = scene.blobs_from(mask, min_area=20, max_area=3000) gives blobs like scene.blobs (with vx, vy tracked from the last step); then scene.me(among=objs), scene.lead(b, 1), scene.coming(b), scene.toward(b), scene.dodge_dir(objs) work on them. scene.moving_blobs() gives blobs of what changed since the last step (movers: the player after you press keys, hazards, bullets). scene.color_at(x, y) gives the (r, g, b) of a pixel, to sample the colour of something you found and find it again.
 Things that keep their look (the player's ship, enemies of one kind, a coin) can be found again by their picture: once you have the blob of one (from moving_blobs(), a mask, or blobs_from), call scene.learn('ship', blob) ONCE (it keeps up to 3 pictures per name, and ignores pixels that were changing, like a health bar); on every later step scene.match('ship', thresh=0.8) returns the blobs where that picture is found (cx, cy, w, h, vx, vy; best first; [] when it is gone, do not guess). Keep the learned name in scene.state and learn only while you have not (e.g. `if not scene.state.get('learned')`). Learn only after you have checked the blob is the thing you mean (the player moves when you press keys; a panel or text does not). It costs about 15 ms.
-Example: m = scene.color_mask((0, 150, 0), (110, 255, 110)); n, lab, st, cen = cv2.connectedComponentsWithStats(m.astype('uint8')); keep rows of st with 30 < area < 3000; steer toward the nearest one's centre.
+Pattern: m = scene.color_mask(lo, hi) with lo/hi taken from the real colour of the thing (read it with scene.color_at(x, y) or use the measured colours given below, never a guessed colour word); n, lab, st, cen = cv2.connectedComponentsWithStats(m.astype('uint8')); keep rows of st by area and shape; steer by the nearest one's centre.
 Budget: the whole call must stay under about 100 ms, so use a few numpy or cv2 operations per call, on scene.small() when you can. Use the blob list only for what pixels do not give you (velocities, a quick first look)."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
 SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
@@ -261,6 +261,9 @@ def compile_policy(code):
     return env["policy"]
 
 
+POLICY_TEMP = {"t": 0.2}          # sampling temperature of the policy writer: write_policy raises it on a retry
+
+
 def ask_model(system, text, image):
     if FLASH:                                            # Flash-Next answers a chat message: take the code out of its reply (fenced or not)
         t0 = time.time()
@@ -275,7 +278,7 @@ def ask_model(system, text, image):
     prefix = action_prefix(system, text, MANAGER.marker, len(b64s), lead="```python\ndef policy(scene):\n")
     budget = POLICY_TOKENS
     while True:
-        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=b64s), temperature=0.2,
+        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=b64s), temperature=POLICY_TEMP["t"],
                                             n_predict=budget, cache_prompt=False, stop=["```"] + STOPS), timeout=240)
         if r.get("stop_type") != "limit" or budget >= POLICY_TOKENS_MAX:      # a reply cut by the budget is not code: ask again with more room
             break
@@ -502,7 +505,64 @@ def make_spec(trace, brief):
         plan = ask_text(sysm, PLAN_Q.format(brief=brief, n=len(pick)), [_image_of(window[i]) for i in pick], 260)
     except Exception as e:
         log(f"[spec plan failed] {repr(e)[:100]}")
-    return {"window": window, "idx": keep, "frames": frames, "plan": plan, "raws": raws, "plan_prompt": PLAN_Q.format(brief=brief, n=len(pick))}
+    spec = {"window": window, "idx": keep, "frames": frames, "plan": plan, "raws": raws, "plan_prompt": PLAN_Q.format(brief=brief, n=len(pick))}
+    try:
+        spec["colours"] = measured_colours(spec)
+    except Exception as e:
+        spec["colours"] = ""
+        log(f"[spec colours failed] {repr(e)[:100]}")
+    return spec
+
+
+def _box_colour(rgb, b):
+    """The colour of the thing inside a marked box (cx, cy, w, h in pixels): the median of the pixels that differ from the ring around the box. None when the box is mostly background."""
+    H, W = rgb.shape[:2]
+    cx, cy, bw, bh = b
+    x0, x1, y0, y1 = max(0, int(cx - bw / 2)), min(W, int(cx + bw / 2) + 1), max(0, int(cy - bh / 2)), min(H, int(cy + bh / 2) + 1)
+    if x1 - x0 < 3 or y1 - y0 < 3:
+        return None
+    px = rgb[y0:y1, x0:x1].reshape(-1, 3).astype(int)
+    m = max(4, int(max(bw, bh) / 2))
+    X0, X1, Y0, Y1 = max(0, x0 - m), min(W, x1 + m), max(0, y0 - m), min(H, y1 + m)
+    big = rgb[Y0:Y1, X0:X1].astype(int).copy()
+    ring = np.ones(big.shape[:2], bool)
+    ring[y0 - Y0:y1 - Y0, x0 - X0:x1 - X0] = False
+    rp = big[ring]
+    if len(rp) < 8:
+        return None
+    bg = np.median(rp, axis=0)
+    fg = px[np.abs(px - bg).max(axis=1) > 40]
+    if len(fg) < 12 or len(fg) < 0.08 * len(px):
+        return None
+    return tuple(int(v) for v in np.median(fg, axis=0))
+
+
+def measured_colours(spec):
+    """Real colours of what the model marked, read from the pixels: lines for the prompt, or '' when no two frames agree. A colour counts when at least two marked frames give nearly the same one."""
+    out = []
+    for kind, label in (("player", "player"), ("hazards", "hazards"), ("targets", "targets")):
+        found = []
+        for f, i in zip(spec["frames"], spec["idx"]):
+            rgb = _rgb_of(spec["window"][i])()
+            boxes = [f["player"]] if kind == "player" and f.get("player") else (f.get(kind) or [])[:6] if kind != "player" else []
+            for b in boxes:
+                c = _box_colour(rgb, b)
+                if c is not None:
+                    found.append((c, b[2], b[3], i))
+        groups = []
+        for c, w, h, i in found:
+            for g in groups:
+                if max(abs(a - b) for a, b in zip(g["c"], c)) <= 40:
+                    g["m"].append((c, w, h, i)); break
+            else:
+                groups.append({"c": c, "m": [(c, w, h, i)]})
+        for g in sorted(groups, key=lambda g: -len(g["m"]))[:2 if kind != "player" else 1]:
+            frames = {m[3] for m in g["m"]}
+            if len(frames) >= 2:
+                c = tuple(int(np.median([m[0][k] for m in g["m"]])) for k in range(3))
+                w, h = int(np.median([m[1] for m in g["m"]])), int(np.median([m[2] for m in g["m"]]))
+                out.append(f"  {label}: colour about {c}, marked box about {w}x{h} px (seen in {len(frames)} frames)")
+    return "\n".join(out)
 
 
 def spec_problem(fn, spec):
@@ -561,6 +621,9 @@ def write_policy(text, image, trace, tries=3, end_image=None):
                 text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "") \
                     + chr(10) * 2 + "TEST CASES: your policy is run on recorded frames and what it reports in scene.state['seen'] is compared with this (pixels; centre x, y and size w x h):" + chr(10) + SP.describe(spec["frames"]) \
                     + chr(10) + "It must box the player in the frames that have one and box most hazards and targets. The marks come from a quick look and may be a little off: aim for the real objects."
+                cols = spec.get("colours", "")
+                if cols:
+                    text += chr(10) * 2 + "MEASURED COLOURS (read from the pixels inside those marked boxes, not guessed; use them, with a tolerance of about 40 per channel, for scene.color_mask):" + chr(10) + cols
                 log("[spec] " + SP.describe(spec["frames"]).replace(chr(10), " | ")[:600])
         except Exception as e:
             spec = None
@@ -584,6 +647,7 @@ def write_policy(text, image, trace, tries=3, end_image=None):
     best = None
     for i in range(tries):
         t_try = time.time()
+        POLICY_TEMP["t"] = min(0.8, 0.2 + 0.3 * i)
         code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, pics if len(pics) > 1 else image)
         tr = {"prompt": msg, "reply": code, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
         rec["tries"].append(tr)
@@ -607,6 +671,8 @@ def write_policy(text, image, trace, tries=3, end_image=None):
                         pass
         except Exception as e:
             problem = f"it does not compile: {repr(e)[:160]}"
+        if problem is not None and any(code.strip() == t["reply"].strip() for t in rec["tries"][:-1]):
+            problem += ". This is the same code as an earlier try: do something different (another way to find the player and the objects)"
         tr["problem"] = problem
         if problem is None:
             end_record(rec, "accepted")
