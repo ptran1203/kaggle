@@ -454,7 +454,8 @@ def test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_dr
 def test_the_trace_keeps_recorded_pixels():
     agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
     _play(agent, info, None, n=12)
-    assert agent.trace and agent.trace[-1]['_small'].shape[2] == 3 and agent.trace[-1]['_small'].shape[1] == agent.trace[-1]['w'] // 4
+    sm = agent.trace[-1]['_small']          # the blob finder's own shrunk frame (scene2: its own scale, int16): same shape as the screen, 3 channels
+    assert agent.trace and sm.shape[2] == 3 and abs(sm.shape[1] / sm.shape[0] - agent.trace[-1]['w'] / agent.trace[-1]['h']) < 0.05
 
 
 def test_a_policy_can_look_at_the_frames_before_the_current_one():

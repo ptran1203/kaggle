@@ -16,7 +16,9 @@ HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 from gga.protocol import Action  # noqa: E402
 from lv import policy_api as PA  # noqa: E402
-from lv import scene as S  # noqa: E402
+from lv import scene as S1  # noqa: E402
+from lv import scene2 as S2  # noqa: E402
+S = S1 if os.environ.get("GGA_SCENE", "2") == "1" else S2          # the blob finder the live agent uses (agent_code.py: GGA_SCENE, default 2)
 
 SAFE = {k: getattr(__builtins__, k) if not isinstance(__builtins__, dict) else __builtins__[k]
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round", "list", "dict", "tuple",
@@ -120,6 +122,13 @@ class Agent:
                     out = []
                 keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.steps += 1
+                if os.environ.get("GGA_TRACE") and self.steps <= 120:                  # what the policy saw and pressed, and the frame it saw (every 6th step)
+                    d = Path(os.environ.get("GGA_LOGDIR", ".")) / "trace"; d.mkdir(exist_ok=True)
+                    top = sorted(scn["blobs"], key=lambda b: -b["area"])[:6]
+                    with (d / "trace.txt").open("a", encoding="utf8") as f:
+                        f.write(f"step {self.steps} t={el - self.alive_since:.1f} keys={keys} aim={aim} blobs={len(scn['blobs'])} top=" + "; ".join(f"{b['name']}({b['cx']},{b['cy']}) {b['w']}x{b['h']} v=({b['vx']},{b['vy']})" for b in top) + "\n")
+                    if self.steps % 6 == 1:
+                        view.save(d / f"step{self.steps:03d}.jpg", quality=85)
                 st = {"keys": keys, "buttons": buttons, "duration_ms": 200}
                 if aim:
                     st["x"], st["y"] = min(img.size[0] - 1, round(aim[0] * scale)), min(img.size[1] - 1, round(aim[1] * scale))

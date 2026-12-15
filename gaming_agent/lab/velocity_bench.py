@@ -1,6 +1,6 @@
 """Velocity benchmark with ground truth: paste objects that move at known speeds onto real frames, run a scene analyzer, compare.
 
-    python lab/velocity_bench.py --frames <folder with jpg frames of any game> [--scene 1|2] [--dt 0.2] [--n 30]
+    python lab/velocity_bench.py --frames <folder with jpg frames of any game> [--scene 1|2 (default 2, what the live agent uses)] [--dt 0.2] [--n 30]
 
 The background is the real frame sequence (so the analyzer sees real clutter); the pasted objects are a slow ship (40 px), a medium
 bullet (10 px) and a fast bullet (12 px; objects under about 8 px vanish at the analyzer's half-resolution), a static marker, each with a colour that also occurs in the game. Reported per object kind:
@@ -57,7 +57,7 @@ def run(frames, scene, dt, n):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--frames", required=True)
-    ap.add_argument("--scene", type=int, default=1)
+    ap.add_argument("--scene", type=int, default=2)
     ap.add_argument("--dt", type=float, default=0.2)
     ap.add_argument("--n", type=int, default=30)
     a = ap.parse_args()

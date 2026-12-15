@@ -25,7 +25,9 @@ from PIL import Image, ImageDraw
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from lv import policy_api as PA  # noqa: E402
-from lv import scene as S  # noqa: E402
+from lv import scene as S1  # noqa: E402
+from lv import scene2 as S2  # noqa: E402
+S = S1 if os.environ.get("GGA_SCENE", "2") == "1" else S2          # the blob finder the live agent uses (agent_code.py: GGA_SCENE, default 2)
 
 ROOT = Path(os.environ.get("LAB_ENV", HERE / "env"))                # lab/env/games/<game>/... made by lab/build_env.py (LAB_ENV overrides)
 _w = np.zeros((2, 2), np.float32)          # numpy imports its method helpers lazily; do it here, outside the sandbox (the live agent has done it long before a policy runs)

@@ -24,7 +24,7 @@ from lv import scene as S1  # noqa: E402
 from lv import scene2 as S2  # noqa: E402
 from lv import policy_api as PA  # noqa: E402
 from lv import judge as J  # noqa: E402   (the background helper thread: the watchdog runs on it)
-S = S2 if os.environ.get("GGA_SCENE", "1") == "2" else S1        # GGA_SCENE=2: the blob finder that merges sprites, drops tile patterns and marks what moved
+S = S1 if os.environ.get("GGA_SCENE", "2") == "1" else S2        # GGA_SCENE=2: the blob finder that merges sprites, drops tile patterns and marks what moved
 from lv.backend import MANAGER, STOPS, TIMINGS, action_prefix, server_json  # noqa: E402
 
 LOG = Path(os.environ.get("GGA_LOGDIR") or HERE / "logs") / "code_policies.log"   # Kaggle: the run folder (the dataset is read-only)
@@ -93,7 +93,8 @@ The scene also has helpers, so you write less code (blobs are dicts like above):
     scene.toward(b, axes='x') / scene.away(b, axes='x')   list of arrow keys to move toward / away from b ('x', 'y' or 'xy')
     scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
 Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
-Return 'handoff' rarely: if you cannot find the player, press the keys that usually move it instead of giving up. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
+That delay also decides how you steer toward a target: a key held for 0.2 s moves the player some distance, and you only see the result about a second later. A rule like "if the target is left, press left" then overshoots and swings from side to side, and can leave a player that was already on target. Use a dead zone wider than one step of movement (leave it alone when it is close enough), press the correcting key for only one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing.
+If you cannot find the player in a frame, do not guess keys: return ('handoff', 'what you could not find') (the general agent then plays and you are asked again). Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
 Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all "black", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot, read off the real colour of the things you need, and find them yourself:
     scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates; np (numpy) is available; scene.color_mask(lo, hi) gives a boolean mask of the pixels whose channels are all between two (r, g, b) triples; scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
     scene.small(step=4) is the frame sampled every 4 pixels (16 times cheaper: use it for whole-screen work, and multiply the coordinates back by the step).

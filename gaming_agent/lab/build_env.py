@@ -7,14 +7,16 @@
 --first   the tick whose frame and blob list go into the user prompt (a frame where the game is running)
 Writes <out>/system_prompt.txt (exactly SYSTEM + API_TEXT + CV2_TEXT of agent_code.py), <out>/games/<game>/{clips,clips.json,first_frame.jpg,prompt.txt}.
 Untrusted run folders are only read: frames and text, nothing is executed."""
-import argparse, ast, json, re, sys, zipfile
+import argparse, ast, json, os, re, sys, zipfile
 from pathlib import Path
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
-from lv import scene as S  # noqa: E402
+from lv import scene as S1  # noqa: E402
+from lv import scene2 as S2  # noqa: E402
+S = S1 if os.environ.get("GGA_SCENE", "2") == "1" else S2          # the blob finder the live agent uses (agent_code.py: GGA_SCENE, default 2)
 
 
 def ranges(text):

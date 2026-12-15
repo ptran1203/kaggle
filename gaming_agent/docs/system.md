@@ -95,7 +95,7 @@ Notes on the paste: `"_agent"` appears twice, so the last one (`agent_code.py`) 
 | `GGA_FAST_RESTART` | 1 | after a death the controller presses the START key itself (3 tries) |
 | `GGA_WAKE_HOLD_S` / `GGA_WAKE_HANDOFF_HOLD_S` | 2 / 1 | seconds the general agent plays after a wake event |
 | `GGA_POLICY_EVERY` | 30 | seconds between controller rewrites |
-| `GGA_SCENE` | 1 | `2`: blob finder that merges sprites and marks moving ones |
+| `GGA_SCENE` | 2 | blob finder: `2` merges the colour parts of a sprite into one blob, drops tile patterns, marks what moved and runs about 5x faster at 1600x1000; `1` = the old colour-word finder |
 | `GGA_MULTI` | 0 | N earlier screenshots in slow games |
 | `GGA_POOL` | set by exp_run | extra test games from the `gga-game-pool` dataset |
 
