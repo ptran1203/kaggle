@@ -5,6 +5,7 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
 import test_loop  # noqa: F401  (sets up the import paths, the fake harness package and the env)
 from PIL import Image
 
@@ -571,6 +572,17 @@ def test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm
         AC.ARMS = old
 
 
+def test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs():
+    import subprocess
+    code = ("import sys; sys.path.insert(0, 'tests'); import test_loop; import agent_code as A;"
+            "assert A.BLOBS is False; assert 'scene.find(' not in A.SYSTEM and 'scene.nearest(' not in A.SYSTEM; assert 'EMPTY' in A.SYSTEM;"
+            "print('ok')")
+    env = {k: v for k, v in os.environ.items() if k != "GGA_CODE_BLOBS"}
+    r = subprocess.run([sys.executable, "-c", code], cwd=str(Path(__file__).resolve().parent.parent), env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.strip().endswith("ok"), r.stderr[-600:] + r.stdout[-300:]
+    print("ok   test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs")
+
+
 if __name__ == '__main__':
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
     test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_replaced_at_once()
@@ -599,4 +611,5 @@ if __name__ == '__main__':
     test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()
     test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server()
     test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm()
+    test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs()
     print('ok')

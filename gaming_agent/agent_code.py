@@ -35,6 +35,7 @@ POLICY_TOKENS_MAX = int(os.environ.get("GGA_POLICY_TOKENS_MAX", 4800))  # a repl
 IDLE_MAX = 0.8            # a policy that presses nothing in this share of its steps (after IDLE_MIN_STEPS) is rewritten during the attempt
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
+BLOBS = os.environ.get("GGA_CODE_BLOBS", "0") == "1"   # 0 (default): the writer gets no colour-word blob list and scene.blobs is empty: it must find things by pixels (masks, cv2, scene.blobs_from, moving_blobs); 1: the old blob list
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 FLASH = os.environ.get("GGA_BACKEND") == "flashnext"   # the model is Flash-Next on SGLang (OpenAI-style API through MANAGER.generate): there is no llama-server /completion to call
 REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
@@ -106,6 +107,23 @@ Example: m = scene.color_mask((0, 150, 0), (110, 255, 110)); n, lab, st, cen = c
 Budget: the whole call must stay under about 100 ms, so use a few numpy or cv2 operations per call, on scene.small() when you can. Use the blob list only for what pixels do not give you (velocities, a quick first look)."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
 SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
+if not BLOBS:
+    # no blob list: the writer finds everything from pixels
+    for _a, _b in (
+        ("    # scene.blobs: list of dicts with keys name (colour word), cx, cy (centre, pixels, y grows downward), w, h, area,\n    #              vx, vy (velocity in pixels per second, 0 if unknown)\n",
+         "    # scene.blobs is EMPTY: find things from the pixels (scene.rgb, scene.small, scene.diff, scene.blobs_from(mask), scene.moving_blobs()).\n    #   A blob is a dict with cx, cy (centre, pixels, y grows downward), w, h, area, vx, vy (velocity in pixels per second, 0 if unknown)\n"),
+        ("Work out from the screenshot and the blob list which blob is the player", "Work out from the screenshot which object is the player"),
+        ("identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things)", "find them in code from the pixels by colour, shape, size and motion (do not hard-code positions of moving things)"),
+        ("(blobs are dicts like above)", "(blobs are dicts with cx, cy, w, h, area, vx, vy)"),
+        ("    scene.find(name=None, near=None, min_area=0)  a LIST of blobs of that colour word (maybe empty), nearest to `near` (a blob or (x, y)) first, else biggest first\n    scene.nearest(name=None, near=None)  ONE blob or None (the first of find): use this when you want a single blob\n    scene.me(name=None)        the player's blob (of that colour; it keeps following the same one from step to step)\n",
+         "    scene.me(among=objs)       the player's blob out of `objs` (it keeps following the same one from step to step)\n"),
+        ("Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys.", "Never find the player by one colour alone: a sprite can be several colours; use size, shape, position and what moves when you press keys."),
+        ("Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all \"black\", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot,", "You work from PIXELS only (there is no blob list). Look at the screenshot,"),
+        (" Use the blob list only for what pixels do not give you (velocities, a quick first look).", ""),
+        ("gives blobs like scene.blobs (with vx, vy tracked from the last step)", "gives blobs (with vx, vy tracked from the last step)"),
+    ):
+        if _a in SYSTEM: SYSTEM = SYSTEM.replace(_a, _b)
+        else: raise SystemExit("prompt text not found: " + _a[:60])
 
 
 SEEN_TEXT = """
@@ -264,7 +282,7 @@ def self_check(fn, trace, first_try):
     base = max(0, len(trace) - 15)
     for i, scn in enumerate(trace[base:], base):         # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
         try:
-            scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
+            scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
             res = fn(scenes[-1])
             if handoff_reason(res) is not None:
                 outs.append((("handoff",), (), None))
@@ -312,7 +330,7 @@ def perception_run(fn, trace, n=40):
     for i, scn in enumerate(trace[base:], base):
         state.pop("seen", None)
         try:
-            fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
+            fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
         except Exception:
             pass
         out.append((scn, seen_of(state)))
@@ -710,7 +728,7 @@ class Agent:
         return f"Game: {info.get('title') or 'unknown'}\nBrief: {info.get('description')}\nControls: {info.get('controls')}"
 
     def _request(self, info, img, scn):
-        text = [self._brief(info), "Blobs measured now (pixel coordinates):", S.describe(scn)]
+        text = [self._brief(info)] + (["Blobs measured now (pixel coordinates):", S.describe(scn)] if BLOBS else [])
         if self.history and self.ask_kind not in ("periodic", "idle"):
             code, secs, _ = max(self.history, key=lambda h: h[1])
             last = self.history[-1][1]
@@ -729,7 +747,7 @@ class Agent:
             text.append("Rewrite the policy. If the score rose while it played, keep its logic and fix only what is wrong; if it pressed nothing or the score did not move, change how it finds the player and the targets.")
         share = sum(self.pol_recent) / len(self.pol_recent) if self.idle_asked and self.pol_recent else self.last_share
         if share is not None and share >= IDLE_MAX:
-            text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target in the blob list. "
+            text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target. "
                         "Pick the player by what it does (it moves when keys are pressed) or by size and position, and always return some key.")
         if self.wake_reason:
             text.append("WHY YOU ARE ASKED NOW: " + self.wake_reason + ". The policy gave up the screen for a moment; check that it still fits what the screen shows now.")
@@ -814,7 +832,7 @@ class Agent:
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
-                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate,
+                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate,
                                                   past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None))
                 t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
