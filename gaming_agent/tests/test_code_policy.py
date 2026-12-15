@@ -493,12 +493,11 @@ def test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them
         said = marks(0.5) + ["GOAL: x"]                                   # the marks put the player half a screen away from where the policy finds it
         AC.SPEC_CACHE.update(game=None, spec=None)
         replies, texts[:] = [GOOD_SEEN, GOOD_SEEN], []
-        try:
-            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=2)
-            raise AssertionError('a policy that misses the test cases must not be used')
-        except ValueError as e:
-            assert 'player box is on the real player' in str(e), str(e)
+        code, fn, tries = AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=2)
+        assert code == GOOD_SEEN and tries == 1, 'the test cases advise: a policy that runs but misses them is still used when the tries run out'
         assert 'player box is on the real player' in texts[1], 'the second try is told which frames were missed'
+        rec = [json.loads(l) for l in (AC.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()][-1]
+        assert rec['outcome'] == 'accepted anyway (spec unresolved)', rec['outcome']
         AC.ask_text = lambda system, q, image, n=200: "nonsense"          # the marks cannot be read: no test cases, the older path
         AC.SPEC_CACHE.update(game=None, spec=None)
         replies = [GOOD_SEEN]

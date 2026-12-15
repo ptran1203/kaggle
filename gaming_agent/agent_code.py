@@ -512,14 +512,15 @@ def make_spec(trace, brief):
 
 
 def spec_problem(fn, spec):
-    """Run the policy over the recorded window like the live agent and grade the boxes it reports on the marked frames: a sentence about what is wrong, or None."""
+    """Run the policy over the recorded window like the live agent and grade the boxes it reports on the marked frames: (a sentence about what is wrong or None, a rank: higher is closer to the test cases)."""
     runs = perception_run(fn, spec["window"])
     problem = perception_numbers(runs)
     if problem is not None:
-        return problem
+        return problem, -1.0
     seens = [runs[i][1] for i in spec["idx"]]
-    _, bad = SP.grade(spec["frames"], seens, spec["window"][0]["w"], strict_none=False)
-    return bad
+    nums, bad = SP.grade(spec["frames"], seens, spec["window"][0]["w"], strict_none=False)
+    (pl_ok, pl_n), (ob_ok, ob_n) = nums["player"], nums["objects"]
+    return bad, (pl_ok / pl_n if pl_n else 1.0) + (ob_ok / ob_n if ob_n else 1.0) - 0.5 * nums["junk_frames"]
 
 
 def review_policy(fn, trace):
@@ -585,6 +586,7 @@ def write_policy(text, image, trace, tries=3, end_image=None):
     msg = text
     rec["seen"] = seen
     spec_record(rec, spec)
+    best = None
     for i in range(tries):
         t_try = time.time()
         code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, image)
@@ -595,7 +597,10 @@ def write_policy(text, image, trace, tries=3, end_image=None):
             fn = compile_policy(code)
             problem = self_check(fn, trace, i == 0)
             if problem is None and spec is not None:
-                problem = spec_problem(fn, spec)
+                problem, rank = spec_problem(fn, spec)          # the test cases advise: a policy that runs but misses them is still used (the best one) when the tries run out
+                soft = problem is not None
+                if soft and (best is None or rank > best[0]):
+                    best = (rank, code, fn)
             elif problem is None and REVIEW:
                 problem, sheet = review_policy(fn, trace)
                 soft = problem is not None
@@ -611,9 +616,11 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         if problem is None:
             end_record(rec, "accepted")
             return code, fn, i
-        if soft and i == tries - 1:                      # out of tries and the code runs: use it, the perception doubt stays in the log
-            log(f"[review unresolved after {tries} tries, using the policy anyway] {problem}")
-            end_record(rec, "accepted anyway (review unresolved)")
+        if soft and i == tries - 1:                      # out of tries and the code runs: use it (the best against the test cases), the doubt stays in the log
+            if best is not None:
+                code, fn = best[1], best[2]
+            log(f"[{'spec' if spec is not None else 'review'} unresolved after {tries} tries, using the {'best ' if best is not None else ''}policy anyway] {problem}")
+            end_record(rec, f"accepted anyway ({'spec' if spec is not None else 'review'} unresolved)")
             return code, fn, i
         log(f"[policy try {i + 1} failed] {problem}")
         tr["file"] = getattr(save_policy(code, f"REJECTED (try {i + 1}): {problem}", "rejected"), "name", None)
