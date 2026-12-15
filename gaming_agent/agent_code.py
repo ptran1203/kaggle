@@ -105,7 +105,7 @@ The scene also has helpers, so you write less code (blobs are dicts like above):
     scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
 Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
 That delay also decides how you steer toward a target: a key held for 0.2 s moves the player some distance, and you only see the result about a second later. A rule like "if the target is left, press left" then overshoots and swings from side to side, and can leave a player that was already on target. Use a dead zone wider than one step of movement (leave it alone when it is close enough), press the correcting key for only one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing.
-If you cannot find the player in a frame, do not hand off and do not stand still: repeat the keys of the last step (kept in scene.state) or sweep left and right while firing, and try again on the next step; return ('handoff', 'why') only for a menu, title or game-over screen with no button you can click. Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
+If you cannot find the player in a frame, do not hand off and do not stand still: sweep: press ArrowLeft for 10 steps, then ArrowRight for 10 steps (count steps in scene.state), never an empty list, and try again on the next step; return ('handoff', 'why') only for a menu, title or game-over screen with no button you can click. Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
 Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all "black", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot, read off the real colour of the things you need, and find them yourself:
     scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates; np (numpy) is available; scene.color_mask(lo, hi) gives a boolean mask of the pixels whose channels are all between two (r, g, b) triples; scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
     scene.small(step=4) is the frame sampled every 4 pixels (16 times cheaper: use it for whole-screen work, and multiply the coordinates back by the step).
@@ -478,7 +478,7 @@ def make_spec(trace, brief):
     """Test cases from recorded scenes: the model marks the player, hazards and targets on SPEC_FRAMES of the last 40 scenes and says how to play. None when too few frames could be marked.
     Returns {'window': scenes, 'idx': their positions in it, 'frames': boxes in pixels, 'plan': text}."""
     window = [c for c in trace[-40:] if c.get("_small") is not None]
-    if len(window) < SPEC_FRAMES:
+    if len(window) < 3:                                   # the first write of a game has few recorded scenes: mark what there is
         return None
     idx = sorted({round(i * (len(window) - 1) / (SPEC_FRAMES - 1)) for i in range(SPEC_FRAMES)})
     sysm = "You look at game screenshots and answer exactly in the format you are asked for."
@@ -534,6 +534,8 @@ def _box_colour(rgb, b):
     fg = px[np.abs(px - bg).max(axis=1) > 40]
     if len(fg) < 12 or len(fg) < 0.08 * len(px):
         return None
+    far = np.abs(fg - bg).max(axis=1)
+    fg = fg[far >= np.median(far)]                         # the frame is stored at a quarter size: edge pixels are blended with the background, so keep the half that differs most
     return tuple(int(v) for v in np.median(fg, axis=0))
 
 
@@ -561,7 +563,8 @@ def measured_colours(spec):
             if len(frames) >= 2:
                 c = tuple(int(np.median([m[0][k] for m in g["m"]])) for k in range(3))
                 w, h = int(np.median([m[1] for m in g["m"]])), int(np.median([m[2] for m in g["m"]]))
-                out.append(f"  {label}: colour about {c}, marked box about {w}x{h} px (seen in {len(frames)} frames)")
+                lo, hi = [max(0, v - 40) for v in c], [min(255, v + 40) for v in c]
+                out.append(f"  {label}: colour about {c}, marked box about {w}x{h} px (seen in {len(frames)} frames); use scene.color_mask({tuple(lo)}, {tuple(hi)})")
     return "\n".join(out)
 
 
