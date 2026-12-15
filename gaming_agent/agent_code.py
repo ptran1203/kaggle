@@ -46,6 +46,8 @@ FLASH = os.environ.get("GGA_BACKEND") == "flashnext"   # the model is Flash-Next
 REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
 WATCHDOG = os.environ.get("GGA_WATCHDOG", "0") == "1"   # a background model call looks at the screen while the controller plays and says whether the game is running or stuck on a menu / game over / dialog; stuck: the general agent plays until it says running again
 WATCH_EVERY_S = float(os.environ.get("GGA_WATCH_EVERY", 15))   # seconds between two looks while the controller plays
+SCREENS = os.environ.get("GGA_SCREENS", "1") == "1"   # a background call sorts the screen (playing / menu / death / settings / dialog) into screens.jsonl; the policy writer is shown the newest screen that needs a restart
+SCREEN_EVERY_S = float(os.environ.get("GGA_SCREEN_EVERY", 4))   # seconds between two looks (sooner when the screen changes a lot); one job at a time, a busy helper skips it
 WATCH_BACK_S = 5.0        # seconds between two looks while the general agent holds the screen because of the watchdog
 LOST_STEPS = 10           # with GGA_REVIEW: this many steps in a row without a player box (2 s) and the general agent plays instead of the policy (a menu, a game-over screen, a cutscene)
 FOUND_STEPS = 3           # ... and the policy plays again after this many steps with the player in view
@@ -164,6 +166,50 @@ def watch_line(image, cmds):
                                         n_predict=60, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=60)
     TIMINGS["watch"].append(time.time() - t0)
     return r["content"].strip()
+
+
+SCREEN_Q = ("This is one screenshot of a browser game. Say what kind of screen it is. Answer in one line: "
+            "KIND: playing, menu, death, settings, dialog or other | NOTE: what the screen shows, at most 15 words | "
+            "BUTTON: the centre of the button that continues or restarts the game as x y in percent of the picture (0 to 100, x from the left, y from the top), or none. "
+            "menu = title or start screen; death = game over, results or retry screen; settings = options or pause screen; dialog = popup, tutorial or story text; playing = the game is running.")
+SCREEN_KINDS = ("playing", "menu", "death", "settings", "dialog", "other")
+NEEDS_RESTART = ("menu", "death", "settings", "dialog")
+
+
+def parse_screen(reply):
+    """{'kind', 'note', 'button': (x%, y%) or None} from the helper's one line, else None."""
+    t = (reply or "").strip()
+    m = re.search(r"KIND:\s*([A-Za-z]+)", t, re.I)
+    if not m or m.group(1).lower() not in SCREEN_KINDS:
+        return None
+    n = re.search(r"NOTE:\s*(.*?)(?:\||BUTTON:|$)", t, re.I | re.S)
+    b = re.search(r"BUTTON:\s*(\d+(?:\.\d+)?)[ ,]+(\d+(?:\.\d+)?)", t, re.I)
+    button = (min(100.0, float(b.group(1))), min(100.0, float(b.group(2)))) if b else None
+    return {"kind": m.group(1).lower(), "note": (n.group(1).strip() if n else "")[:120], "button": button}
+
+
+def screen_line(image):
+    """One line from the model about the kind of screen (a background call)."""
+    sysm = "You look at one frame of a browser game and answer in one short factual line."
+    if FLASH:
+        return flash_text(sysm, SCREEN_Q, image, 70)
+    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
+    import base64
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    t0 = time.time()
+    prefix = action_prefix(sysm, SCREEN_Q, MANAGER.marker, 1, lead="KIND: ")
+    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
+                                        n_predict=70, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=60)
+    TIMINGS["screen"].append(time.time() - t0)
+    return "KIND: " + r["content"].strip()
+
+
+def _pair(a, b, width=560):
+    """Two pictures side by side in one image (the model takes one image)."""
+    ims = [im.convert("RGB").resize((width, max(1, round(width * im.height / im.width)))) for im in (a, b)]
+    out = Image.new("RGB", (2 * width, max(i.height for i in ims)))
+    out.paste(ims[0], (0, 0)); out.paste(ims[1], (width, 0))
+    return out
 
 
 def restart_key(start):
@@ -528,6 +574,14 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         rec["seen"] = seen
         end_record(rec, "not started: no player on any test frame")
         raise NotPlaying("no player on any test frame")
+    rs = FILES.get("restart")
+    if rs:
+        image = _pair(image, rs["thumb"])
+        pos = f" The button is near ({rs['button_px'][0]:.0f}, {rs['button_px'][1]:.0f}) of a {rs['w']}x{rs['h']} screen (a rough guess)." if rs.get("button_px") else ""
+        text += (chr(10) * 2 + f"The picture has two parts. LEFT: the screen now. RIGHT: a {rs['kind']} screen seen at {rs['t']:.0f} s ({rs['note']}), where the game is not being played.{pos} "
+                 "When the policy sees a screen like the RIGHT one it must click the button that continues or restarts the game: return ['Mouse'], (x, y) with x, y found in the pixels "
+                 "(a template cut from the button, or its colour), not a guessed position. On screens like the LEFT one it plays as before.")
+        rec["restart"] = {k: rs[k] for k in ("kind", "t", "note", "image") if k in rs}
     msg = text
     rec["seen"] = seen
     spec_record(rec, spec)
@@ -667,6 +721,7 @@ class Agent:
         self.trace = []                        # recent scenes, used to self-check new policies
         self.errors = 0
         self.retry_at = -1e9
+        self.screens, self.screen_t, self.screen_id, self.screen_kind = [], -1e9, 0, None     # the screen ledger (kept in memory: kind, note, button; thumbnails of the newest screens that need a restart)
         self.last_keys = []
         self.stats = {a: [] for a in ARMS}     # per arm: (survival seconds, planner score reading or None) per attempt
         self.duds = collections.Counter()      # attempts of an arm that could not be credited to it
@@ -778,6 +833,41 @@ class Agent:
                 log(f"[watchdog] {'stuck' if stuck else 'playing again'} at {el:.0f} s: {say[:140]}")
             self.watch_off = stuck
         J.submit_job("watch", lambda: watch_line(thumb, cmds), done, max_age=20.0)
+
+    def _note_screen(self, img, el):
+        """Queue one look at the screen on the helper thread; the answer goes to screens.jsonl and, when the screen needs a restart, is kept with its picture for the policy writer. Returns whether a job was queued."""
+        thumb = img.copy(); thumb.thumbnail((640, 400))
+        w, h = img.size
+
+        def done(say):
+            rec = parse_screen(say)
+            if rec is None:
+                return
+            self.screen_id += 1
+            rec.update(id=self.screen_id, t=round(el, 1), w=w, h=h, image=None)
+            if rec["button"]:
+                rec["button_px"] = (rec["button"][0] * w / 100, rec["button"][1] * h / 100)
+            try:
+                POLICY_DIR.mkdir(parents=True, exist_ok=True)
+                rec["image"] = f"screen_{rec['id']:03d}.jpg"
+                thumb.save(POLICY_DIR / rec["image"], quality=70)
+                with (LOG.parent / "screens.jsonl").open("a", encoding="utf8") as f:
+                    f.write(json.dumps(rec, default=str) + chr(10))
+            except OSError:
+                rec["image"] = None
+            if rec["kind"] in NEEDS_RESTART:
+                rec["thumb"] = thumb
+                for old in [r for r in self.screens if "thumb" in r][:-2]:
+                    old.pop("thumb")                                   # only the newest few pictures stay in memory
+            self.screens = (self.screens + [rec])[-40:]
+            if rec["kind"] != self.screen_kind:
+                self.screen_kind = rec["kind"]
+                log(f"[screen] {rec['kind']} at {el:.0f} s: {rec['note']}" + (f" | button ~({rec['button'][0]:.0f}%, {rec['button'][1]:.0f}%)" if rec["button"] else ""))
+        return J.submit_job("screens", lambda: screen_line(thumb), done, max_age=10.0)
+
+    def _restart_screen(self):
+        """The newest recorded screen that needs a restart (with its picture), or None."""
+        return next((r for r in reversed(self.screens) if "thumb" in r), None)
 
     def start_attempt(self):
         self.lost, self.found, self.ctl_off = 0, 0, False
@@ -920,6 +1010,7 @@ class Agent:
         if self.history and self.last_img is not None:
             end = self.last_img.copy(); end.thumbnail((768, 480))
         FILES["el"], FILES["kind"] = self.last_el, self.ask_kind
+        FILES["restart"] = self._restart_screen()
         return self.pool.submit(write_policy, (chr(10) * 2).join(text), small, list(self.trace), 3, end)
 
     def _poll(self):
@@ -956,6 +1047,9 @@ class Agent:
         alive = self._alive(img, el)
         if alive and self.big_change >= WAKE_SHARE:
             self.wake(f"scene change: {100 * self.big_change:.0f}% of the screen changed in one step", el)
+        if SCREENS and (el - self.screen_t >= SCREEN_EVERY_S or (self.big_change >= WAKE_SHARE and el - self.screen_t >= 1.0)):
+            if self._note_screen(img, el):
+                self.screen_t = el
         self._poll()
         dt = None if self.prev_t is None else el - self.prev_t
         scn = S.analyze(img, self.prev_scene, dt) if alive else None

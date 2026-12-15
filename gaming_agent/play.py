@@ -137,6 +137,7 @@ def main():
     run.mkdir(parents=True, exist_ok=True)
     if not a.no_frames:
         (run / "frames").mkdir(exist_ok=True)
+    os.environ.setdefault("GGA_LOGDIR", str(run))     # the controller's logs, policies and screen ledger go into the run folder (as on Kaggle)
     agent = load_agent(a.agent)
     tool_specs = make_tools(W, H)
     srv = serve(assets)

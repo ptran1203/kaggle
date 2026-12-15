@@ -5,6 +5,7 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("GGA_SCREENS", "0")   # the screen ledger calls the model in the background; its own test turns it on with a fake
 os.environ.setdefault("GGA_SPEC", "0")   # the review-loop tests below are for the older review; the test cases have their own test
 os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
 import test_loop  # noqa: F401  (sets up the import paths, the fake harness package and the env)
@@ -531,6 +532,41 @@ def test_no_policy_is_written_while_no_test_frame_shows_a_player_until_the_waits
         AC.FILES['menu_waits'] = 0
 
 
+def test_the_screen_ledger_is_one_background_job_at_a_time_and_the_writer_is_shown_the_restart_screen():
+    import shutil
+    from lv import judge as J
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    p = AC.parse_screen("KIND: death | NOTE: game over, results | BUTTON: 50 62.5")
+    assert p == {'kind': 'death', 'note': 'game over, results', 'button': (50.0, 62.5)}, p
+    assert AC.parse_screen("KIND: playing | NOTE: ship and asteroids | BUTTON: none")['button'] is None and AC.parse_screen("nonsense") is None and AC.parse_screen("KIND: sleeping") is None
+    calls = []
+    old = AC.SCREENS, AC.screen_line
+    try:
+        AC.SCREENS = True
+        AC.screen_line = lambda image: calls.append(1) or "KIND: death | NOTE: game over | BUTTON: 50 60"
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        _play(agent, info, None, n=100)                       # 20 s of steps, 5 per second
+        J.wait()
+        assert 1 <= len(calls) <= 6, f"{len(calls)} looks in 20 s: one every {AC.SCREEN_EVERY_S:g} s at most"
+        rs = agent._restart_screen()
+        assert rs is not None and rs['kind'] == 'death' and abs(rs['button_px'][0] - 0.5 * test_loop.W) < 1 and rs['thumb'].size[0] <= 640
+        lines = [json.loads(l) for l in (AC.LOG.parent / 'screens.jsonl').read_text().splitlines()]
+        assert lines and lines[-1]['kind'] == 'death' and (AC.POLICY_DIR / lines[-1]['image']).is_file()
+        texts, images = [], []
+        old_ask = AC.ask_model, AC.see_line, AC.SPEC
+        try:
+            AC.SPEC = False
+            AC.ask_model, AC.see_line = (lambda system, text, image: texts.append(text) or images.append(image) or GOOD_SEEN), (lambda image, q: 'a line')
+            AC.FILES['restart'] = rs
+            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
+        finally:
+            AC.ask_model, AC.see_line, AC.SPEC = old_ask
+            AC.FILES['restart'] = None
+        assert "RIGHT: a death screen" in texts[0] and "game over" in texts[0] and "(320, 240)" in texts[0] and images[0].size[0] == 2 * 560, texts[0][-500:]
+    finally:
+        AC.SCREENS, AC.screen_line = old
+
+
 def test_the_trace_keeps_recorded_pixels():
     agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
     _play(agent, info, None, n=12)
@@ -693,4 +729,5 @@ if __name__ == '__main__':
     test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs()
     test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them_is_not_used()
     test_no_policy_is_written_while_no_test_frame_shows_a_player_until_the_waits_run_out()
+    test_the_screen_ledger_is_one_background_job_at_a_time_and_the_writer_is_shown_the_restart_screen()
     print('ok')

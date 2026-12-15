@@ -77,13 +77,15 @@ def load_run(path):
                             score0=float(sc.iloc[0]) if len(sc) else None, score1=float(sc.iloc[-1]) if len(sc) else None,
                             idle=float((g.cmd.isin(["none", ""])).mean())))
     writes = []
-    wf = pdir / "policy_writes.jsonl"
-    if wf.is_file():
+    wf = next((f for f in (run / "policy_writes.jsonl", pdir / "policy_writes.jsonl") if f.is_file()), None)
+    if wf:
         writes = [json.loads(l) for l in wf.read_text(encoding="utf8").splitlines() if l.strip()]
+    sf = next((f for f in (run / "screens.jsonl", pdir / "screens.jsonl") if f.is_file()), None)
+    screens = [json.loads(l) for l in sf.read_text(encoding="utf8").splitlines() if l.strip()] if sf else []
     for w in writes:
         ok = [t for t in w["tries"] if t.get("problem") is None]
         w["policy"] = by_code.get(split_policy_file("# x\n" + ok[-1]["reply"])[1]) if ok else None
-    return dict(df=df, seg=pd.DataFrame(seg), pol=pol, writes=writes)
+    return dict(df=df, seg=pd.DataFrame(seg), pol=pol, writes=writes, screens=screens)
 
 
 def frame(run, n):
@@ -121,12 +123,12 @@ choice = st.sidebar.selectbox("Run", runs, format_func=lambda p: str(p.relative_
 custom = st.sidebar.text_input("or a folder path")
 run = Path(custom) if custom else choice
 data = load_run(str(run))
-df, seg, pol, writes = data["df"], data["seg"], data["pol"], data["writes"]
-st.sidebar.write(f"{len(df)} steps, {len(pol)} policy files, {len(writes)} recorded writes")
+df, seg, pol, writes, screens = data["df"], data["seg"], data["pol"], data["writes"], data["screens"]
+st.sidebar.write(f"{len(df)} steps, {len(pol)} policy files, {len(writes)} recorded writes, {len(screens)} screen notes")
 if not writes:
     st.sidebar.warning("no policy_writes.jsonl: this run was recorded before that log existed. Prompts and replies are not available, only the policy files.")
 
-tab1, tab2 = st.tabs(["Gameplay: which policy played", "Code writing history"])
+tab1, tab2, tab3 = st.tabs(["Gameplay: which policy played", "Code writing history", "Screens (menu, death, restart)"])
 
 with tab1:
     labels = list(dict.fromkeys(seg.label)) if len(seg) else []
@@ -166,6 +168,10 @@ with tab2:
     else:
         w = writes[st.selectbox("Write", range(len(writes)), format_func=lambda i: f"#{writes[i]['id']}  game time {writes[i]['el'] or 0:.0f} s  {writes[i].get('kind')}  -> {writes[i]['outcome']}  ({len(writes[i]['tries'])} tries, {writes[i]['t1'] - writes[i]['t0']:.0f} s)")]
         st.subheader(f"Write #{w['id']}: {w['outcome']} after {len(w['tries'])} tries, {w['t1'] - w['t0']:.0f} s" + (f" (spec and plan: {w['spec_secs']} s)" if w.get("spec_secs") else ""))
+        if w.get("restart"):
+            st.info(f"The writer was also shown a {w['restart']['kind']} screen seen at {w['restart']['t']:.0f} s: {w['restart']['note']}")
+            if w["restart"].get("image") and (run / "policies" / w["restart"]["image"]).is_file():
+                st.image(str(run / "policies" / w["restart"]["image"]), width=420)
         st.markdown("### 1. What the agent saw")
         c1, c2 = st.columns([1, 1])
         if w.get("image"):
@@ -211,3 +217,16 @@ with tab2:
                 st.write("this policy never played (a candidate replaced before use, or the run ended)")
         else:
             st.write("no policy was installed from this write")
+
+with tab3:
+    if not screens:
+        st.info("No screens.jsonl in this run: the screen ledger (GGA_SCREENS, a background call that sorts the screen into playing / menu / death / settings / dialog) was not on.")
+    else:
+        kinds = sorted({r["kind"] for r in screens})
+        pick = st.multiselect("Kinds", kinds, default=[k for k in kinds if k != "playing"] or kinds)
+        rows = [r for r in screens if r["kind"] in pick]
+        st.dataframe(pd.DataFrame([dict(id=r["id"], t=r["t"], kind=r["kind"], note=r["note"], button=r.get("button")) for r in rows]), width="stretch", hide_index=True)
+        cols = st.columns(4)
+        for k, r in enumerate(rows[:48]):
+            if r.get("image") and (run / "policies" / r["image"]).is_file():
+                cols[k % 4].image(str(run / "policies" / r["image"]), caption=f"{r['t']:.0f} s  {r['kind']}: {r['note'][:60]}")
