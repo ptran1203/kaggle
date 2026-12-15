@@ -497,7 +497,6 @@ class Agent:
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
         self.frames, self.prev_frames = collections.deque(maxlen=4), []
-        self.a_code, self.a_gen, self.hand_n, self.ctl_attempts = 0, 0, 0, []      # steps per attempt played by the policy / the general player, hand-offs, finished attempts (for the coach)
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.watch_t, self.watch_off, self.cmds = -1e9, False, collections.deque(maxlen=8)      # watchdog: time of the last look, whether the general agent holds the screen because it said stuck, the last inputs played
         self.lost, self.found, self.ctl_off = 0, 0, False      # steps without / with the player in view, and whether the general agent has the screen for that reason
@@ -514,12 +513,6 @@ class Agent:
         if KIND == "any":
             return True
         g = self.base.general
-        if KIND == "coach":                              # the coach's MODE line decides, and can change it at any card; until it has spoken the general agent plays
-            ok = getattr(g, "ctl_mode", None) == "code"
-            if ok != self.gate_seen and getattr(g, "ctl_mode", None):
-                self.gate_seen = ok
-                log(f"[controller] {'on' if ok else 'off'}: coach says MODE {getattr(g, 'ctl_why', '')[:100]!r}")
-            return ok
         gm = getattr(g, "game_model", None) or {}
         pace = getattr(getattr(g, "nt", None), "pace", "unknown")
         ok = str(gm.get("THREAT", "")).lower().startswith("hostile") and pace not in ("turn", "slow")
@@ -601,27 +594,11 @@ class Agent:
         def done(say):
             stuck = say.upper().lstrip(" *\"'").startswith("STUCK")
             if stuck != self.watch_off:
-                self.hand_n += stuck
                 log(f"[watchdog] {'stuck' if stuck else 'playing again'} at {el:.0f} s: {say[:140]}")
             self.watch_off = stuck
         J.submit_job("watch", lambda: watch_line(thumb, cmds), done, max_age=20.0)
 
-    def report(self):
-        """What the coach is shown about the controller (GGA_CODE_KIND=coach): who played each attempt, how it ended, how the policies did."""
-        rows = []
-        for i, (c, g, secs, score) in enumerate(self.ctl_attempts[-6:], max(1, len(self.ctl_attempts) - 5)):
-            share = 100 * c / max(1, c + g)
-            rows.append(f"  attempt {i}: controller played {share:.0f}% of the steps, survived {secs:.0f} s, score read {score if score is not None else '?'}")
-        now = "the controller" if self.eligible() and self.policy is not None and not self.watch_off and not self.ctl_off else "the general player"
-        idle = f"; the policy pressed nothing in {100 * sum(self.pol_recent) / len(self.pol_recent):.0f}% of its recent steps" if self.pol_recent else ""
-        return ("CONTROLLER (a program written by a model that plays 5 times a second, against the general player that looks at the screen about once a second):" + chr(10)
-                + f"  playing now: {now}; policies written so far: {FILES['n']}; steps it played this attempt: {self.a_code}, general player: {self.a_gen}{idle}; "
-                + f"handed the screen to the general player because it lost the player or the screen looked stuck: {self.hand_n} times" + chr(10)
-                + (chr(10).join(rows) if rows else "  no attempt finished yet") + chr(10)
-                + "Compare the attempts where the controller played most with those where the general player played most (survival and score), then write MODE.")
-
     def start_attempt(self):
-        self.a_code, self.a_gen = 0, 0
         self.lost, self.found, self.ctl_off = 0, 0, False
         self.arm = self.pick_arm()
         self.used_policy = False
@@ -666,7 +643,6 @@ class Agent:
 
     def on_death(self, survived):
         score = self.attempt_score()
-        self.ctl_attempts.append((self.a_code, self.a_gen, survived, score))
         if self.arm == "code" and not self.used_policy:        # no policy ran: the general agent played, do not credit "code"
             self.duds["code"] += 1
             log(f"[attempt] arm=code had no working policy, survived {survived:.1f}s (not counted)")
@@ -831,9 +807,6 @@ class Agent:
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
             return a
-        g = self.base.general
-        if KIND == "coach" and g is not None and getattr(g, "ctl_report", None) is None:
-            g.ctl_report = self.report
         if WATCHDOG and alive and self.arm == "code" and self.policy is not None and el - self.watch_t >= (WATCH_BACK_S if self.watch_off else WATCH_EVERY_S):
             self.watch_t = el
             self._watch(img, el)
@@ -886,10 +859,9 @@ class Agent:
                     step["x"], step["y"] = aim
                 a = Action("sequence", {"steps": [step]})
                 a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0}
-                self.a_code += 1
                 return a
             except Lost:
-                self.hand_n += self.lost == LOST_STEPS
+                pass
             except Handoff as h:
                 self.wake("the policy asked for help" + (f": {h}" if str(h) else ""), el)
             except Exception as e:
@@ -899,7 +871,6 @@ class Agent:
         a = self.base.step(obs, tools)
         m = getattr(a, "meta", None) or {}
         if self.alive:
-            self.a_gen += 1
             self.note_cmd(str(m.get("cmd") or ""))
         m["arm"] = self.arm
         a.meta = m
