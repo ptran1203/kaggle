@@ -123,6 +123,7 @@ def main():
     ap.add_argument("--out", default=None)
     ap.add_argument("--headed", action="store_true", help="show the browser window (watch live)")
     ap.add_argument("--no-open", action="store_true", help="don't open viewer.html when finished")
+    ap.add_argument("--start", default=None, help="local testing only: click or press once before the agent starts, e.g. click:799,616 or key:Space (the evaluation gives no such help)")
     ap.add_argument("--video", action="store_true", help="also record gameplay.webm (800x500)")
     ap.add_argument("--no-frames", action="store_true",
                     help="do not save frames/ and viewer.html (steps.js, result.json and score frames are still written)")
@@ -158,6 +159,13 @@ def main():
         page = ctx.new_page()
         page.goto(url)
         page.wait_for_timeout(1500)
+        if a.start:
+            kind, _, arg = a.start.partition(":")
+            if kind == "click":
+                page.mouse.click(*[int(v) for v in arg.split(",")])
+            else:
+                page.keyboard.press(arg)
+            page.wait_for_timeout(1000)
         pl = Player(page)
         sc = Scorer(a.game, g.get("scoring"))
         t0 = time.time(); n = 0

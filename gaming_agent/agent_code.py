@@ -58,6 +58,8 @@ RESTART_TRIES = 3         # scripted restart presses before the general agent is
 RESTART_GAP_S = 1.0       # seconds between two of them
 SELF_CHECK_S_PER_CALL = 0.12   # a written policy must answer in this many seconds on average on the recorded scenes (the step is 0.2 s; the frame build is not counted)
 WAKE_COOLDOWN_S = 8.0     # least time between two wake events (a scrolling background must not wake it every step)
+MENU_WAITS_MAX = 4        # writes put off because no test frame shows a player; after this many the policy is written anyway (a game whose player the model cannot mark must not wait forever)
+MENU_RETRY_S = 8.0        # wait this long before asking again
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
@@ -179,6 +181,10 @@ CV2 = PA.cv2_for_policy()      # the limited OpenCV a policy may use (None when 
 
 class Lost(Exception):
     """The policy sees no player: the general agent plays this step."""
+
+
+class NotPlaying(Exception):
+    """The test frames show no player anywhere (menu, title screen): no policy is written yet, the general agent keeps going and the write is tried again later."""
 
 
 class Handoff(Exception):
@@ -444,7 +450,10 @@ def make_spec(trace, brief):
             continue
         if f is not None:
             frames.append(f); keep.append(i); raws.append(raw)
-    if len(frames) < 3 or not any(f["player"] for f in frames):
+    if len(frames) >= 3 and not any(f["player"] for f in frames):
+        log(f"[spec] no player on any of the {len(frames)} marked frames: the game has not started (menu or title screen)")
+        return {"menu": True}
+    if len(frames) < 3:
         log(f"[spec] only {len(frames)} frames could be marked, no test cases")
         return None
     plan = ""
@@ -493,7 +502,7 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         log("[observation] " + " | ".join(seen))
     except Exception as e:
         log(f"[observation failed] {repr(e)[:120]}")
-    spec = None
+    spec, menu = None, False
     if SPEC:
         try:
             game = FILES["game"]
@@ -503,7 +512,10 @@ def write_policy(text, image, trace, tries=3, end_image=None):
                 t_spec = time.time()
                 spec = make_spec(trace, text.split(chr(10) * 2)[0])
                 rec["spec_secs"] = round(time.time() - t_spec, 1)
-                SPEC_CACHE.update(game=game, t=time.time(), spec=spec)
+                if spec is not None and spec.get("menu"):
+                    menu, spec = True, None                       # not cached: the next write looks again
+                else:
+                    SPEC_CACHE.update(game=game, t=time.time(), spec=spec)
             if spec is not None:
                 text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "") \
                     + chr(10) * 2 + "TEST CASES: your policy is run on recorded frames and what it reports in scene.state['seen'] is compared with this (pixels; centre x, y and size w x h):" + chr(10) + SP.describe(spec["frames"]) \
@@ -512,6 +524,10 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         except Exception as e:
             spec = None
             log(f"[spec failed] {repr(e)[:160]}")
+    if menu and FILES.get("menu_waits", 0) < MENU_WAITS_MAX:
+        rec["seen"] = seen
+        end_record(rec, "not started: no player on any test frame")
+        raise NotPlaying("no player on any test frame")
     msg = text
     rec["seen"] = seen
     spec_record(rec, spec)
@@ -558,7 +574,7 @@ WRITES = {"n": 0, "system": False}
 
 
 def begin_record(image):
-    """One record per policy write (policy_writes.jsonl next to the log): what the model saw, the prompts, every reply and why it failed. For lab/policy_viewer.py."""
+    """One record per policy write (policy_writes.jsonl next to the log): what the model saw, the prompts, every reply and why it failed. For pages/2_Code_writing.py (streamlit run viewer_app.py)."""
     WRITES["n"] += 1
     rec = {"id": WRITES["n"], "game": FILES["game"], "el": FILES.get("el"), "kind": FILES.get("kind"), "t0": time.time(), "image": None, "seen": [], "spec": None, "tries": []}
     try:
@@ -650,6 +666,7 @@ class Agent:
         self.last_img = None                   # newest frame of the running attempt
         self.trace = []                        # recent scenes, used to self-check new policies
         self.errors = 0
+        self.retry_at = -1e9
         self.last_keys = []
         self.stats = {a: [] for a in ARMS}     # per arm: (survival seconds, planner score reading or None) per attempt
         self.duds = collections.Counter()      # attempts of an arm that could not be credited to it
@@ -917,6 +934,10 @@ class Agent:
                     self.candidate = (code, fn)                 # played for one attempt as a trial, then the best is kept
                 self.errors, self.fails = 0, 0
                 log(f"[new policy #{len(self.history) + 1}, accepted after {tries + 1} tries -> {getattr(self.files[code], 'name', 'not saved')}]\n{code}\n")
+            except NotPlaying:
+                FILES["menu_waits"] = FILES.get("menu_waits", 0) + 1
+                self.want_rewrite, self.retry_at = True, self.last_el + MENU_RETRY_S
+                log(f"[policy put off {FILES['menu_waits']}/{MENU_WAITS_MAX}] no player on the test frames: the game has not started, the general agent plays on")
             except Exception as e:
                 self.fails += 1
                 log(f"[policy rejected, {self.fails} in a row] {repr(e)[:200]}")
@@ -928,7 +949,7 @@ class Agent:
         key = info.get("game_id"), info.get("description")
         if key != self.key:
             self.reset_game(); self.key = key; self.want_rewrite = True
-            FILES["game"] = re.sub(r"[^A-Za-z0-9]+", "_", str(info.get("game_id") or "game"))[:30]; FILES["n"] = 0
+            FILES["game"] = re.sub(r"[^A-Za-z0-9]+", "_", str(info.get("game_id") or "game"))[:30]; FILES["n"] = 0; FILES["menu_waits"] = 0
         img = Image.open(io.BytesIO(obs.image)).convert("RGB")
         el = obs.elapsed_s
         self.last_el = el
@@ -950,7 +971,7 @@ class Agent:
                     and self.written_t is not None and el - self.written_t >= POLICY_EVERY_S and self.fails < 3):
                 self.want_rewrite = True                          # the periodic rewrite: from the current screen and the numbers of the running policy
                 self.periodic = True
-            if wants and self.want_rewrite and self.pending is None and self.candidate is None and el - self.alive_since >= SETTLE_S:
+            if wants and self.want_rewrite and self.pending is None and self.candidate is None and el - self.alive_since >= SETTLE_S and el >= self.retry_at:
                 self.want_rewrite = False
                 self.ask_kind = "first" if self.policy is None else "idle" if self.idle_asked else "periodic" if self.periodic else "after_death"
                 self.periodic, self.written_t = False, el

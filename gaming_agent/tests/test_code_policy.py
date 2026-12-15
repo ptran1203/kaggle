@@ -507,6 +507,30 @@ def test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them
         AC.SPEC_CACHE.update(game=None, spec=None)
 
 
+def test_no_policy_is_written_while_no_test_frame_shows_a_player_until_the_waits_run_out():
+    AC.FILES.update(game='fake_menu', n=0, menu_waits=0)
+    trace = _recorded()
+    asked = []
+    old = AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC
+    try:
+        AC.SPEC = True
+        AC.ask_model, AC.see_line = (lambda system, text, image: asked.append(text) or GOOD_SEEN), (lambda image, q: 'a title screen')
+        AC.ask_text = lambda system, q, image, n=200: "PLAYER: NONE\nHAZARDS: NONE\nTARGETS: NONE"
+        AC.SPEC_CACHE.update(game=None, spec=None)
+        try:
+            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=1)
+            raise AssertionError('a menu screen must not get a policy yet')
+        except AC.NotPlaying:
+            pass
+        assert not asked and AC.SPEC_CACHE['spec'] is None, 'the model must not be asked for code, and the menu answer is not cached'
+        AC.FILES['menu_waits'] = AC.MENU_WAITS_MAX                         # waited long enough: write from what there is
+        assert AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=1)[2] == 0 and asked
+    finally:
+        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC = old
+        AC.SPEC_CACHE.update(game=None, spec=None)
+        AC.FILES['menu_waits'] = 0
+
+
 def test_the_trace_keeps_recorded_pixels():
     agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
     _play(agent, info, None, n=12)
@@ -668,4 +692,5 @@ if __name__ == '__main__':
     test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm()
     test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs()
     test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them_is_not_used()
+    test_no_policy_is_written_while_no_test_frame_shows_a_player_until_the_waits_run_out()
     print('ok')

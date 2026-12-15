@@ -1,6 +1,6 @@
 """Streamlit page: the controller's code-writing history and which policy played which part of the game.
 
-    python -m streamlit run lab/policy_viewer.py          (from gaming_agent/)
+    streamlit run viewer_app.py        (from gaming_agent/), then open the page "Code writing" in the left menu
 
 Reads one run folder: steps.js, frames.zip, policies/*.py, policies/policy_writes.jsonl (written by agent_code.py; older runs lack it and show the policy files only).
 Tab 1: the score over game time, coloured by who played (which policy / the general agent) and when each policy was written; pick a stretch to see its code and frames.
