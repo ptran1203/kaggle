@@ -401,9 +401,12 @@ SPEC_Q = ("This is one frame of a browser game. {brief}\n"
           "PLAYER: x_min y_min x_max y_max   (or NONE on a menu, title, game-over or loading screen)\n"
           "HAZARDS: box; box; box   (or NONE)\n"
           "TARGETS: box; box; box   (or NONE)")
-PLAN_Q = ("This is one frame of a browser game. {brief}\n"
-          "Before any code is written, think about how to do well. Answer in 3 short lines: "
-          "GOAL: what earns score or keeps the run alive. AVOID: what ends it. PRESS: which keys or mouse actions to use and when.")
+PLAN_Q = ("These are {n} frames of one browser game, in time order, side by side. {brief}\n"
+          "Before any code is written, think about how to do well. Answer with:\n"
+          "GOAL: what earns score or keeps the run alive.\n"
+          "AVOID: what ends it.\n"
+          "STEPS: 3 to 5 numbered steps in order (how a run starts, the main loop, what to do after a game over).\n"
+          "PRESS: which keys or mouse actions to use and when.")
 SPEC_CACHE = {"game": None, "t": -1e9, "spec": None}
 
 
@@ -411,6 +414,15 @@ def _image_of(scn, width=640):
     a = scn["_small"].astype("uint8")
     im = Image.fromarray(a)
     return im.resize((width, max(1, round(width * a.shape[0] / a.shape[1]))))
+
+
+def _strip_of(scns, width=480):
+    """Several frames side by side in one picture (the model takes one image)."""
+    ims = [_image_of(c, width) for c in scns]
+    out = Image.new("RGB", (width * len(ims), max(i.height for i in ims)))
+    for k, im in enumerate(ims):
+        out.paste(im, (k * width, 0))
+    return out
 
 
 def make_spec(trace, brief):
@@ -436,7 +448,8 @@ def make_spec(trace, brief):
         return None
     plan = ""
     try:
-        plan = ask_text(sysm, PLAN_Q.format(brief=brief), _image_of(window[keep[-1]]), 140)
+        pick = sorted({keep[0], keep[len(keep) // 2], keep[-1]})
+        plan = ask_text(sysm, PLAN_Q.format(brief=brief, n=len(pick)), _strip_of([window[i] for i in pick]), 260)
     except Exception as e:
         log(f"[spec plan failed] {repr(e)[:100]}")
     return {"window": window, "idx": keep, "frames": frames, "plan": plan}
