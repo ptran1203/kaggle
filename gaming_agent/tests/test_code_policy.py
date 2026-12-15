@@ -5,6 +5,7 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("GGA_SPEC", "0")   # the review-loop tests below are for the older review; the test cases have their own test
 os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
 import test_loop  # noqa: F401  (sets up the import paths, the fake harness package and the env)
 from PIL import Image
@@ -452,6 +453,58 @@ def test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_dr
         AC.ask_model, AC.see_line, AC.review_line, AC.REVIEW = old
 
 
+def test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them_is_not_used():
+    import shutil
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    AC.FILES.update(game='fake_spec', n=0)
+    trace = _recorded()
+    W, H = trace[0]['w'], trace[0]['h']
+    truth = AC.perception_run(AC.compile_policy(GOOD_SEEN), trace)
+    idx = sorted({round(i * (len(trace) - 1) / (AC.SPEC_FRAMES - 1)) for i in range(AC.SPEC_FRAMES)})
+
+    def pct(b):
+        return f"{100 * (b[0] - b[2] / 2) / W:.1f} {100 * (b[1] - b[3] / 2) / H:.1f} {100 * (b[0] + b[2] / 2) / W:.1f} {100 * (b[1] + b[3] / 2) / H:.1f}"
+
+    def marks(shift=0.0):
+        calls = []
+        for i in idx:
+            pl, haz, tar = truth[i][1]
+            moved = (pl[0] + shift * W, pl[1], pl[2], pl[3])
+            calls.append("PLAYER: " + pct(moved) + "\nHAZARDS: NONE\nTARGETS: " + ("; ".join(pct(t) for t in tar) or "NONE"))
+        return calls
+    systems, texts = [], []
+
+    def ask(system, text, image):
+        systems.append(system); texts.append(text)
+        return replies.pop(0)
+    old = AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC
+    try:
+        AC.SPEC = True
+        AC.ask_model, AC.see_line = ask, (lambda image, q: 'a line')
+        said = marks() + ["GOAL: stay alive. AVOID: red. PRESS: arrows."]
+        AC.ask_text = lambda system, q, image, n=200: said.pop(0)
+        AC.SPEC_CACHE.update(game=None, spec=None)
+        replies = [GOOD_SEEN]
+        code, fn, tries = AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=2)
+        assert tries == 0 and "TEST CASES" in texts[0] and "PLAN" in texts[0] and "stay alive" in texts[0] and "scene.state['seen']" in systems[0], texts[0][-700:]
+        said = marks(0.5) + ["GOAL: x"]                                   # the marks put the player half a screen away from where the policy finds it
+        AC.SPEC_CACHE.update(game=None, spec=None)
+        replies, texts[:] = [GOOD_SEEN, GOOD_SEEN], []
+        try:
+            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=2)
+            raise AssertionError('a policy that misses the test cases must not be used')
+        except ValueError as e:
+            assert 'player box is on the real player' in str(e), str(e)
+        assert 'player box is on the real player' in texts[1], 'the second try is told which frames were missed'
+        AC.ask_text = lambda system, q, image, n=200: "nonsense"          # the marks cannot be read: no test cases, the older path
+        AC.SPEC_CACHE.update(game=None, spec=None)
+        replies = [GOOD_SEEN]
+        assert AC.write_policy('brief', Image.new('RGB', (64, 64)), trace, tries=1)[2] == 0
+    finally:
+        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC = old
+        AC.SPEC_CACHE.update(game=None, spec=None)
+
+
 def test_the_trace_keeps_recorded_pixels():
     agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
     _play(agent, info, None, n=12)
@@ -612,4 +665,5 @@ if __name__ == '__main__':
     test_with_flash_next_every_model_call_of_the_controller_goes_through_the_backend_not_the_llama_server()
     test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm()
     test_by_default_the_writer_gets_no_blob_list_and_the_policy_sees_no_blobs()
+    test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them_is_not_used()
     print('ok')

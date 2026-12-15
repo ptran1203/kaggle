@@ -44,7 +44,7 @@ def _hit(expected, boxes, screen_w):
     return any(_near(b, expected, screen_w) for b in boxes)
 
 
-def grade(frames, seens, screen_w):
+def grade(frames, seens, screen_w, strict_none=True):
     """frames: the spec frames; seens: for each one, the policy's (player, hazards, targets) or None. Returns (numbers dict, problem sentence or None)."""
     pl_n = pl_ok = ob_n = ob_ok = 0
     junk, wrong_none, notes = 0, 0, []
@@ -52,7 +52,7 @@ def grade(frames, seens, screen_w):
         pl, haz, tar = s if s else (None, [], [])
         exp_pl = f.get("player")
         if exp_pl is None:
-            if pl is not None:
+            if pl is not None and strict_none:
                 wrong_none += 1
                 notes.append(f"frame {k}: there is no player on this screen but the policy boxed one at ({pl[0]:.0f}, {pl[1]:.0f})")
         else:
@@ -88,3 +88,47 @@ def grade(frames, seens, screen_w):
     if not bad:
         return nums, None
     return nums, "; ".join(bad) + ". " + " | ".join(notes[:4])
+
+
+import re
+
+_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _boxes(text, w, h):
+    """'10 20 30 40; 50 60 70 80' (percent x_min y_min x_max y_max of the picture) -> [[cx, cy, bw, bh]] in pixels. Anything that is not a sane box is dropped."""
+    nums = [float(v) for v in _NUM.findall(text or "")]
+    out = []
+    for i in range(0, len(nums) - 3, 4):
+        x0, y0, x1, y1 = nums[i:i + 4]
+        if 0 <= x0 < x1 <= 100 and 0 <= y0 < y1 <= 100:
+            out.append([(x0 + x1) / 2 * w / 100, (y0 + y1) / 2 * h / 100, (x1 - x0) * w / 100, (y1 - y0) * h / 100])
+    return out
+
+
+def parse_annotation(reply, w, h):
+    """The model's answer 'PLAYER: x0 y0 x1 y1 | NONE / HAZARDS: ...; ... / TARGETS: ...' -> a spec frame {'player', 'hazards', 'targets'} in pixels, or None when there is no PLAYER line."""
+    lines = {}
+    for ln in (reply or "").splitlines():
+        m = re.match(r"\s*\**\s*(PLAYER|HAZARDS?|TARGETS?)\s*\**\s*:\s*(.*)", ln, re.I)
+        if m:
+            lines[m.group(1).upper()[:3]] = m.group(2)
+    if "PLA" not in lines:
+        return None
+    pl = _boxes(lines["PLA"], w, h)
+    if not pl and not re.search(r"none|no player|not visible|n/a", lines["PLA"], re.I):
+        return None                                   # a PLAYER line with neither a box nor NONE: not understood
+    return {"player": pl[0] if pl else None, "hazards": _boxes(lines.get("HAZ", ""), w, h)[:30], "targets": _boxes(lines.get("TAR", ""), w, h)[:30]}
+
+
+def describe(frames, limit=8):
+    """The spec as text for the policy writer: what each test frame shows, in pixels."""
+    out = []
+    for k, f in enumerate(frames, 1):
+        def one(b):
+            return f"({b[0]:.0f}, {b[1]:.0f}) {b[2]:.0f}x{b[3]:.0f}"
+        pl = f.get("player")
+        out.append(f"  frame {k}: player " + (one(pl) if pl else "none on this screen")
+                   + "; hazards " + ("; ".join(one(b) for b in f.get("hazards", [])[:limit]) or "none")
+                   + "; targets " + ("; ".join(one(b) for b in f.get("targets", [])[:limit]) or "none"))
+    return "\n".join(out)

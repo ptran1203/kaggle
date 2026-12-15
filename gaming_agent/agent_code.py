@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from lv import spec as SP  # noqa: E402
 from lv.spec import seen_of, _item  # noqa: E402,F401  (what a policy says it sees: scene.state["seen"] -> boxes; also the perception test cases)
 from agent_lv import Agent as BaseAgent  # noqa: E402  (general agent: starts games, handles menus)
 from gga.protocol import Action  # noqa: E402
@@ -36,6 +37,9 @@ POLICY_TOKENS_MAX = int(os.environ.get("GGA_POLICY_TOKENS_MAX", 4800))  # a repl
 IDLE_MAX = 0.8            # a policy that presses nothing in this share of its steps (after IDLE_MIN_STEPS) is rewritten during the attempt
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
+SPEC = os.environ.get("GGA_SPEC", "1") == "1"   # perception test cases: the model marks the player, hazards and targets on a few recorded frames and writes a plan BEFORE the code; a new policy must find them there (lv/spec.py) or it is not used
+SPEC_FRAMES = 5           # how many recorded frames are marked
+SPEC_KEEP_S = 90          # the test cases are reused by the periodic rewrites for this long (seconds), then made again from the current screens
 BLOBS = os.environ.get("GGA_CODE_BLOBS", "0") == "1"   # 0 (default): the writer gets no colour-word blob list and scene.blobs is empty: it must find things by pixels (masks, cv2, scene.blobs_from, moving_blobs); 1: the old blob list
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 FLASH = os.environ.get("GGA_BACKEND") == "flashnext"   # the model is Flash-Next on SGLang (OpenAI-style API through MANAGER.generate): there is no llama-server /completion to call
@@ -375,6 +379,80 @@ def review_line(sheet):
     return r["content"].strip()
 
 
+def ask_text(system, question, image, n=200):
+    """A few lines from the model about one frame (the answer may have several lines)."""
+    if FLASH:
+        return flash_text(system, question, image, n)
+    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
+    import base64
+    b64 = base64.b64encode(buf.getvalue()).decode()
+    t0 = time.time()
+    prefix = action_prefix(system, question, MANAGER.marker, 1, lead="")
+    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
+                                        n_predict=n, cache_prompt=False, stop=STOPS), timeout=120)
+    TIMINGS["spec"].append(time.time() - t0)
+    return r["content"].strip()
+
+
+SPEC_Q = ("This is one frame of a browser game. {brief}\n"
+          "Mark what you see with boxes written as percentages of the picture: x_min y_min x_max y_max (0 to 100; x from the left edge, y from the top edge). "
+          "The PLAYER is the one object the user controls. HAZARDS are things that hurt it or end the run. TARGETS are things to reach, collect or destroy. "
+          "Do not mark text, the score, life icons, buttons or the background. Answer in exactly three lines:\n"
+          "PLAYER: x_min y_min x_max y_max   (or NONE on a menu, title, game-over or loading screen)\n"
+          "HAZARDS: box; box; box   (or NONE)\n"
+          "TARGETS: box; box; box   (or NONE)")
+PLAN_Q = ("This is one frame of a browser game. {brief}\n"
+          "Before any code is written, think about how to do well. Answer in 3 short lines: "
+          "GOAL: what earns score or keeps the run alive. AVOID: what ends it. PRESS: which keys or mouse actions to use and when.")
+SPEC_CACHE = {"game": None, "t": -1e9, "spec": None}
+
+
+def _image_of(scn, width=640):
+    a = scn["_small"].astype("uint8")
+    im = Image.fromarray(a)
+    return im.resize((width, max(1, round(width * a.shape[0] / a.shape[1]))))
+
+
+def make_spec(trace, brief):
+    """Test cases from recorded scenes: the model marks the player, hazards and targets on SPEC_FRAMES of the last 40 scenes and says how to play. None when too few frames could be marked.
+    Returns {'window': scenes, 'idx': their positions in it, 'frames': boxes in pixels, 'plan': text}."""
+    window = [c for c in trace[-40:] if c.get("_small") is not None]
+    if len(window) < SPEC_FRAMES:
+        return None
+    idx = sorted({round(i * (len(window) - 1) / (SPEC_FRAMES - 1)) for i in range(SPEC_FRAMES)})
+    sysm = "You look at game screenshots and answer exactly in the format you are asked for."
+    frames, keep = [], []
+    for i in idx:
+        scn = window[i]
+        try:
+            f = SP.parse_annotation(ask_text(sysm, SPEC_Q.format(brief=brief), _image_of(scn), 160), scn["w"], scn["h"])
+        except Exception as e:
+            log(f"[spec frame failed] {repr(e)[:100]}")
+            continue
+        if f is not None:
+            frames.append(f); keep.append(i)
+    if len(frames) < 3 or not any(f["player"] for f in frames):
+        log(f"[spec] only {len(frames)} frames could be marked, no test cases")
+        return None
+    plan = ""
+    try:
+        plan = ask_text(sysm, PLAN_Q.format(brief=brief), _image_of(window[keep[-1]]), 140)
+    except Exception as e:
+        log(f"[spec plan failed] {repr(e)[:100]}")
+    return {"window": window, "idx": keep, "frames": frames, "plan": plan}
+
+
+def spec_problem(fn, spec):
+    """Run the policy over the recorded window like the live agent and grade the boxes it reports on the marked frames: a sentence about what is wrong, or None."""
+    runs = perception_run(fn, spec["window"])
+    problem = perception_numbers(runs)
+    if problem is not None:
+        return problem
+    seens = [runs[i][1] for i in spec["idx"]]
+    _, bad = SP.grade(spec["frames"], seens, spec["window"][0]["w"], strict_none=False)
+    return bad
+
+
 def review_policy(fn, trace):
     """The perception review of a policy that passed the self-check: (problem sentence or None, the drawn sheet or None)."""
     runs = perception_run(fn, trace)
@@ -399,14 +477,33 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         log("[observation] " + " | ".join(seen))
     except Exception as e:
         log(f"[observation failed] {repr(e)[:120]}")
+    spec = None
+    if SPEC:
+        try:
+            game = FILES["game"]
+            if SPEC_CACHE["game"] == game and SPEC_CACHE["spec"] is not None and time.time() - SPEC_CACHE["t"] < SPEC_KEEP_S:
+                spec = SPEC_CACHE["spec"]
+            else:
+                spec = make_spec(trace, text.split(chr(10) * 2)[0])
+                SPEC_CACHE.update(game=game, t=time.time(), spec=spec)
+            if spec is not None:
+                text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "") \
+                    + chr(10) * 2 + "TEST CASES: your policy is run on recorded frames and what it reports in scene.state['seen'] is compared with this (pixels; centre x, y and size w x h):" + chr(10) + SP.describe(spec["frames"]) \
+                    + chr(10) + "It must box the player in the frames that have one and box most hazards and targets. The marks come from a quick look and may be a little off: aim for the real objects."
+                log("[spec] " + SP.describe(spec["frames"]).replace(chr(10), " | ")[:600])
+        except Exception as e:
+            spec = None
+            log(f"[spec failed] {repr(e)[:160]}")
     msg = text
     for i in range(tries):
-        code = ask_model(SYSTEM + (SEEN_TEXT if REVIEW else ""), msg, image)
+        code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, image)
         soft = False
         try:
             fn = compile_policy(code)
             problem = self_check(fn, trace, i == 0)
-            if problem is None and REVIEW:
+            if problem is None and spec is not None:
+                problem = spec_problem(fn, spec)
+            elif problem is None and REVIEW:
                 problem, sheet = review_policy(fn, trace)
                 soft = problem is not None
                 if sheet is not None:
