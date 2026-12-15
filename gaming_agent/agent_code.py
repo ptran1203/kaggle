@@ -145,9 +145,23 @@ player = what your keys or mouse move; hazards = what hurts you or ends the run;
 Before the policy is used it is run on recorded screenshots, these boxes are drawn on four of them (cyan = player, red = hazards, yellow = targets) and checked; wrong boxes send it back to you.
 Decide what the player is first (it is one object that stays on the screen and moves when you press keys); never pick a background band, a panel, text or a life icon."""
 
+def _imgs(image):
+    """One picture or a list of pictures -> a list: pictures are always sent one by one (never stitched into one image)."""
+    return list(image) if isinstance(image, (list, tuple)) else [image]
+
+
+def _b64s(images):
+    import base64
+    out = []
+    for im in images:
+        buf = io.BytesIO(); im.save(buf, "JPEG", quality=85)
+        out.append(base64.b64encode(buf.getvalue()).decode())
+    return out
+
+
 def flash_text(system, text, image, max_new):
     """The same question through the active backend's generate() (Flash-Next): the reply without a leading SEE: / STATE: / VERDICT: label. Helper mode: a slow reply never stops the run."""
-    out = MANAGER.generate(system, [image], text, "", max_new, "judge")
+    out = MANAGER.generate(system, _imgs(image), text, "", max_new, "judge")
     return re.sub(r"^\s*(SEE|STATE|VERDICT)\s*:\s*", "", out or "").strip()
 
 
@@ -205,14 +219,6 @@ def screen_line(image):
     return "KIND: " + r["content"].strip()
 
 
-def _pair(a, b, width=560):
-    """Two pictures side by side in one image (the model takes one image)."""
-    ims = [im.convert("RGB").resize((width, max(1, round(width * im.height / im.width)))) for im in (a, b)]
-    out = Image.new("RGB", (2 * width, max(i.height for i in ims)))
-    out.paste(ims[0], (0, 0)); out.paste(ims[1], (width, 0))
-    return out
-
-
 def restart_key(start):
     """The key the coach's START line says to press (Space, Enter or a capital letter like R), else None (a click or anything else: the general agent does it)."""
     s = str(start or "")
@@ -258,20 +264,18 @@ def compile_policy(code):
 def ask_model(system, text, image):
     if FLASH:                                            # Flash-Next answers a chat message: take the code out of its reply (fenced or not)
         t0 = time.time()
-        out = MANAGER.generate(system, [image], text, "", POLICY_TOKENS, "judge") or ""
+        out = MANAGER.generate(system, _imgs(image), text, "", POLICY_TOKENS, "judge") or ""
         TIMINGS["policy"].append(time.time() - t0)
         m = re.search(r"```(?:python)?\s*\n(.*?)(?:```|\Z)", out, re.S)
         body = m.group(1) if m else out
         i = body.find("def policy")
         return body[i:].rstrip() if i >= 0 else "def policy(scene):" + chr(10) + body.rstrip()
-    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
-    import base64
-    b64 = base64.b64encode(buf.getvalue()).decode()
+    b64s = _b64s(_imgs(image))
     t0 = time.time()
-    prefix = action_prefix(system, text, MANAGER.marker, 1, lead="```python\ndef policy(scene):\n")
+    prefix = action_prefix(system, text, MANAGER.marker, len(b64s), lead="```python\ndef policy(scene):\n")
     budget = POLICY_TOKENS
     while True:
-        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0.2,
+        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=b64s), temperature=0.2,
                                             n_predict=budget, cache_prompt=False, stop=["```"] + STOPS), timeout=240)
         if r.get("stop_type") != "limit" or budget >= POLICY_TOKENS_MAX:      # a reply cut by the budget is not code: ask again with more room
             break
@@ -433,15 +437,13 @@ def review_line(sheet):
 
 
 def ask_text(system, question, image, n=200):
-    """A few lines from the model about one frame (the answer may have several lines)."""
+    """A few lines from the model about one frame or a few frames sent as separate pictures (the answer may have several lines)."""
     if FLASH:
         return flash_text(system, question, image, n)
-    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
-    import base64
-    b64 = base64.b64encode(buf.getvalue()).decode()
+    b64s = _b64s(_imgs(image))
     t0 = time.time()
-    prefix = action_prefix(system, question, MANAGER.marker, 1, lead="")
-    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
+    prefix = action_prefix(system, question, MANAGER.marker, len(b64s), lead="")
+    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=b64s), temperature=0, top_k=1,
                                         n_predict=n, cache_prompt=False, stop=STOPS), timeout=120)
     TIMINGS["spec"].append(time.time() - t0)
     return r["content"].strip()
@@ -454,7 +456,7 @@ SPEC_Q = ("This is one frame of a browser game. {brief}\n"
           "PLAYER: x_min y_min x_max y_max   (or NONE on a menu, title, game-over or loading screen)\n"
           "HAZARDS: box; box; box   (or NONE)\n"
           "TARGETS: box; box; box   (or NONE)")
-PLAN_Q = ("These are {n} frames of one browser game, in time order, side by side. {brief}\n"
+PLAN_Q = ("These are {n} frames of one browser game, in time order. {brief}\n"
           "Before any code is written, think about how to do well. Answer with:\n"
           "GOAL: what earns score or keeps the run alive.\n"
           "AVOID: what ends it.\n"
@@ -467,15 +469,6 @@ def _image_of(scn, width=640):
     a = scn["_small"].astype("uint8")
     im = Image.fromarray(a)
     return im.resize((width, max(1, round(width * a.shape[0] / a.shape[1]))))
-
-
-def _strip_of(scns, width=480):
-    """Several frames side by side in one picture (the model takes one image)."""
-    ims = [_image_of(c, width) for c in scns]
-    out = Image.new("RGB", (width * len(ims), max(i.height for i in ims)))
-    for k, im in enumerate(ims):
-        out.paste(im, (k * width, 0))
-    return out
 
 
 def make_spec(trace, brief):
@@ -506,7 +499,7 @@ def make_spec(trace, brief):
     plan = ""
     pick = sorted({keep[0], keep[len(keep) // 2], keep[-1]})
     try:
-        plan = ask_text(sysm, PLAN_Q.format(brief=brief, n=len(pick)), _strip_of([window[i] for i in pick]), 260)
+        plan = ask_text(sysm, PLAN_Q.format(brief=brief, n=len(pick)), [_image_of(window[i]) for i in pick], 260)
     except Exception as e:
         log(f"[spec plan failed] {repr(e)[:100]}")
     return {"window": window, "idx": keep, "frames": frames, "plan": plan, "raws": raws, "plan_prompt": PLAN_Q.format(brief=brief, n=len(pick))}
@@ -577,12 +570,13 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         end_record(rec, "not started: no player on any test frame")
         raise NotPlaying("no player on any test frame")
     rs = FILES.get("restart")
+    pics = [image]
     if rs:
-        image = _pair(image, rs["thumb"])
+        pics.append(rs["thumb"])                                      # a second picture, sent as its own image
         pos = f" The button is near ({rs['button_px'][0]:.0f}, {rs['button_px'][1]:.0f}) of a {rs['w']}x{rs['h']} screen (a rough guess)." if rs.get("button_px") else ""
-        text += (chr(10) * 2 + f"The picture has two parts. LEFT: the screen now. RIGHT: a {rs['kind']} screen seen at {rs['t']:.0f} s ({rs['note']}), where the game is not being played.{pos} "
-                 "When the policy sees a screen like the RIGHT one it must click the button that continues or restarts the game: return ['Mouse'], (x, y) with x, y found in the pixels "
-                 "(a template cut from the button, or its colour), not a guessed position. On screens like the LEFT one it plays as before.")
+        text += (chr(10) * 2 + f"There are two pictures. Picture 1: the screen now. Picture 2: a {rs['kind']} screen seen at {rs['t']:.0f} s ({rs['note']}), where the game is not being played.{pos} "
+                 "When the policy sees a screen like picture 2 it must click the button that continues or restarts the game: return ['Mouse'], (x, y) with x, y found in the pixels "
+                 "(a template cut from the button, or its colour), not a guessed position. On screens like picture 1 it plays as before.")
         rec["restart"] = {k: rs[k] for k in ("kind", "t", "note", "image") if k in rs}
     msg = text
     rec["seen"] = seen
@@ -590,7 +584,7 @@ def write_policy(text, image, trace, tries=3, end_image=None):
     best = None
     for i in range(tries):
         t_try = time.time()
-        code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, image)
+        code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, pics if len(pics) > 1 else image)
         tr = {"prompt": msg, "reply": code, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
         rec["tries"].append(tr)
         soft = False

@@ -575,10 +575,15 @@ def test_the_screen_ledger_is_one_background_job_at_a_time_and_the_writer_is_sho
             AC.ask_model, AC.see_line = (lambda system, text, image: texts.append(text) or images.append(image) or GOOD_SEEN), (lambda image, q: 'a line')
             AC.FILES['restart'] = rs
             AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
+            assert "Picture 2: a death screen" in texts[0] and "game over" in texts[0] and "(320, 240)" in texts[0], texts[0][-500:]
+            assert isinstance(images[0], list) and [im.size for im in images[0]][0] == (320, 200) and images[0][1].size[0] <= 640, 'two separate pictures, the first one at its own size'
+            AC.FILES['restart'] = None
+            texts.clear(); images.clear()
+            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
+            assert not isinstance(images[0], list), 'without a restart screen the writer gets the one picture as before'
         finally:
             AC.ask_model, AC.see_line, AC.SPEC = old_ask
             AC.FILES['restart'] = None
-        assert "RIGHT: a death screen" in texts[0] and "game over" in texts[0] and "(320, 240)" in texts[0] and images[0].size[0] == 2 * 560, texts[0][-500:]
     finally:
         AC.SCREENS, AC.screen_line = old
 

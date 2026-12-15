@@ -20,7 +20,7 @@ def test_the_progress_line_shows_decisions_per_second_by_mode():
     (d / "live.json").write_text(json.dumps({"t": 90.0, "ticks": 419, "decisions": 215, "modes": {"code": 180, "act": 35}}))
     assert exp_run.live_stats(d) == ", 215 decisions (2.4/s; code 180, act 35)", exp_run.live_stats(d)
     (d / "live.json").write_text(json.dumps({"t": 120.0, "ticks": 575, "decisions": 79, "modes": {"act": 54, "code": 25}, "best": 190.0}))
-    assert exp_run.live_stats(d) == ", 79 decisions (0.7/s; act 54, code 25), best score so far 190", exp_run.live_stats(d)
+    assert exp_run.live_stats(d) == ", 79 decisions (0.7/s; act 54, code 25), best score 190", exp_run.live_stats(d)
     (d / "live.json").write_text(json.dumps({"t": 30.0, "ticks": 1, "decisions": 0, "modes": {}, "best": None}))
     assert exp_run.live_stats(d) == ", 0 decisions (0.0/s)", 'no score read yet: nothing printed'
     (d / "live.json").write_text("{broken")
