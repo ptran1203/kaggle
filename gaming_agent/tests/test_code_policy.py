@@ -5,6 +5,7 @@ import sys
 import types
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+os.environ.setdefault("GGA_COMMIT_S", "0")   # the commit window has its own test; the wake tests below play from the first step
 os.environ.setdefault("GGA_SCREENS", "0")   # the screen ledger calls the model in the background; its own test turns it on with a fake
 os.environ.setdefault("GGA_SPEC", "0")   # the review-loop tests below are for the older review; the test cases have their own test
 os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
@@ -198,6 +199,22 @@ def test_a_scene_change_gives_the_screen_to_the_general_agent_for_a_while_and_as
         assert '[wake] scene change' in AC.LOG.read_text()
     finally:
         AC.write_policy, AC.WAKE = old
+
+
+def test_a_policy_keeps_the_screen_for_the_commit_window_and_loses_it_to_a_scene_change_after_it():
+    agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+    old = AC.write_policy, AC.WAKE, AC.COMMIT_S
+    AC.write_policy, AC.WAKE, AC.COMMIT_S = fake, True, 30.0
+    try:
+        played = _play(agent, info, None, n=70, white_at={30})              # a scene change 6 s into the window
+        assert not agent.wakes, dict(agent.wakes)
+        assert ['Enter'] not in played[31:60] and played[60] == ['ArrowRight'], 'the policy keeps playing through the scene change'
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        AC.write_policy = fake
+        played = _play(agent, info, None, n=230, white_at={200})            # 40 s in: the window is over
+        assert agent.wakes.get('scene change') == 1, dict(agent.wakes)
+    finally:
+        AC.write_policy, AC.WAKE, AC.COMMIT_S = old
 
 
 def test_a_policy_that_returns_handoff_wakes_the_model_with_its_reason():
@@ -729,4 +746,5 @@ if __name__ == '__main__':
     test_the_test_cases_are_marked_before_the_code_and_a_policy_that_misses_them_is_not_used()
     test_no_policy_is_written_while_no_test_frame_shows_a_player_until_the_waits_run_out()
     test_the_screen_ledger_is_one_background_job_at_a_time_and_the_writer_is_shown_the_restart_screen()
+    test_a_policy_keeps_the_screen_for_the_commit_window_and_loses_it_to_a_scene_change_after_it()
     print('ok')

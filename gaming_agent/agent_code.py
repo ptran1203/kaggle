@@ -49,6 +49,7 @@ WATCH_EVERY_S = float(os.environ.get("GGA_WATCH_EVERY", 15))   # seconds between
 SCREENS = os.environ.get("GGA_SCREENS", "1") == "1"   # a background call sorts the screen (playing / menu / death / settings / dialog) into screens.jsonl; the policy writer is shown the newest screen that needs a restart
 SCREEN_EVERY_S = float(os.environ.get("GGA_SCREEN_EVERY", 4))   # seconds between two looks (sooner when the screen changes a lot); one job at a time, a busy helper skips it
 WATCH_BACK_S = 5.0        # seconds between two looks while the general agent holds the screen because of the watchdog
+COMMIT_S = float(os.environ.get("GGA_COMMIT_S", 30))   # a policy that has started playing keeps the screen this long (game seconds): no wake event, no lost-player gate, no watchdog hand-over (0 = off). The attempt ending, a policy error and the idle rewrite still apply
 LOST_STEPS = 10           # with GGA_REVIEW: this many steps in a row without a player box (2 s) and the general agent plays instead of the policy (a menu, a game-over screen, a cutscene)
 FOUND_STEPS = 3           # ... and the policy plays again after this many steps with the player in view
 WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
@@ -742,6 +743,7 @@ class Agent:
         self.frames, self.prev_frames = collections.deque(maxlen=4), []
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.watch_t, self.watch_off, self.cmds = -1e9, False, collections.deque(maxlen=8)      # watchdog: time of the last look, whether the general agent holds the screen because it said stuck, the last inputs played
+        self.commit_from = None                # game time the playing policy started its commit window
         self.lost, self.found, self.ctl_off = 0, 0, False      # steps without / with the player in view, and whether the general agent has the screen for that reason
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
@@ -764,11 +766,15 @@ class Agent:
             log(f"[controller] {'on' if ok else 'off'}: coach says THREAT {str(gm.get('THREAT'))[:60]!r}, pace {pace}")
         return ok
 
+    def committed(self, el):
+        """Inside the commit window: the policy that is playing has not had COMMIT_S seconds yet, so suspicion alone must not take the screen from it."""
+        return COMMIT_S > 0 and self.commit_from is not None and el - self.commit_from < COMMIT_S
+
     def wake(self, reason, el):
         """A wake event: the general agent plays for WAKE_HOLD_S and the policy is rewritten from this screen (the request carries the reason). False when it is off, no policy plays, or one just happened."""
         kind = reason.split(":")[0]
         cool = WAKE_COOLDOWN_S * (2 ** min(3, self.wakes[kind])) if kind.startswith("the policy asked") else WAKE_COOLDOWN_S      # a policy that keeps asking for help is not fixed by being asked again at once
-        if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < cool:
+        if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < cool or self.committed(el):
             return False
         hold = WAKE_HANDOFF_HOLD_S if kind.startswith("the policy asked") else WAKE_HOLD_S
         self.wake_last, self.wake_until, self.wake_reason = el, el + hold, reason
@@ -878,6 +884,7 @@ class Agent:
 
     def start_attempt(self):
         self.lost, self.found, self.ctl_off = 0, 0, False
+        self.commit_from = None
         self.arm = self.pick_arm()
         self.used_policy = False
         self.ops = collections.Counter()
@@ -1094,10 +1101,10 @@ class Agent:
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
             return a
-        if WATCHDOG and alive and self.arm == "code" and self.policy is not None and el - self.watch_t >= (WATCH_BACK_S if self.watch_off else WATCH_EVERY_S):
+        if WATCHDOG and alive and self.arm == "code" and self.policy is not None and not self.committed(el) and el - self.watch_t >= (WATCH_BACK_S if self.watch_off else WATCH_EVERY_S):
             self.watch_t = el
             self._watch(img, el)
-        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and not self.watch_off and self.eligible():
+        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and (not self.watch_off or self.committed(el)) and self.eligible():
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
@@ -1113,7 +1120,9 @@ class Agent:
                         self.lost, self.found = self.lost + 1, 0
                     else:
                         self.lost, self.found = 0, self.found + 1
-                    if not self.ctl_off and self.lost >= LOST_STEPS:
+                    if self.ctl_off and self.committed(el):
+                        self.ctl_off = False
+                    if not self.ctl_off and self.lost >= LOST_STEPS and not self.committed(el):
                         self.ctl_off = True
                         log(f"[controller] no player in view for {LOST_STEPS} steps at {el:.0f} s: the general agent plays until the policy sees it again")
                     elif self.ctl_off and self.found >= FOUND_STEPS:
@@ -1124,6 +1133,8 @@ class Agent:
                 keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.last_keys = keys
                 self.used_policy = True
+                if self.ledger_of is not self.policy or self.commit_from is None:
+                    self.commit_from = el                                   # a policy starts its commit window at its first step
                 if self.ledger_of is not self.policy:                       # a different policy: its own ledger
                     self.pol_recent.clear(); self.ledger_of = self.policy
                     self.pstate.clear()
