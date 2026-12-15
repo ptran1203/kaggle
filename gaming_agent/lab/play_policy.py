@@ -23,7 +23,7 @@ S = S1 if os.environ.get("GGA_SCENE", "2") == "1" else S2          # the blob fi
 
 SAFE = {k: getattr(__builtins__, k) if not isinstance(__builtins__, dict) else __builtins__[k]
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round", "list", "dict", "tuple",
-                  "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow")}
+                  "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "ZeroDivisionError", "AttributeError")}
 KEYS_OK = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter", "Shift", "Control"} | set("abcdefghijklmnopqrstuvwxyz")
 MOUSE = {"Mouse": "left", "RightMouse": "right"}
 CANON = {k.lower(): k for k in sorted(KEYS_OK) + sorted(MOUSE)}
@@ -114,8 +114,9 @@ class Agent:
             try:
                 past = list(self.frames)
                 self.frames.append(view)
-                out = self.fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda v=view: np.asarray(v, dtype=np.uint8), state=self.state,
-                                              past=lambda k, fr=past: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None))
+                sc_ = PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda v=view: np.asarray(v, dtype=np.uint8), state=self.state,
+                                     past=lambda k, fr=past: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None)
+                out = self.fn(PA.PixelView(sc_) if os.environ.get("GGA_CODE_API", "pixels") == "pixels" else sc_)
                 if out == "handoff" or (isinstance(out, tuple) and len(out) == 2 and out[0] == "handoff"):
                     self.handoffs = getattr(self, "handoffs", 0) + 1       # the live controller would give the screen to the general agent; here: press nothing
                     if self.handoffs in (1, 100):
@@ -123,6 +124,11 @@ class Agent:
                     out = []
                 keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.steps += 1
+                if os.environ.get("GGA_SEEN_LOG"):                       # what the policy reported seeing (scene.state['seen']) and pressed, one line per step: for the video with boxes
+                    import json
+                    sn = self.state.get("seen")
+                    with (Path(os.environ.get("GGA_LOGDIR", ".")) / "seen.jsonl").open("a", encoding="utf8") as f:
+                        f.write(json.dumps({"el": round(el, 2), "w": scn["w"], "h": scn["h"], "seen": sn if isinstance(sn, dict) else None, "keys": keys, "buttons": buttons, "aim": aim}, default=lambda o: float(o) if hasattr(o, "__float__") else str(o)) + "\n")
                 if os.environ.get("GGA_TRACE") and self.steps <= 120:                  # what the policy saw and pressed, and the frame it saw (every 6th step)
                     d = Path(os.environ.get("GGA_LOGDIR", ".")) / "trace"; d.mkdir(exist_ok=True)
                     top = sorted(scn["blobs"], key=lambda b: -b["area"])[:6]

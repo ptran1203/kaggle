@@ -38,6 +38,8 @@ IDLE_MAX = 0.8            # a policy that presses nothing in this share of its s
 IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 SPEC = os.environ.get("GGA_SPEC", "1") == "1"   # perception test cases: the model marks the player, hazards and targets on a few recorded frames and writes a plan BEFORE the code; a new policy must find them there (lv/spec.py) or it is not used
+PIXELS = os.environ.get("GGA_CODE_API", "pixels") == "pixels"   # pixels (default): the policy gets only the picture (scene.rgb, small, past_rgb, diff, color_at, color_mask, centroid) and numpy / cv2: no blobs, tracking, lead, coming, templates, background or palette helpers (they stay in lv/policy_api.py, hidden); full: all of them
+SPEC_TESTS = os.environ.get("GGA_SPEC_TESTS", "0") == "1"   # test-driven writing: show the marked boxes as TEST CASES (with the colours measured in them) and grade the policy against them; the VLM marks are wrong in some frames. Off: the writer gets the plan only, the marks are used just to see that a game is being played, and the check is the model looking at the boxes the policy drew
 SPEC_FRAMES = 5           # how many recorded frames are marked
 SPEC_KEEP_S = 90          # the test cases are reused by the periodic rewrites for this long (seconds), then made again from the current screens
 BLOBS = os.environ.get("GGA_CODE_BLOBS", "0") == "1"   # 0 (default): the writer gets no colour-word blob list and scene.blobs is empty: it must find things by pixels (masks, cv2, scene.blobs_from, moving_blobs); 1: the old blob list
@@ -66,7 +68,7 @@ MENU_RETRY_S = 8.0        # wait this long before asking again
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
-                  "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow")}
+                  "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "ZeroDivisionError", "AttributeError")}
 # Arms: strategies the agent can play in one attempt. GGA_ARMS="plain,see,code" lets it sample among them per game;
 # a single name fixes the strategy. Each arm sets knobs on lv.core before the attempt; "code" plays the written policy.
 ARM_KNOBS = {"general": {}, "plain": {"SEE": False}, "see": {"SEE": True}, "code": {}, "idle": {}}   # idle: press nothing (baseline)
@@ -145,6 +147,40 @@ Also record what you think is on the screen, on every step: scene.state['seen'] 
 player = what your keys or mouse move; hazards = what hurts you or ends the run; targets = what the Brief says to reach, collect, destroy or stay on.
 Before the policy is used it is run on recorded screenshots, these boxes are drawn on four of them (cyan = player, red = hazards, yellow = targets) and checked; wrong boxes send it back to you.
 Decide what the player is first (it is one object that stays on the screen and moves when you press keys); never pick a background band, a panel, text or a life icon."""
+
+SYSTEM_PX = """You write a Python control function for a real-time browser game. It runs on the CPU every 0.2 seconds (it must take under 100 ms and never raise) and sees only the picture.
+
+def policy(scene):
+    # scene.w, scene.h: screenshot size in pixels
+    # scene.rgb: the screenshot as a numpy uint8 array (h, w, 3); x is the column, y the row (y grows downward)
+    # scene.t: seconds since this attempt began; scene.state: a dict that lives as long as this policy (keep what you want to remember in it)
+    # scene.small(step=4): the screenshot sampled every `step` pixels (16 times fewer pixels at step 4: use it for whole-screen work, multiply coordinates back)
+    # scene.past_rgb(k): the screenshot k steps ago (k = 1..4, 0.2 s apart) or None; scene.diff(k, step): how much each pixel changed since then (uint8, None at the start)
+    # scene.color_at(x, y): (r, g, b) of one pixel; scene.color_mask(lo, hi): boolean (h, w) mask of the pixels whose channels are all between two (r, g, b) triples
+    # scene.centroid(mask, rows=None): (x, y, count) of a mask, or None when it is empty
+    # np (numpy) and cv2 (OpenCV: inRange, connectedComponentsWithStats, findContours, matchTemplate, morphologyEx, resize ...) are available; nothing else, no imports
+    # return: keys, or (keys, aim)
+    #   keys: list of keys to HOLD for the next 0.2 s, e.g. ['ArrowLeft'] or ['ArrowRight', 'ArrowUp'] or [] for none.
+    #         Allowed: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Shift Control, single letters a-z, and 'Mouse' (hold the left mouse button) or 'RightMouse'
+    #   aim: optional (x, y) in screenshot pixels to point the mouse at (also where a 'Mouse' click lands)
+
+You get a picture, a description of the game and what the controls are. Look at the picture, work out what the player, the hazards and the targets look like (colour, size, shape), find them in the pixels in code, and steer to reach the goal in the brief. Read the real colour of things off the picture (scene.color_at, or colours given in the brief), never guess a colour word. Things that move are found with scene.diff; the player is the object that stays on screen and moves when you press keys, hazards usually move on their own. Do not hard-code positions of moving things; ignore text, the score and other HUD, thin bands along the screen edges and specks.
+Timing: your keys land about a second after the screenshot you saw, so a rule like "press left when the target is left" overshoots and swings. Use a dead zone wider than one step of movement, press the correcting key for one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing. Aim the mouse where a moving thing will be (its position plus its speed times about one second), not where it is.
+If you cannot find the player, do not stand still and do not guess one direction: sweep left for 10 steps then right for 10 steps, and try again on the next step. Menus, title and game-over screens: if there is a button, click it with return ['Mouse'], (x, y) where x, y come from the pixels of the button.
+Rules: pure Python, no printing, no file or network access, key names inside a list. Keep it under 60 lines. Output only the code. Begin the function body with 3 to 5 comment lines that are your plan: `# player: how you recognise it`, `# hazards/targets: how you recognise them`, `# rule: what to press and when`; then the code."""
+SEEN_TEXT_PX = """
+
+Also record what you think is on the screen, on every step: scene.state['seen'] = {'player': box or None, 'hazards': [boxes], 'targets': [boxes]}, a box being {'cx': x, 'cy': y, 'w': w, 'h': h} in pixels.
+player = what your keys or mouse move; hazards = what hurts you or ends the run; targets = what the brief says to reach, collect, destroy or stay on."""
+if PIXELS:
+    SYSTEM = SYSTEM_PX + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
+    SEEN_TEXT = SEEN_TEXT_PX
+
+
+def _view(sc):
+    """What the policy is handed: the whole scene, or only its picture functions in pixel mode."""
+    return PA.PixelView(sc) if PIXELS else sc
+
 
 def _imgs(image):
     """One picture or a list of pictures -> a list: pictures are always sent one by one (never stitched into one image)."""
@@ -350,7 +386,7 @@ def self_check(fn, trace, first_try):
     for i, scn in enumerate(trace[base:], base):         # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
         try:
             scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
-            res = fn(scenes[-1])
+            res = fn(_view(scenes[-1]))
             if handoff_reason(res) is not None:
                 outs.append((("handoff",), (), None))
                 continue
@@ -373,7 +409,7 @@ def perception_run(fn, trace, n=40):
     for i, scn in enumerate(trace[base:], base):
         state.pop("seen", None)
         try:
-            fn(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
+            fn(_view(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i))))
         except Exception:
             pass
         out.append((scn, seen_of(state)))
@@ -622,10 +658,11 @@ def write_policy(text, image, trace, tries=3, end_image=None):
                 else:
                     SPEC_CACHE.update(game=game, t=time.time(), spec=spec)
             if spec is not None:
-                text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "") \
-                    + chr(10) * 2 + "TEST CASES: your policy is run on recorded frames and what it reports in scene.state['seen'] is compared with this (pixels; centre x, y and size w x h):" + chr(10) + SP.describe(spec["frames"]) \
+                text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "")
+                if SPEC_TESTS:
+                    text += chr(10) * 2 + "TEST CASES: your policy is run on recorded frames and what it reports in scene.state['seen'] is compared with this (pixels; centre x, y and size w x h):" + chr(10) + SP.describe(spec["frames"]) \
                     + chr(10) + "It must box the player in the frames that have one and box most hazards and targets. The marks come from a quick look and may be a little off: aim for the real objects."
-                cols = spec.get("colours", "")
+                cols = spec.get("colours", "") if SPEC_TESTS else ""          # colours measured inside the marked boxes inherit their mistakes: shown only with the test cases
                 if cols:
                     text += chr(10) * 2 + "MEASURED COLOURS (read from the pixels inside those marked boxes, not guessed; use them, with a tolerance of about 40 per channel, for scene.color_mask):" + chr(10) + cols
                 log("[spec] " + SP.describe(spec["frames"]).replace(chr(10), " | ")[:600])
@@ -659,12 +696,12 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         try:
             fn = compile_policy(code)
             problem = self_check(fn, trace, i == 0)
-            if problem is None and spec is not None:
+            if problem is None and spec is not None and SPEC_TESTS:
                 problem, rank = spec_problem(fn, spec)          # the test cases advise: a policy that runs but misses them is still used (the best one) when the tries run out
                 soft = problem is not None
                 if soft and (best is None or rank > best[0]):
                     best = (rank, code, fn)
-            elif problem is None and REVIEW:
+            elif problem is None and REVIEW:                   # no test cases: the model looks at its own boxes drawn on recorded frames instead
                 problem, sheet = review_policy(fn, trace)
                 soft = problem is not None
                 if sheet is not None:
@@ -1173,8 +1210,8 @@ class Agent:
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
-                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate, lib=self.lib,
-                                                  past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None))
+                out = self.policy(_view(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate, lib=self.lib,
+                                                        past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None)))
                 t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
                 if ho is not None:

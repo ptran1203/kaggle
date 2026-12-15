@@ -1,5 +1,6 @@
 """The scene a written policy gets (lv/policy_api.py): helpers over the blobs, the raw frame, and the limited numpy / cv2."""
 import os, sys
+os.environ.setdefault('GGA_CODE_API', 'full')   # these tests are about the helpers; the pixel-only default is tested at the end
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 from lv import policy_api as PA
@@ -228,6 +229,29 @@ def test_the_object_library_learns_several_movers_and_finds_the_one_that_follows
     assert pl is not None and abs(pl['cx'] - (px + 12)) <= 6 and abs(pl['cy'] - 262) <= 6, (pl, px, found)
     rock_obj = [o for o in found if abs(o['cy'] - 262) > 40]
     assert rock_obj and (rock_obj[0]['follows_keys'] or 0) < 0.6, 'the rock drifts on its own: it is not the player'
+
+
+def test_in_pixel_mode_the_policy_gets_only_the_picture_and_a_short_prompt():
+    a = np.zeros((40, 60, 3), np.uint8); a[10:20, 10:20] = (200, 50, 50)
+    v = PA.PixelView(PA.PolicyScene(60, 40, [], 1.0, rgb=a, state={}))
+    assert v.w == 60 and v.rgb.shape == (40, 60, 3) and v.centroid(v.color_mask((150, 0, 0), (255, 100, 100)))[2] == 100 and v.small(2).shape[0] == 20
+    for bad in ("me", "lead", "coming", "blobs_from", "moving_blobs", "match", "learn", "objects", "player", "foreground", "palette", "find", "nearest", "dodge_dir", "toward"):
+        try:
+            getattr(v, bad)
+        except AttributeError as e:
+            assert "only have the picture" in str(e)
+        else:
+            raise AssertionError(bad + " must be hidden")
+    import importlib, agent_code as AC
+    os.environ['GGA_CODE_API'] = 'pixels'
+    try:
+        px = importlib.reload(AC)
+        assert px.PIXELS and len(px.SYSTEM) < 6000 and "scene.rgb" in px.SYSTEM and "blobs_from" not in px.SYSTEM and "scene.me" not in px.SYSTEM, len(px.SYSTEM)
+        fn = px.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if scene.rgb.min() == 0 else []")
+        assert fn(px._view(PA.PolicyScene(60, 40, [], 1.0, rgb=a, state={}))) == ['ArrowLeft']
+    finally:
+        os.environ['GGA_CODE_API'] = 'full'
+        importlib.reload(AC)
 
 
 if __name__ == "__main__":

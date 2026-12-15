@@ -27,8 +27,8 @@ def main():
     pol = Path(a.policy).resolve()
     out = Path(a.out) if a.out else HERE / "out" / f"{a.game}_{pol.stem}"
     out.mkdir(parents=True, exist_ok=True)
-    env = dict(os.environ, GGA_POLICY_FILE=str(pol), GGA_VIEW_W=str(a.view), GGA_START=a.start or START.get(a.game, "key:Space"), GGA_LOGDIR=str(out), PYTHONIOENCODING="utf8")
-    r = subprocess.run([sys.executable, "play.py", "--game", a.game, "--agent", str(HERE / "play_policy.py"), "--minutes", str(a.minutes), "--out", str(out), "--no-open", "--no-frames"],
+    env = dict(os.environ, GGA_POLICY_FILE=str(pol), GGA_VIEW_W=str(a.view), GGA_START=a.start or START.get(a.game, "key:Space"), GGA_LOGDIR=str(out), GGA_SEEN_LOG="1", PYTHONIOENCODING="utf8")
+    r = subprocess.run([sys.executable, "play.py", "--game", a.game, "--agent", str(HERE / "play_policy.py"), "--minutes", str(a.minutes), "--out", str(out), "--no-open"] + (["--no-frames"] if not os.environ.get("GGA_LAB_FRAMES") else []),
                        cwd=str(ROOT), env=env, capture_output=True, text=True)
     res = json.loads((out / "result.json").read_text()) if (out / "result.json").exists() else {}
     lines = (out / "fixed.log").read_text().splitlines() if (out / "fixed.log").exists() else []

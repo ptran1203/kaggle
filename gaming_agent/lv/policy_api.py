@@ -53,6 +53,23 @@ class _Limited:
         return getattr(self._m, name)
 
 
+def _warm_numpy():
+    """numpy imports some of its own modules the first time an array method runs (min, mean, std ...) and does it with the CALLER's builtins: inside the policy sandbox, which has no __import__, that fails with KeyError. Run each once here, outside the sandbox."""
+    a = np.arange(12, dtype=np.float64).reshape(3, 4)
+    for u in (a, a.astype(np.uint8), a > 3):
+        for f in ("min", "max", "mean", "sum", "std", "var", "any", "all", "argmin", "argmax", "prod", "ptp", "cumsum", "round", "clip", "nonzero", "sort", "argsort", "astype", "flatten", "ravel", "squeeze", "copy", "tolist"):
+            try:
+                m = getattr(u, f)
+                m(0, 255) if f == "clip" else (m("f4") if f == "astype" else m())
+            except Exception:
+                pass
+    np.median(a); np.unique(a); np.where(a > 2); np.abs(a); np.argwhere(a > 2); np.percentile(a, 50); np.linalg.norm(a); np.hypot(a, a); np.diff(a); np.clip(a, 0, 1)
+    np.stack([a, a]); np.concatenate([a, a]); np.repeat(a, 2); np.mean(a); np.std(a); np.sum(a, axis=0); np.max(a, axis=1); np.min(a); np.argmax(a); np.isnan(a); np.arctan2(a, a)
+
+
+_warm_numpy()
+
+
 def np_for_policy():
     return _Limited(np, blocked=NP_BLOCKED)
 
@@ -433,3 +450,16 @@ class ObjectLibrary:
     def player_of(self):
         c = [o for o in self.view() if o["follows_keys"] is not None and o["follows_keys"] >= self.FOLLOW and not o["drifts"]]
         return max(c, key=lambda o: (o["follows_keys"], o["seen"])) if c else None
+
+
+class PixelView:
+    """The scene as a pixel-only policy sees it: the picture and a few functions over it, nothing that finds or tracks objects (those stay in PolicyScene, hidden)."""
+    _OK = frozenset(("w", "h", "t", "state", "rgb", "past_rgb", "diff", "small", "color_at", "color_mask", "centroid"))
+
+    def __init__(self, scene):
+        object.__setattr__(self, "_scene", scene)
+
+    def __getattr__(self, name):
+        if name in PixelView._OK:
+            return getattr(self._scene, name)
+        raise AttributeError(f"scene.{name} does not exist: you only have the picture (scene.rgb, small, past_rgb, diff, color_at, color_mask, centroid), numpy and cv2")

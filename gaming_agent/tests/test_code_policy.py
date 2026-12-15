@@ -8,6 +8,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("GGA_COMMIT_S", "0")   # the commit window has its own test; the wake tests below play from the first step
 os.environ.setdefault("GGA_SCREENS", "0")   # the screen ledger calls the model in the background; its own test turns it on with a fake
 os.environ.setdefault("GGA_SPEC", "0")   # the review-loop tests below are for the older review; the test cases have their own test
+os.environ.setdefault("GGA_CODE_API", "full")   # these tests drive policies that use the helpers; the pixel-only default has its own test
+os.environ.setdefault("GGA_SPEC_TESTS", "1")   # the tests below grade against test cases; the default (off) has its own test
 os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
 import test_loop  # noqa: F401  (sets up the import paths, the fake harness package and the env)
 from PIL import Image
@@ -757,7 +759,43 @@ def test_a_retry_is_sampled_hotter_and_told_when_it_repeats_the_earlier_code():
     assert "same code as an earlier try" in texts[2], texts[2][-300:]
 
 
+def test_a_policy_can_catch_exceptions_with_the_usual_names():
+    fn = AC.compile_policy("def policy(scene):\n    try:\n        return [1 / 0]\n    except Exception:\n        return ['ArrowLeft']")
+    assert fn(None) == ['ArrowLeft']
+    fn = AC.compile_policy("def policy(scene):\n    try:\n        return [{}['x']]\n    except (KeyError, ValueError):\n        return ['ArrowRight']")
+    assert fn(None) == ['ArrowRight']
+
+
+def test_without_test_cases_the_writer_gets_the_plan_but_no_boxes_to_match_and_nothing_is_graded():
+    import shutil
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    AC.FILES.update(game='fake_notests', n=0)
+    trace = _recorded()
+    truth = AC.perception_run(AC.compile_policy(GOOD_SEEN), trace)
+    W, H = trace[0]['w'], trace[0]['h']
+    idx = sorted({round(i * (len(trace) - 1) / (AC.SPEC_FRAMES - 1)) for i in range(AC.SPEC_FRAMES)})
+    def pct(b):
+        return f"{100 * (b[0] - b[2] / 2) / W:.1f} {100 * (b[1] - b[3] / 2) / H:.1f} {100 * (b[0] + b[2] / 2) / W:.1f} {100 * (b[1] + b[3] / 2) / H:.1f}"
+    said = ["PLAYER: " + pct((truth[i][1][0][0] + 0.5 * W,) + tuple(truth[i][1][0][1:])) + "\nHAZARDS: NONE\nTARGETS: NONE" for i in idx] + ["GOAL: stay alive. PRESS: arrows."]
+    texts = []
+    def ask(system, text, image):
+        texts.append(text); return GOOD_SEEN
+    old = AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC, AC.SPEC_TESTS
+    try:
+        AC.SPEC, AC.SPEC_TESTS = True, False
+        AC.ask_model, AC.see_line = ask, (lambda image, q: 'a line')
+        AC.ask_text = lambda system, q, image, n=200: said.pop(0)
+        AC.SPEC_CACHE.update(game=None, spec=None)
+        code, fn, tries = AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=2)
+        assert tries == 0 and "stay alive" in texts[0] and "TEST CASES" not in texts[0], texts[0][-400:]
+    finally:
+        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC, AC.SPEC_TESTS = old
+        AC.SPEC_CACHE.update(game=None, spec=None)
+
+
 if __name__ == '__main__':
+    test_without_test_cases_the_writer_gets_the_plan_but_no_boxes_to_match_and_nothing_is_graded()
+    test_a_policy_can_catch_exceptions_with_the_usual_names()
     test_colours_are_measured_from_the_marked_boxes_and_empty_boxes_are_dropped()
     test_a_retry_is_sampled_hotter_and_told_when_it_repeats_the_earlier_code()
     test_a_reply_cut_by_the_budget_is_asked_again_with_more_room()
