@@ -17,6 +17,7 @@ from PIL import Image, ImageDraw
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
+from lv.spec import seen_of, _item  # noqa: E402,F401  (what a policy says it sees: scene.state["seen"] -> boxes; also the perception test cases)
 from agent_lv import Agent as BaseAgent  # noqa: E402  (general agent: starts games, handles menus)
 from gga.protocol import Action  # noqa: E402
 from lv import core as C  # noqa: E402
@@ -298,30 +299,6 @@ def self_check(fn, trace, first_try):
     if first_try and len(outs) >= 8 and len(set(outs)) == 1:
         return f"it returns the same output {list(outs[0][0])} for every recorded scene, so it does not react to the objects"
     return None
-
-
-def _item(it, default=16.0):
-    """One recorded thing -> (cx, cy, w, h), or None."""
-    try:
-        if isinstance(it, dict):
-            return float(it["cx"]), float(it["cy"]), float(it.get("w", default)), float(it.get("h", default))
-        if len(it) >= 4:
-            return float(it[0]), float(it[1]), float(it[2]), float(it[3])
-        return float(it[0]), float(it[1]), default, default
-    except Exception:
-        return None
-
-
-def seen_of(state):
-    """(player or None, hazards, targets) from scene.state['seen'], or None when the policy did not set it."""
-    try:
-        s = state.get("seen")
-        if not isinstance(s, dict):
-            return None
-        pl = _item(s["player"]) if s.get("player") else None
-        return pl, [b for b in (_item(i) for i in list(s.get("hazards") or [])[:40]) if b], [b for b in (_item(i) for i in list(s.get("targets") or [])[:40]) if b]
-    except Exception:
-        return None
 
 
 def perception_run(fn, trace, n=40):

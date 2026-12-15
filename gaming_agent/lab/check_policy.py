@@ -235,14 +235,43 @@ def perceive(a, root, out, n_frames=8):
           f"{f['big']} steps where the 'player' covers over 5% of the screen (a background band, not the player); {f['errs']} errors. Image: {out / (a.game + '_perceive.jpg')}")
 
 
+def spec_check(a, root):
+    """python lab/check_policy.py spec <game> <policy.py> [--spec file.json]
+    Perception test cases (lab/specs/<game>.json: boxes made by looking at recorded frames, see lv/spec.py): the policy runs through each clip like the live agent
+    (shared state, past frames) and the boxes in scene.state['seen'] on the test frames are graded: player found, hazards/targets found, junk."""
+    from lv import spec as SP
+    spec = json.load(open(a.spec or HERE / "specs" / f"{a.game}.json"))["frames"]
+    fn = compile_policy(Path(a.arg).read_text(encoding="utf8"), "perceive" if "def perceive" in Path(a.arg).read_text(encoding="utf8") else "policy")
+    seens, shown = [], {}
+    for clip in sorted({f["clip"] for f in spec}):
+        scenes = load_clip(a.game, clip, root)
+        state = {}
+        for i, s in enumerate(scenes):
+            state.pop("seen", None)
+            sc = PA.PolicyScene(s["scn"]["w"], s["scn"]["h"], (s["scn"]["blobs"] if BLOBS else []), s["t"] - scenes[0]["t"], rgb=lambda im=s["img"]: np.asarray(im, dtype=np.uint8), state=state, past=_past(scenes, i))
+            try:
+                res = fn(sc)
+                if isinstance(res, dict) and "player" in res:          # a perceive(scene) file instead of a policy
+                    state["seen"] = res
+            except Exception:
+                pass
+            shown[(clip, s["tick"])] = SP.seen_of(state)
+    seens = [shown.get((f["clip"], f["tick"])) for f in spec]
+    W = load_clip(a.game, spec[0]["clip"], root)[0]["scn"]["w"]
+    nums, problem = SP.grade(spec, seens, W)
+    print(f"SPEC: player {nums['player'][0]}/{nums['player'][1]}, hazards+targets {nums['objects'][0]}/{nums['objects'][1]}, junk frames {nums['junk_frames']}, boxes on empty screens {nums['wrong_none']}")
+    print("PASSED" if problem is None else "FAILED: " + problem)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["check", "blobs", "perceive"])
+    ap.add_argument("cmd", choices=["check", "blobs", "perceive", "spec"])
     ap.add_argument("game")
     ap.add_argument("arg")
     ap.add_argument("tick", nargs="?")
     ap.add_argument("--clips", default=None)
     ap.add_argument("--sheet", action="store_true")
+    ap.add_argument("--spec", default=None)
     ap.add_argument("--root", default=str(ROOT))
     a = ap.parse_args()
     root = Path(a.root)
@@ -250,6 +279,9 @@ def main():
     out.mkdir(exist_ok=True)
     if a.cmd == "perceive":
         perceive(a, root, out)
+        return
+    if a.cmd == "spec":
+        spec_check(a, root)
         return
     if a.cmd == "blobs":
         for s in load_clip(a.game, a.arg, root):
