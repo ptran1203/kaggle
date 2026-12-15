@@ -62,8 +62,8 @@ class Agent:
         cv = PA.cv2_for_policy()
         if cv is not None:
             env["cv2"] = cv
-        exec(compile(code, "<policy>", "exec"), env, ns)
-        self.fn = ns["policy"]
+        exec(compile(code, "<policy>", "exec"), env)              # one namespace, as in agent_code.py
+        self.fn = env["policy"]
         self.view_w = int(os.environ.get("GGA_VIEW_W", "640"))
         kind, _, arg = os.environ.get("GGA_START", "key:Space").partition(":")
         self.start = (kind, arg)
@@ -91,7 +91,7 @@ class Agent:
             if self.alive and self.static_n >= 6:
                 self.alive = False
                 self.attempts.append(round(el - self.alive_since - 1.2, 1))
-                log(f"attempt {len(self.attempts)} survived {self.attempts[-1]} s (policy steps so far {self.steps}, errors {self.errors})")
+                log(f"attempt {len(self.attempts)} survived {self.attempts[-1]} s (policy steps so far {self.steps}, hand-offs {getattr(self, 'handoffs', 0)}, errors {self.errors})")
         return self.alive
 
     def step(self, obs, tools):

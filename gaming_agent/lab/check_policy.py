@@ -2,7 +2,7 @@
 
 Build the environment first: python lab/build_env.py ...  (see lab/README.md)
 
-    python lab/check_policy.py check <game> <policy.py> [--clips dev1,dev2] [--sheet]
+    python lab/check_policy.py check <game> <policy.py> [--clips dev1,dev2,live] [--sheet]
     python lab/check_policy.py blobs <game> <clip> <tick>        # the blob list the real pipeline would give for that frame
 
 `check` does what the real pipeline does with a freshly written policy:
@@ -46,12 +46,12 @@ SELF_CHECK_S_PER_CALL = 0.12
 
 
 def compile_policy(code, name="policy"):
-    ns, env = {}, {"__builtins__": SAFE, "math": math, "np": PA.np_for_policy()}
+    env = {"__builtins__": SAFE, "math": math, "np": PA.np_for_policy()}
     cv = PA.cv2_for_policy()
     if cv is not None:
         env["cv2"] = cv
-    exec(compile(code, "<policy>", "exec"), env, ns)
-    return ns[name]
+    exec(compile(code, "<policy>", "exec"), env)                # one namespace, as in agent_code.py: module-level helpers are visible inside the function
+    return env[name]
 
 
 def handoff_reason(res):
@@ -81,7 +81,15 @@ def parse_out(res, w, h):
     return keys, buttons, aim
 
 
+def load_live(game, root):
+    """games/<game>/live/*.jpg: frames from the real game (saved by run_lab.py with GGA_TRACE=1, every 6th step). No velocities (the frames are 1.2 s apart)."""
+    files = sorted((root / "games" / game / "live").glob("*.jpg"))
+    return [dict(tick=int(f.stem.lstrip("step") or 0), t=round(1.2 * i, 2), img=Image.open(f).convert("RGB"), scn=S.analyze(Image.open(f).convert("RGB"))) for i, f in enumerate(files)]
+
+
 def load_clip(game, clip, root=ROOT):
+    if clip == "live":
+        return load_live(game, root)
     meta = json.load(open(root / "games" / game / "clips.json"))[clip]
     scenes, prev = [], None
     for i, m in enumerate(meta):
@@ -176,7 +184,7 @@ def perceive(a, root, out, n_frames=8):
     Writes out/<game>_perceive.jpg: frames spread over the clips with the player (cyan), hazards (red) and targets (yellow) drawn, and prints the coordinates
     plus plain-number sanity checks: how often a player is found, how far it jumps between steps, how big it is, whether it ever moves."""
     fn = compile_policy(Path(a.arg).read_text(encoding="utf8"), "perceive")
-    clips = a.clips.split(",") if a.clips else sorted(json.load(open(root / "games" / a.game / "clips.json")), key=lambda c: int(c.lstrip("devtst")))
+    clips = a.clips.split(",") if a.clips else sorted(json.load(open(root / "games" / a.game / "clips.json")), key=lambda c: int(c.lstrip("devtst"))) + (["live"] if (root / "games" / a.game / "live").is_dir() else [])
     picked, stats = [], dict(frames=0, found=0, jumps=0, big=0, errs=0)
     for c in clips:
         scenes = load_clip(a.game, c, root)

@@ -34,8 +34,12 @@ def main():
     lines = (out / "fixed.log").read_text().splitlines() if (out / "fixed.log").exists() else []
     att = [l.split("survived ")[1].split(" s")[0] for l in lines if "survived" in l]
     print(f"{a.game} {pol.name}: raw_best={res.get('raw_best')} score={res.get('score')} attempts(s)={att[:12]} rc={r.returncode}")
+    last = [l for l in lines if "survived" in l]
+    if last:
+        print("  " + last[-1][:160])
+    print("  NOTE: a hand-off presses nothing here (the live agent would let the general agent play); a score with many hand-offs understates the policy")
     for l in lines:
-        if "error" in l or "handoff" in l:
+        if "error" in l or "handoff #" in l:
             print("  ", l[:160])
     if r.returncode:
         print(r.stderr[-600:])

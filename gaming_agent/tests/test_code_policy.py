@@ -458,6 +458,11 @@ def test_the_trace_keeps_recorded_pixels():
     assert agent.trace and sm.shape[2] == 3 and abs(sm.shape[1] / sm.shape[0] - agent.trace[-1]['w'] / agent.trace[-1]['h']) < 0.05
 
 
+def test_helpers_and_constants_a_policy_defines_at_module_level_are_visible_inside_it():
+    code = "LIMIT = 5\n\ndef helper(x):\n    return x + 1\n\ndef policy(scene):\n    return ['ArrowLeft'] if helper(1) < LIMIT else []"
+    assert AC.compile_policy(code)(None) == ['ArrowLeft']
+
+
 def test_a_policy_can_look_at_the_frames_before_the_current_one():
     code = ("def policy(scene):\n    d = scene.diff(1, 4)\n    scene.state['n'] = scene.state.get('n', 0) + 1\n"
             "    scene.state.setdefault('none', 0)\n    if d is None:\n        scene.state['none'] += 1\n"
@@ -588,6 +593,7 @@ if __name__ == '__main__':
     test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one()
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
+    test_helpers_and_constants_a_policy_defines_at_module_level_are_visible_inside_it()
     test_a_policy_can_look_at_the_frames_before_the_current_one()
     test_a_policy_that_sees_no_player_hands_the_screen_to_the_general_agent_until_it_sees_it_again()
     test_the_watchdog_hands_a_stuck_screen_to_the_general_agent_and_takes_it_back_when_the_game_runs()

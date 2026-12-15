@@ -171,12 +171,11 @@ def handoff_reason(res):
 
 
 def compile_policy(code):
-    ns = {}
     env = {"__builtins__": SAFE, "math": math, "np": PA.np_for_policy()}
     if CV2 is not None:
         env["cv2"] = CV2
-    exec(compile(code, "<policy>", "exec"), env, ns)
-    return ns["policy"]
+    exec(compile(code, "<policy>", "exec"), env)                # one namespace: the helper functions and constants a policy defines at module level are visible inside policy()
+    return env["policy"]
 
 
 def ask_model(system, text, image):

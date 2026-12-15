@@ -27,6 +27,7 @@ python lab/build_env.py --run runs\kaggle_N\runs\<name>__<game> --game <id> --ti
 
 # 2-3. checks on recorded clips
 python lab/check_policy.py check <game> <policy.py> --sheet      # self-check, speed, key histogram, sheets in lab\env\out
+python lab/check_policy.py check <game> <policy.py> --clips live   # frames from the REAL game (games/<game>/live/*.jpg, saved by run_lab.py with GGA_TRACE=1); also works for perceive
 python lab/check_policy.py blobs <game> dev1 <tick>              # the blob list the pipeline would give for that frame
 
 # 4. play the real game on this PC (CPU, no model); add --view 1600 for the live frame size
@@ -43,6 +44,15 @@ Get-Content -Wait lab\out\<game>_<policy>\fixed.log          # attempts, errors,
 4. **Improve in small rounds**, each version a new file, judged by what the frames show and by `run_lab.py`, not by the check numbers alone.
 5. **Score only on held-out data**: clips or games the writer never saw. A policy tuned to its dev clips (a colour name, a fixed position) scores well there and fails live.
 6. **Report**: per version one line on what changed, the numbers, what could not be verified offline.
+
+## Lessons so far (each one cost a run)
+
+- **Recorded clips are not the live game.** A policy tuned on clips found a black player block that the live blob list splits into orange fragments (off_line: 88% right on clips, 0 useful steps live). Put frames from a real local run in `games/<game>/live/` (`GGA_TRACE=1 python lab/run_lab.py ...` saves every 6th frame) and run `perceive` and `check` on `--clips live`.
+- **Input delay makes naive steering oscillate.** The screenshot is about 1 s old when a key lands. "Target left, press left" swings from side to side and can leave a player already on target (off_line: 19 vs 46 for doing nothing). Dead zone wider than one step, one or two correcting steps, then wait about 5 steps. The prompt says so.
+- **Idle baseline first.** Some games score by survival; a policy that presses nothing may already score. Beat it before claiming anything.
+- **A hand-off presses nothing in the lab** (no general agent here), so a policy that hands off a lot is scored too low; `run_lab.py` prints the hand-off count per attempt. Judge such a policy by its steps that played.
+- **One run is noise.** The same asteroid policy scored 610 (0.8 min), 1210, 1390, 2000 in different runs. Compare several runs or the same-length runs, not one against one.
+- A policy's own helper functions and constants (module level) work: policies are compiled in one namespace.
 
 ## Rules that keep it transferable
 
