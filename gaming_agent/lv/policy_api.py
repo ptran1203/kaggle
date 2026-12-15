@@ -19,6 +19,8 @@
                                                  find objects by pixel colour, then use lead / coming / toward / me(among=...) on them. `scale`: the mask was sampled every `scale` pixels
     scene.moving_blobs(k=1, thresh=40, min_area=20, max_area=None)         blobs of what changed since k steps ago (things that move: the player when you press keys, hazards); [] at the start
     scene.color_at(x, y)                         (r, g, b) of the pixel: sample the colour of something you found, to find it again next step
+    scene.foreground(thr=35)                     boolean (h, w) mask of what differs from the still background (the median of frames seen over the last ~15 s): finds moving AND still objects when the background does not scroll; None for the first seconds. Blobs of it: scene.blobs_from(scene.foreground(), min_area=30)
+    scene.palette(top=8)                         the colours that stay on screen without being background: [(r, g, b, share of the screen)], biggest first (background colours left out). Mask one with scene.color_mask((r-20, g-20, b-20), (r+20, g+20, b+20)). Useless when the whole screen is tiles or texture (dozens of colours)
     scene.objects()                              the things the agent has learned to recognise by their picture, found again in this frame: dicts cx, cy, w, h, vx, vy, id, seen (steps), follows_keys (0..1: how often it moved the way the keys you pressed pointed, None until tried), drifts (it moves when you press nothing). Call it EVERY step: new movers are added to the list as they appear and the list survives policy rewrites
     scene.player()                               the learned object that follows your keys (follows_keys >= 0.6 after 5 tries), or None while unsure: then press different arrow keys for a few steps to let the agent find it
 Pure numpy: tests/test_policy_api.py runs it without a model.
@@ -148,6 +150,7 @@ class PolicyScene:
         x1, y1 = min(a.shape[1], int(b["cx"] + b["w"] / 2) + pad + 1), min(a.shape[0], int(b["cy"] + b["h"] / 2) + pad + 1)
         if x1 - x0 < 4 or y1 - y0 < 4:
             return False
+        x0, y0 = x0 - x0 % 2, y0 - y0 % 2                 # on the same half-size grid match() looks on, or a picture one pixel off never matches
         patch = a[y0:y1:2, x0:x1:2].copy()
         mask = np.ones(patch.shape[:2], np.uint8)
         d = self.diff(1, 2)
@@ -217,6 +220,46 @@ class PolicyScene:
                     p = min(cand, key=lambda p: math.hypot(p["cx"] - b["cx"], p["cy"] - b["cy"]))
                     b["vx"], b["vy"] = round((b["cx"] - p["cx"]) / dt), round((b["cy"] - p["cy"]) / dt)
         self.state["_trk_m_" + name] = (self.t, [dict(b) for b in out])
+        return out
+
+    def foreground(self, thr=35):
+        bg = self._background()
+        if bg is None:
+            return None
+        a = self.rgb[::2, ::2].astype(np.int16)
+        d = np.abs(a - bg.astype(np.int16)).max(axis=2) > thr
+        import cv2
+        d = cv2.morphologyEx(d.astype(np.uint8), cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
+        return np.repeat(np.repeat(d, 2, axis=0), 2, axis=1)[:self.h, :self.w].astype(bool)
+
+    def _background(self):
+        """The median of frames kept about a second apart (half size); None until 4 are kept. Built once per scene, the median is redone every 5 s."""
+        st = self.state.setdefault("_bgs", {"frames": [], "t": -9.0, "med": None, "med_t": -99.0})
+        if self.t - st["t"] >= 1.0 or not st["frames"]:
+            st["frames"].append(self.rgb[::2, ::2].copy())
+            del st["frames"][:-15]
+            st["t"] = self.t
+        if len(st["frames"]) < 4:
+            return None
+        if st["med"] is None or self.t - st["med_t"] >= 5.0:
+            st["med"], st["med_t"] = np.median(np.stack(st["frames"]), axis=0).astype(np.uint8), self.t
+        return st["med"]
+
+    def palette(self, top=8, bin_=24, bg_share=0.02):
+        a = self.rgb[::4, ::4].astype(np.int32)
+        q = a // bin_
+        key = q[..., 0] * 10000 + q[..., 1] * 100 + q[..., 2]
+        vals, cnt = np.unique(key, return_counts=True)
+        out = []
+        for k, c in sorted(zip(vals.tolist(), cnt.tolist()), key=lambda kv: -kv[1]):
+            share = c / key.size
+            if share > bg_share:
+                continue
+            if c < 12:
+                break
+            out.append((k // 10000 * bin_ + bin_ // 2, (k // 100) % 100 * bin_ + bin_ // 2, k % 100 * bin_ + bin_ // 2, round(share, 3)))
+            if len(out) >= top:
+                break
         return out
 
     def _library(self):
@@ -342,7 +385,7 @@ class ObjectLibrary:
         dirs = {_KEY_DIR[k] for k in (self.keys or []) if k in _KEY_DIR}
         taken = []
         for it in self.items:
-            f = sc.match(it["name"], thresh=0.75, max_n=1)
+            f = sc.match(it["name"], thresh=0.88, max_n=1)
             if not f:
                 it["miss"] += 1
                 continue
@@ -356,11 +399,17 @@ class ObjectLibrary:
                 it["free"] += 1
             it.update(cx=b["cx"], cy=b["cy"], w=b["w"], h=b["h"], vx=b.get("vx", 0), vy=b.get("vy", 0), miss=0, seen=it["seen"] + 1)
             taken.append(it)
-        self.items = [it for it in self.items if it["miss"] <= self.MISS_DROP]
+        self.items = [it for it in self.items if it["miss"] <= (3 if it["seen"] < 3 else self.MISS_DROP)]      # a picture that was never found again (cut from a blur or half background) is dropped at once
         if len(self.items) < self.MAX:
-            for m in sc.moving_blobs(min_area=30, max_area=int(0.05 * sc.w * sc.h)):
+            fg = sc.foreground()
+            big = int(0.05 * sc.w * sc.h)
+            cand = sc.blobs_from(fg, min_area=30, max_area=big, name="fg") if fg is not None else []      # pictures are cut only from the background difference (tight on the object); a frame difference gives two half-blurred lobes that never match again
+            for m in cand:
                 if any(abs(m["cx"] - t["cx"]) < (m["w"] + t["w"]) / 2 and abs(m["cy"] - t["cy"]) < (m["h"] + t["h"]) / 2 for t in taken):
                     continue                                  # a known picture already explains this mover
+                x0, y0 = max(0, int(m["cx"] - m["w"] / 2)), max(0, int(m["cy"] - m["h"] / 2))
+                if float(sc.rgb[y0:int(m["cy"] + m["h"] / 2) + 1, x0:int(m["cx"] + m["w"] / 2) + 1].std()) < 20:
+                    continue                                  # a picture of flat colour would match everywhere
                 self.n += 1
                 name = f"_o{self.n}"
                 if sc.learn(name, m):
