@@ -105,6 +105,7 @@ The scene also has helpers, so you write less code (blobs are dicts like above):
     scene.state                a dict that lives as long as this policy (keep what you want to remember in it)
 Your input lands about a second after the screenshot, so use lead() and coming() with secs of about 1.
 That delay also decides how you steer toward a target: a key held for 0.2 s moves the player some distance, and you only see the result about a second later. A rule like "if the target is left, press left" then overshoots and swings from side to side, and can leave a player that was already on target. Use a dead zone wider than one step of movement (leave it alone when it is close enough), press the correcting key for only one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing.
+The agent keeps a library of the moving things it has seen, by their picture: call scene.player() every step. It is the learned object that moved the way your keys pointed (None until you have pressed arrow keys a few times: press different ones for the first steps, then it knows), and scene.objects() lists all the others with their velocity; hazards and targets are the other objects in that list. Prefer scene.player() to colour guesses; use colours only when it returns None.
 If you cannot find the player in a frame, do not hand off and do not stand still: sweep: press ArrowLeft for 10 steps, then ArrowRight for 10 steps (count steps in scene.state), never an empty list, and try again on the next step; return ('handoff', 'why') only for a menu, title or game-over screen with no button you can click. Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys. Key names: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter, always inside a list.
 Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all "black", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot, read off the real colour of the things you need, and find them yourself:
     scene.rgb is the frame as a uint8 numpy array (h, w, 3) in the same pixel coordinates; np (numpy) is available; scene.color_mask(lo, hi) gives a boolean mask of the pixels whose channels are all between two (r, g, b) triples; scene.centroid(mask, rows=(0.5, 0.9)) gives (x, y, count) or None.
@@ -803,6 +804,7 @@ class Agent:
         self.pol_recent, self.ledger_of, self.idle_asked, self.last_share = collections.deque(maxlen=40), None, False, None   # ledger: 1 per recent policy step that pressed nothing; kept across attempts (a still screen makes attempts flicker)
         self.periodic, self.last_el = False, 0.0
         self.pstate = {}                       # scene.state of the running policy
+        self.lib = PA.ObjectLibrary()          # pictures of the movers seen in this game: outlives the policies, so a rewrite starts with what the last one learned
         self.frames, self.prev_frames = collections.deque(maxlen=4), []
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.watch_t, self.watch_off, self.cmds = -1e9, False, collections.deque(maxlen=8)      # watchdog: time of the last look, whether the general agent holds the screen because it said stuck, the last inputs played
@@ -1171,7 +1173,7 @@ class Agent:
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
-                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate,
+                out = self.policy(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate, lib=self.lib,
                                                   past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None))
                 t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
@@ -1195,6 +1197,7 @@ class Agent:
                         raise Lost()
                 keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.last_keys = keys
+                self.lib.keys = list(keys)
                 self.used_policy = True
                 if self.ledger_of is not self.policy or self.commit_from is None:
                     self.commit_from = el                                   # a policy starts its commit window at its first step

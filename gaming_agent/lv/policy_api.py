@@ -19,6 +19,8 @@
                                                  find objects by pixel colour, then use lead / coming / toward / me(among=...) on them. `scale`: the mask was sampled every `scale` pixels
     scene.moving_blobs(k=1, thresh=40, min_area=20, max_area=None)         blobs of what changed since k steps ago (things that move: the player when you press keys, hazards); [] at the start
     scene.color_at(x, y)                         (r, g, b) of the pixel: sample the colour of something you found, to find it again next step
+    scene.objects()                              the things the agent has learned to recognise by their picture, found again in this frame: dicts cx, cy, w, h, vx, vy, id, seen (steps), follows_keys (0..1: how often it moved the way the keys you pressed pointed, None until tried), drifts (it moves when you press nothing). Call it EVERY step: new movers are added to the list as they appear and the list survives policy rewrites
+    scene.player()                               the learned object that follows your keys (follows_keys >= 0.6 after 5 tries), or None while unsure: then press different arrow keys for a few steps to let the agent find it
 Pure numpy: tests/test_policy_api.py runs it without a model.
 """
 import math
@@ -63,8 +65,9 @@ def cv2_for_policy():
 
 
 class PolicyScene:
-    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None, past=None):
+    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None, past=None, lib=None):
         self.w, self.h, self.blobs, self.t = w, h, blobs, t
+        self._lib = lib
         self.rgb_s = 0.0                                 # seconds spent building the frame (the self-check does not count it against the policy)
         self._rgb_src, self._rgb = rgb, None            # rgb: an array, or a function that makes it (built only when a policy reads scene.rgb)
         self.state = state if state is not None else {}
@@ -183,7 +186,10 @@ class PolicyScene:
                     img = a[y0:int(window[1] / 2) + r, x0:int(window[0] / 2) + r]
                 if img.shape[0] < ph or img.shape[1] < pw:
                     continue
-                res = cv2.matchTemplate(img, patch, cv2.TM_SQDIFF_NORMED, mask=np.repeat(mask[:, :, None], 3, axis=2).astype(np.float32) * 1.0)
+                if mask.all():                              # nothing to leave out: the plain match is several times faster
+                    res = cv2.matchTemplate(img, patch, cv2.TM_SQDIFF_NORMED)
+                else:
+                    res = cv2.matchTemplate(img, patch, cv2.TM_SQDIFF_NORMED, mask=np.repeat(mask[:, :, None], 3, axis=2).astype(np.float32) * 1.0)
                 score = 1.0 - np.nan_to_num(res, nan=1.0, posinf=1.0)
                 for _ in range(max_n):
                     _, mx, _, loc = cv2.minMaxLoc(score)
@@ -212,6 +218,18 @@ class PolicyScene:
                     b["vx"], b["vy"] = round((b["cx"] - p["cx"]) / dt), round((b["cy"] - p["cy"]) / dt)
         self.state["_trk_m_" + name] = (self.t, [dict(b) for b in out])
         return out
+
+    def _library(self):
+        if self._lib is None:
+            self._lib = self.state.setdefault("_lib", ObjectLibrary())
+        return self._lib
+
+    def objects(self):
+        return self._library().update(self)
+
+    def player(self):
+        self.objects()
+        return self._lib.player_of()
 
     def color_mask(self, lo, hi):
         a = self.rgb
@@ -303,3 +321,66 @@ class PolicyScene:
 
     def away(self, b, axes="x"):
         return self._dirs(b, axes, -1)
+
+
+_KEY_DIR = {"ArrowLeft": (-1, 0), "a": (-1, 0), "A": (-1, 0), "ArrowRight": (1, 0), "d": (1, 0), "D": (1, 0),
+            "ArrowUp": (0, -1), "w": (0, -1), "W": (0, -1), "ArrowDown": (0, 1), "s": (0, 1), "S": (0, 1)}
+
+
+class ObjectLibrary:
+    """Many things remembered by their picture, kept by the agent (it outlives the policy that is running): every mover that no known picture explains is learned, every known picture is looked for again each step,
+    and each one is scored on whether it moved the way the pressed keys pointed (the player does, hazards and bullets do not)."""
+    MAX, MISS_DROP, MIN_TRIES, FOLLOW = 6, 25, 5, 0.6
+
+    def __init__(self):
+        self.items, self.n, self.keys, self._last = [], 0, [], None
+
+    def update(self, sc):
+        if self._last is sc:
+            return self.view()
+        self._last = sc
+        dirs = {_KEY_DIR[k] for k in (self.keys or []) if k in _KEY_DIR}
+        taken = []
+        for it in self.items:
+            f = sc.match(it["name"], thresh=0.75, max_n=1)
+            if not f:
+                it["miss"] += 1
+                continue
+            b = f[0]
+            dx, dy = b["cx"] - it["cx"], b["cy"] - it["cy"]
+            moved = math.hypot(dx, dy) > 3
+            if dirs:
+                it["tries"] += 1
+                it["hits"] += any((sx != 0 and dx * sx > 2) or (sy != 0 and dy * sy > 2) for sx, sy in dirs)
+            elif moved:
+                it["free"] += 1
+            it.update(cx=b["cx"], cy=b["cy"], w=b["w"], h=b["h"], vx=b.get("vx", 0), vy=b.get("vy", 0), miss=0, seen=it["seen"] + 1)
+            taken.append(it)
+        self.items = [it for it in self.items if it["miss"] <= self.MISS_DROP]
+        if len(self.items) < self.MAX:
+            for m in sc.moving_blobs(min_area=30, max_area=int(0.05 * sc.w * sc.h)):
+                if any(abs(m["cx"] - t["cx"]) < (m["w"] + t["w"]) / 2 and abs(m["cy"] - t["cy"]) < (m["h"] + t["h"]) / 2 for t in taken):
+                    continue                                  # a known picture already explains this mover
+                self.n += 1
+                name = f"_o{self.n}"
+                if sc.learn(name, m):
+                    it = {"id": self.n, "name": name, "cx": m["cx"], "cy": m["cy"], "w": m["w"], "h": m["h"], "vx": 0, "vy": 0, "seen": 1, "tries": 0, "hits": 0, "free": 0, "miss": 0}
+                    self.items.append(it); taken.append(it)
+                if len(self.items) >= self.MAX:
+                    break
+        return self.view()
+
+    def view(self):
+        out = []
+        for it in self.items:
+            if it["miss"]:
+                continue
+            o = {k: it[k] for k in ("id", "cx", "cy", "w", "h", "vx", "vy", "seen")}
+            o["follows_keys"] = round(it["hits"] / it["tries"], 2) if it["tries"] >= self.MIN_TRIES else None
+            o["drifts"] = it["free"] > 3 and it["free"] > it["seen"] * 0.3
+            out.append(o)
+        return out
+
+    def player_of(self):
+        c = [o for o in self.view() if o["follows_keys"] is not None and o["follows_keys"] >= self.FOLLOW and not o["drifts"]]
+        return max(c, key=lambda o: (o["follows_keys"], o["seen"])) if c else None

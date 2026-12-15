@@ -206,6 +206,30 @@ def test_a_learned_picture_is_found_again_with_its_velocity_and_a_changing_healt
     assert PA.PolicyScene(400, 200, [], 2.0, rgb=bg, state={}).match('nothing') == []
 
 
+def test_the_object_library_learns_several_movers_and_finds_the_one_that_follows_the_keys():
+    rng = np.random.RandomState(3)
+    ship = rng.randint(60, 255, (24, 24, 3)).astype(np.uint8)
+    rock = rng.randint(60, 255, (30, 30, 3)).astype(np.uint8)
+    bg = rng.randint(0, 30, (300, 500, 3)).astype(np.uint8)
+    def frame(px, ry, rx):
+        a = bg.copy(); a[250:274, px:px + 24] = ship; a[ry:ry + 30, rx:rx + 30] = rock
+        return a
+    lib, state = PA.ObjectLibrary(), {}
+    prev, px, found = frame(100, 20, 380), 100, []
+    for step in range(40):
+        key = 'ArrowRight' if (step // 6) % 2 == 0 else 'ArrowLeft'
+        lib.keys = [key] if step else []
+        px += 10 if key == 'ArrowRight' else -10
+        cur = frame(px, 20 + 4 * step, 380 - 3 * step)
+        sc = PA.PolicyScene(500, 300, [], 1.0 + 0.2 * step, rgb=cur, state=state, past=lambda k, pr=prev: pr, lib=lib)
+        found = sc.objects(); pl = sc.player()
+        prev = cur
+    assert len(found) >= 2, found
+    assert pl is not None and abs(pl['cx'] - (px + 12)) <= 6 and abs(pl['cy'] - 262) <= 6, (pl, px, found)
+    rock_obj = [o for o in found if abs(o['cy'] - 262) > 40]
+    assert rock_obj and (rock_obj[0]['follows_keys'] or 0) < 0.6, 'the rock drifts on its own: it is not the player'
+
+
 if __name__ == "__main__":
     for n, f in list(globals().items()):
         if n.startswith("test_") and callable(f):
