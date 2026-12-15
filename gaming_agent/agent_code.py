@@ -7,7 +7,7 @@ CPU every grid step; while it is static (menu, game over), the normal general ag
 The model writes the first policy from a gameplay screenshot + the brief + measured blobs (lv/scene.py), and rewrites it
 after every death with the outcome of the previous attempt (how long it survived).
 """
-import collections, io, math, os, random, re, sys, time, traceback
+import collections, io, json, math, os, random, re, sys, time, traceback
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
@@ -433,26 +433,27 @@ def make_spec(trace, brief):
         return None
     idx = sorted({round(i * (len(window) - 1) / (SPEC_FRAMES - 1)) for i in range(SPEC_FRAMES)})
     sysm = "You look at game screenshots and answer exactly in the format you are asked for."
-    frames, keep = [], []
+    frames, keep, raws = [], [], []
     for i in idx:
         scn = window[i]
         try:
-            f = SP.parse_annotation(ask_text(sysm, SPEC_Q.format(brief=brief), _image_of(scn), 160), scn["w"], scn["h"])
+            raw = ask_text(sysm, SPEC_Q.format(brief=brief), _image_of(scn), 160)
+            f = SP.parse_annotation(raw, scn["w"], scn["h"])
         except Exception as e:
             log(f"[spec frame failed] {repr(e)[:100]}")
             continue
         if f is not None:
-            frames.append(f); keep.append(i)
+            frames.append(f); keep.append(i); raws.append(raw)
     if len(frames) < 3 or not any(f["player"] for f in frames):
         log(f"[spec] only {len(frames)} frames could be marked, no test cases")
         return None
     plan = ""
+    pick = sorted({keep[0], keep[len(keep) // 2], keep[-1]})
     try:
-        pick = sorted({keep[0], keep[len(keep) // 2], keep[-1]})
         plan = ask_text(sysm, PLAN_Q.format(brief=brief, n=len(pick)), _strip_of([window[i] for i in pick]), 260)
     except Exception as e:
         log(f"[spec plan failed] {repr(e)[:100]}")
-    return {"window": window, "idx": keep, "frames": frames, "plan": plan}
+    return {"window": window, "idx": keep, "frames": frames, "plan": plan, "raws": raws, "plan_prompt": PLAN_Q.format(brief=brief, n=len(pick))}
 
 
 def spec_problem(fn, spec):
@@ -482,6 +483,8 @@ def review_policy(fn, trace):
 def write_policy(text, image, trace, tries=3, end_image=None):
     """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again.
     The model first states what it sees now (and what ended the last attempt); that line is added to the prompt."""
+    rec = begin_record(image)
+    seen = []
     try:
         seen = ["What the screen shows now: " + see_line(image, "In one line: where is the player, and what are the hazards, targets or buttons?")]
         if end_image is not None:
@@ -497,7 +500,9 @@ def write_policy(text, image, trace, tries=3, end_image=None):
             if SPEC_CACHE["game"] == game and SPEC_CACHE["spec"] is not None and time.time() - SPEC_CACHE["t"] < SPEC_KEEP_S:
                 spec = SPEC_CACHE["spec"]
             else:
+                t_spec = time.time()
                 spec = make_spec(trace, text.split(chr(10) * 2)[0])
+                rec["spec_secs"] = round(time.time() - t_spec, 1)
                 SPEC_CACHE.update(game=game, t=time.time(), spec=spec)
             if spec is not None:
                 text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "") \
@@ -508,8 +513,13 @@ def write_policy(text, image, trace, tries=3, end_image=None):
             spec = None
             log(f"[spec failed] {repr(e)[:160]}")
     msg = text
+    rec["seen"] = seen
+    spec_record(rec, spec)
     for i in range(tries):
+        t_try = time.time()
         code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, image)
+        tr = {"prompt": msg, "reply": code, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
+        rec["tries"].append(tr)
         soft = False
         try:
             fn = compile_policy(code)
@@ -527,17 +537,65 @@ def write_policy(text, image, trace, tries=3, end_image=None):
                         pass
         except Exception as e:
             problem = f"it does not compile: {repr(e)[:160]}"
+        tr["problem"] = problem
         if problem is None:
+            end_record(rec, "accepted")
             return code, fn, i
         if soft and i == tries - 1:                      # out of tries and the code runs: use it, the perception doubt stays in the log
             log(f"[review unresolved after {tries} tries, using the policy anyway] {problem}")
+            end_record(rec, "accepted anyway (review unresolved)")
             return code, fn, i
         log(f"[policy try {i + 1} failed] {problem}")
-        save_policy(code, f"REJECTED (try {i + 1}): {problem}", "rejected")
+        tr["file"] = getattr(save_policy(code, f"REJECTED (try {i + 1}): {problem}", "rejected"), "name", None)
         nl = chr(10)
         msg = (text + nl + nl + "Your previous answer:" + nl + "```python" + nl + code + nl + "```" + nl
                + f"Problem: {problem}." + nl + "Write the complete corrected function, kept short (under 50 lines).")
+    end_record(rec, "not installed")
     raise ValueError(problem)
+
+
+WRITES = {"n": 0, "system": False}
+
+
+def begin_record(image):
+    """One record per policy write (policy_writes.jsonl next to the log): what the model saw, the prompts, every reply and why it failed. For lab/policy_viewer.py."""
+    WRITES["n"] += 1
+    rec = {"id": WRITES["n"], "game": FILES["game"], "el": FILES.get("el"), "kind": FILES.get("kind"), "t0": time.time(), "image": None, "seen": [], "spec": None, "tries": []}
+    try:
+        POLICY_DIR.mkdir(parents=True, exist_ok=True)
+        rec["image"] = f"write_{rec['id']:02d}_screen.jpg"
+        image.save(POLICY_DIR / rec["image"], quality=80)
+    except Exception:
+        rec["image"] = None
+    return rec
+
+
+def spec_record(rec, spec):
+    if spec is None:
+        return
+    files = []
+    for k, i in enumerate(spec["idx"]):
+        try:
+            name = f"write_{rec['id']:02d}_spec{k + 1}.jpg"
+            _image_of(spec["window"][i]).save(POLICY_DIR / name, quality=80)
+            files.append(name)
+        except Exception:
+            files.append(None)
+    rec["spec"] = {"plan": spec["plan"], "plan_prompt": spec.get("plan_prompt"), "frames": spec["frames"], "raws": spec.get("raws"), "images": files,
+                   "screen": [spec["window"][0].get("w"), spec["window"][0].get("h")]}
+
+
+def end_record(rec, outcome):
+    rec["t1"], rec["outcome"] = time.time(), outcome
+    try:
+        POLICY_DIR.mkdir(parents=True, exist_ok=True)
+        if not WRITES["system"]:
+            (POLICY_DIR / "write_system.txt").write_text(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), encoding="utf8")
+            WRITES["system"] = True
+        with (LOG.parent / "policy_writes.jsonl").open("a", encoding="utf8") as f:
+            f.write(json.dumps(rec, default=str) + chr(10))
+    except Exception:
+        pass
 
 
 POLICY_DIR = LOG.parent / "policies"     # every written policy as a .py file next to the log (the run folder on Kaggle), rejected ones too
@@ -844,6 +902,7 @@ class Agent:
         end = None
         if self.history and self.last_img is not None:
             end = self.last_img.copy(); end.thumbnail((768, 480))
+        FILES["el"], FILES["kind"] = self.last_el, self.ask_kind
         return self.pool.submit(write_policy, (chr(10) * 2).join(text), small, list(self.trace), 3, end)
 
     def _poll(self):
@@ -964,7 +1023,7 @@ class Agent:
                 if aim:
                     step["x"], step["y"] = aim
                 a = Action("sequence", {"steps": [step]})
-                a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0}
+                a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0, "policy": getattr(self.files.get(self.code), "name", None)}
                 return a
             except Lost:
                 pass

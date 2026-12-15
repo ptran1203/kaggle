@@ -1,6 +1,6 @@
 """Offline tests of agent_code.py (the model writes a control policy): the reply budget and the idle-policy rewrite.
 Run from gaming_agent/:  python tests/test_code_policy.py"""
-import os
+import json, os
 import sys
 import types
 
@@ -94,8 +94,10 @@ def test_every_policy_is_saved_as_a_file_with_its_result_and_rejected_ones_too()
     finally:
         AC.ask_model, AC.see_line = old
     assert tries == 1 and code == good
-    names = sorted(f.name for f in AC.POLICY_DIR.iterdir())
+    names = sorted(f.name for f in AC.POLICY_DIR.iterdir() if f.suffix == '.py')
     assert names == ['rejected_fake_01.py'], names
+    recs = [json.loads(l) for l in (AC.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()]
+    assert recs[-1]['outcome'] == 'accepted' and len(recs[-1]['tries']) == 2 and recs[-1]['tries'][0]['file'] == 'rejected_fake_01.py' and recs[-1]['tries'][0]['problem'], recs[-1]
     text = (AC.POLICY_DIR / names[0]).read_text()
     assert text.startswith('# REJECTED (try 1): it does not compile') and 'keys = [' in text
     path = AC.save_policy(good, 'accepted after 2 tries')
