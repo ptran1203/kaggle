@@ -108,3 +108,7 @@ Notes on the paste: `"_agent"` appears twice, so the last one (`agent_code.py`) 
 - **Rules we keep:** no game-specific text in the agent, one change per upload, commit before every upload (`python kaggle_nb/ship.py "message"`), log every run in `experiments/experiments.csv`.
 
 See `DIAGRAM.md` for the older actor/coach/harness diagram.
+
+## 5. Offline lab (`lab/`)
+
+How to write and score controller policies on this PC without Kaggle: layer-by-layer tests (velocity bench with ground truth, perception check, replay on clips, real game on CPU) and the protocol for an agent that writes policies. See [lab/README.md](../lab/README.md); `lv/track.py` is the blob velocity tracker (small fast objects get a velocity, still look-alikes get none).

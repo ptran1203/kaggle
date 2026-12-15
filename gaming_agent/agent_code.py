@@ -779,7 +779,7 @@ class Agent:
             scn["_keys"] = list(self.last_keys)                       # what was held on the step before this scene: the perception check wants to know if keys were pressed
             if "_small" not in scn:                                   # recorded pixels for the self-check and the perception review (scene2 sets its own)
                 scn["_small"] = np.asarray(img.resize((max(1, scn["w"] // 4), max(1, scn["h"] // 4))), dtype=np.uint8)
-            self.trace = (self.trace + [scn])[-60:]
+            self.trace = (self.trace + [{k: v for k, v in scn.items() if k not in ("_cand", "_g")}])[-60:]        # the tracker's candidates and grey picture stay with prev_scene only
             wants = "code" in ARMS and (self.arm == "code" or self.policy is None) and self.eligible()
             if (POLICY_EVERY_S > 0 and self.policy is not None and self.arm == "code" and not self.want_rewrite and self.pending is None
                     and self.written_t is not None and el - self.written_t >= POLICY_EVERY_S and self.fails < 3):

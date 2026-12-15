@@ -1,0 +1,2 @@
+def policy(scene):
+    return []

@@ -12,6 +12,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage
 
+from lv.track import assign_velocity
 from lv.scene import PALETTE, color_name, describe as _describe_v1     # noqa: F401  (same palette)
 
 TILE_REPEAT = 6          # the same (colour, size) this many times = a texture, not an object
@@ -137,13 +138,10 @@ def analyze(img: Image.Image, prev=None, dt=None, scale=None, min_area=4, max_bl
     rank = {"thing": 0, "text": 1, "area": 2, "frame": 3}
     out.sort(key=lambda b: (rank[b["kind"]], not b["moved"], b["_rare"], -b["area"]))
     out = out[:max_blobs]
-    if prev and dt and dt > 0:                                    # nearest blob of similar size before = the same object
-        for b in out:
-            cand = [p for p in prev["blobs"] if 0.5 <= (p["area"] + 1) / (b["area"] + 1) <= 2 and abs(p["cx"] - b["cx"]) < 90 and abs(p["cy"] - b["cy"]) < 90]
-            if cand:
-                p = min(cand, key=lambda p: (p["cx"] - b["cx"]) ** 2 + (p["cy"] - b["cy"]) ** 2)
-                if b["moved"]:
-                    b["vx"], b["vy"] = round((b["cx"] - p["cx"]) / dt), round((b["cy"] - p["cy"]) / dt)
+    assign_velocity(out, prev["blobs"] if prev else None, dt, W)
+    for b in out:                                                 # a blob that did not move keeps velocity 0
+        if not b["moved"]:
+            b["vx"], b["vy"] = 0, 0
     for b in out:
         del b["_rare"]
     return {"w": W, "h": H, "blobs": out, "_small": small}
