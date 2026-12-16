@@ -675,7 +675,7 @@ def find(scene):
     # np (numpy) and cv2 (OpenCV: inRange, connectedComponentsWithStats, findContours, matchTemplate, morphologyEx ...) are available; no imports
     # return {'player': box or None, 'hazards': [boxes], 'targets': [boxes]}, a box being {'cx': x, 'cy': y, 'w': w, 'h': h} in pixels
 
-player = the one object the user's keys or mouse move (it stays on screen); hazards = what hurts it or ends the run; targets = what the brief says to reach, collect, destroy or stay on. Ignore text, the score and other HUD, life icons, thin bands along the screen edges and specks. Find things by colour, size, shape and motion: use the colours given with the zoomed pictures (they were measured in the real pixels), or read them with scene.color_at; never guess a colour word. Do not hard-code positions of moving things. Return the player in every frame where it is on screen (None only when it really is not, for instance on a menu). Do not decide what to press: that is written later. Keep it under 50 lines and output only the code, starting with `def find(scene):`."""
+player = the one object the user's keys or mouse move (it stays on screen); hazards = what hurts it or ends the run; targets = what the brief says to reach, collect, destroy or stay on. Ignore text, the score and other HUD, life icons, thin bands along the screen edges and specks. Find things by colour, size, shape and motion: use the colours given with the zoomed pictures (they were measured in the real pixels), or read them with scene.color_at; never guess a colour word. Do not hard-code positions of moving things. Return the player in every frame where it is on screen (None only when it really is not, for instance on a menu). Do not decide what to press: that is written later. Keep it under 50 lines and output only the code, starting with `def find(scene):`. You may add comment lines starting with `# NOTE:` for what you learned about this game (colours, sizes, traps); they are kept and shown to you next time."""
 STRAT_SYSTEM = """You write the control function of a real-time browser game: policy(scene), run every 0.2 seconds on the CPU (under 100 ms, never raise). Finding the objects is already done: a function find(scene) exists (its code is shown to you) and returns {'player': box or None, 'hazards': [boxes], 'targets': [boxes]}, a box being {'cx', 'cy', 'w', 'h'} in pixels (y grows downward). You decide what to press.
 
 def policy(scene):
@@ -688,7 +688,37 @@ def policy(scene):
 
 Work out from the brief and the plan how to score and what ends the run, then turn it into rules on the boxes from find(). Timing: your keys land about a second after the screenshot, so a rule like "press left when the target is left" overshoots and swings. Use a dead zone wider than one step of movement, press the correcting key for one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing. Aim the mouse where a moving thing will be (its position plus its speed times about one second), not where it is.
 If find() returns no player, do not stand still and do not guess one direction: sweep left for 10 steps then right for 10 steps. Menus, title and game-over screens: if there is a button, click it with return ['Mouse'], (x, y) where x, y come from the pixels of the button (scene.rgb, scene.color_mask).
-Rules: pure Python, no printing, no file or network access, key names inside a list. Keep it under 50 lines. Output only the code. Begin the function body with 3 to 5 comment lines that are your plan: `# goal: what earns score`, `# avoid: what ends the run`, `# rule: what to press and when`; then the code."""
+Rules: pure Python, no printing, no file or network access, key names inside a list. Keep it under 50 lines. Output only the code. Begin the function body with 3 to 5 comment lines that are your plan: `# goal: what earns score`, `# avoid: what ends the run`, `# rule: what to press and when`; then the code. You may add comment lines starting with `# NOTE:` for what you learned about this game; they are kept and shown to you next time."""
+
+
+NOTES = {"game": None, "lines": []}
+
+
+def note(line):
+    """A line the agent keeps about the game it is playing (what worked, what failed, what the writer noted): shown to the writer on its next steps, saved next to the policies."""
+    g = FILES.get("game")
+    if NOTES["game"] != g:
+        NOTES.update(game=g, lines=[])
+    line = " ".join(str(line).split())[:200]
+    if not line or line in NOTES["lines"]:
+        return
+    NOTES["lines"].append(line)
+    del NOTES["lines"][:-25]
+    try:
+        POLICY_DIR.mkdir(parents=True, exist_ok=True)
+        (POLICY_DIR / f"notes_{g}.txt").write_text(chr(10).join(NOTES["lines"]), encoding="utf8")
+    except OSError:
+        pass
+
+
+def notes_text():
+    lines = NOTES["lines"] if NOTES["game"] == FILES.get("game") else []
+    return ("NOTES ABOUT THIS GAME from earlier steps (yours and the program's, newest last): use them and do not repeat what failed:" + chr(10) + chr(10).join("- " + l for l in lines[-15:])) if lines else ""
+
+
+def model_notes(code):
+    for m in re.finditer(r"#\s*NOTE:\s*(.+)", code or ""):
+        note("you noted: " + m.group(1))
 
 
 FIND_CACHE = {"game": None, "code": None, "fn": None}
@@ -738,7 +768,7 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
         else:
             log("[find] the kept finder fails on the recent frames: written again")
     if found is None:
-        msg0 = head + chr(10) * 2 + chr(10).join(seen_lines) + (chr(10) * 2 + look_text(looked, 2) if looked else "") + chr(10) * 2 + "Write find(scene) now."
+        msg0 = head + chr(10) * 2 + chr(10).join(seen_lines) + (chr(10) * 2 + look_text(looked, 2) if looked else "") + (chr(10) * 2 + notes_text() if notes_text() else "") + chr(10) * 2 + "Write find(scene) now."
         msg, last = msg0, None
         for i in range(tries):
             t_try = time.time()
@@ -767,15 +797,20 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
             if problem is None:
                 found = (reply, fn)
                 FIND_CACHE.update(game=game, code=reply, fn=fn)
+                n_pl = sum(1 for _, sn in runs if sn and sn[0])
+                note(f"find() passed its checks: player found in {n_pl} of {len(runs)} recorded frames" + (f", typical size {int(np.median([sn[0][2] for _, sn in runs if sn and sn[0]]))}x{int(np.median([sn[0][3] for _, sn in runs if sn and sn[0]]))} px" if n_pl else ""))
+                model_notes(reply)
                 break
             log(f"[find try {i + 1} failed] {problem}")
+            note(f"find() try failed: {problem[:150]}")
+            model_notes(reply)
             msg = msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + "Write the complete corrected function, kept short."
         if found is None:
             end_record(rec, "not installed: find() failed its checks")
             raise ValueError("find() failed its checks: " + str(problem))
     find_code, find_fn = found
     last_runs = perception_run(_as_policy(find_fn), trace[-3:], n=3)
-    msg0 = (text + chr(10) * 2 + "The finder, already written and checked; call find(scene) in your policy:" + chr(10) + "```python" + chr(10) + find_code + chr(10) + "```" + chr(10)
+    msg0 = (text + (chr(10) * 2 + notes_text() if notes_text() else "") + chr(10) * 2 + "The finder, already written and checked; call find(scene) in your policy:" + chr(10) + "```python" + chr(10) + find_code + chr(10) + "```" + chr(10)
             + describe_found(last_runs[-1][1] if last_runs else None) + chr(10) + "Write policy(scene) now.")
     msg = msg0
     for i in range(tries):
@@ -792,9 +827,11 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
             problem = f"it does not compile: {repr(e)[:160]}"
         tr["problem"] = problem
         if problem is None:
+            model_notes(reply)
             end_record(rec, "accepted")
             return code, fn, i
         log(f"[policy try {i + 1} failed] {problem}")
+        note(f"policy try failed: {problem[:150]}")
         tr["file"] = getattr(save_policy(reply, f"REJECTED (try {i + 1}): {problem}", "rejected"), "name", None)
         msg = msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + "Write the complete corrected function, kept short (under 50 lines)."
     end_record(rec, "not installed")
@@ -1260,6 +1297,7 @@ class Agent:
         summary = {a: f"{len(v)}x mean {sum(v) / len(v):.1f}" for a, v in rewards.items() if v}
         if self.arm == "code" and self.code:
             self.history.append((self.code, round(survived, 1), self.policy))
+            note(f"a policy played an attempt: survived {survived:.1f} s, score {score}")
             note_file(self.files.get(self.code), f"attempt {len(self.attempts)}: survived {survived:.1f}s score={score}"
                       + (f" idle={100 * sum(self.pol_recent) / len(self.pol_recent):.0f}%" if self.pol_recent else ""))
         self.last_share = sum(self.pol_recent) / len(self.pol_recent) if self.pol_recent else None

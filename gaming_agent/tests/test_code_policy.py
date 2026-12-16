@@ -824,13 +824,14 @@ def test_the_writer_sees_a_gridded_frame_picks_regions_and_gets_crops_with_their
 
 
 FIND_OK = "def find(scene):\n    m = scene.me()\n    return {'player': m, 'hazards': [], 'targets': scene.find('white')[:2]}"
-STRAT_OK = "def policy(scene):\n    o = find(scene)\n    p = o['player']\n    return ['ArrowLeft'] if p and p['cx'] < scene.w / 2 else ['ArrowRight']"
+STRAT_OK = "def policy(scene):\n    # NOTE: the ship is the pale green thing\n    o = find(scene)\n    p = o['player']\n    return ['ArrowLeft'] if p and p['cx'] < scene.w / 2 else ['ArrowRight']"
 
 
 def test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is_not_installed():
     import shutil
     shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
     AC.FILES.update(game='fake_two', n=0, restart=None)
+    AC.NOTES.update(game=None, lines=[])
     trace = _recorded()
     calls = []
     replies = {"find": [FIND_OK], "policy": [STRAT_OK]}
@@ -851,6 +852,11 @@ def test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is
         calls.clear(); replies["policy"] = [STRAT_OK]                                # a second write of the same game: the finder is kept, only the strategy is asked
         AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         assert [c[0] for c in calls] == ["policy"], calls
+        assert "NOTES ABOUT THIS GAME" in calls[0][1] and "find() passed its checks" in calls[0][1] and "you noted: the ship is the pale green thing" in calls[0][1], calls[0][1][-700:]
+        assert (AC.POLICY_DIR / "notes_fake_two.txt").exists()
+        AC.FILES["game"] = "another_game"
+        assert AC.notes_text() == "", "notes belong to one game"
+        AC.FILES["game"] = "fake_two"
         AC.FIND_CACHE.update(game=None, code=None, fn=None)
         calls.clear(); replies["find"] = ["def find(scene):\n    return {'player': None, 'hazards': [], 'targets': []}"] * 2
         try:
