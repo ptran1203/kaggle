@@ -51,7 +51,7 @@ flowchart TD
 | Coach | `lv/coach.py`, `lv/notes.py` | Writes the card: game model, strategy, pace, threat. Pace also comes from the measured share of changing ticks. |
 | Playbooks | `strategies/*.md`, `lv/playbooks.py` | How-to text per kind of game (shooter, action, racing, puzzle, turn-based, clicker, exploration). Coach picks one. |
 | Helper thread | `lv/judge.py`, `lv/insights.py`, `lv/learned.py` | Referee judges each input from before/after pictures. Insights = general rules. Scratchpad = facts about this board. One call at a time, dropped if slow. |
-| Controller | `agent_code.py`, `lv/policy_api.py`, `lv/scene2.py` | Model writes `policy(scene)`. `scene` has blobs, helpers (`lead`, `coming`, `dodge_dir`...), raw pixels (`rgb`, `np`, limited `cv2`). Rewritten every 30 s. |
+| Controller | `agent_code.py` (the Agent loop), `lv/code_write.py` (writing find + policy), `lv/code_check.py` (compile and perception checks), `lv/code_io.py` (model calls, log, files), `lv/code_prompts.py`, `lv/policy_api.py`, `lv/scene2.py` | Model writes `policy(scene)`. `scene` has blobs, helpers (`lead`, `coming`, `dodge_dir`...), raw pixels (`rgb`, `np`, limited `cv2`). Rewritten every 30 s. |
 | Backend | `lv/backend.py`, `lv/kserver.py` | Starts the model server (Qwen4, Inkling, Flash-Next). Grammar forces the reply format. |
 | Run and read | `kaggle_nb/exp_run.py`, `ship.py`, `fetch_run.py`, `make_video.py` | Run on Kaggle, commit and upload, download and log, render video. |
 

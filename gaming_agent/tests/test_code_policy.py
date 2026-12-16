@@ -13,12 +13,13 @@ import test_loop  # noqa: F401  (sets up the import paths, the fake harness pack
 from PIL import Image
 
 import agent_code as AC
+from lv import code_check as CK, code_io as IO, code_prompts as P, code_write as W  # noqa: E402
 
 import tempfile
 from pathlib import Path
 _tmp = Path(tempfile.mkdtemp())
 AC.KIND = 'any'                       # the older tests play the controller in a game whose coach says nothing about THREAT
-AC.LOG, AC.POLICY_DIR = _tmp / 'code_policies.log', _tmp / 'policies'          # the tests must not write into logs/
+IO.LOG, IO.POLICY_DIR = _tmp / 'code_policies.log', _tmp / 'policies'          # the tests must not write into logs/
 
 
 def test_a_reply_cut_by_the_budget_is_asked_again_with_more_room():
@@ -28,20 +29,20 @@ def test_a_reply_cut_by_the_budget_is_asked_again_with_more_room():
         budgets.append(body['n_predict'])
         cut = body['n_predict'] < 4800
         return {'content': '    return []' if not cut else '    keys = [', 'stop_type': 'limit' if cut else 'word'}
-    old = AC.server_json, AC.action_prefix
-    AC.server_json, AC.action_prefix = fake, (lambda *a, **k: 'prompt')
+    old = IO.server_json, IO.action_prefix
+    IO.server_json, IO.action_prefix = fake, (lambda *a, **k: 'prompt')
     try:
-        code = AC.ask_model('sys', 'text', Image.new('RGB', (64, 64)))
+        code = IO.ask_model('sys', 'text', Image.new('RGB', (64, 64)))
     finally:
-        AC.server_json, AC.action_prefix = old
+        IO.server_json, IO.action_prefix = old
     assert budgets == [2400, 4800], budgets
-    assert code.endswith('return []') and AC.compile_policy(code)(types.SimpleNamespace(blobs=[])) == []
+    assert code.endswith('return []') and CK.compile_policy(code)(types.SimpleNamespace(blobs=[])) == []
     budgets.clear()
-    AC.server_json, AC.action_prefix = (lambda p, b, timeout=60: (budgets.append(b['n_predict']), {'content': 'x', 'stop_type': 'limit'})[1]), (lambda *a, **k: 'p')
+    IO.server_json, IO.action_prefix = (lambda p, b, timeout=60: (budgets.append(b['n_predict']), {'content': 'x', 'stop_type': 'limit'})[1]), (lambda *a, **k: 'p')
     try:
-        AC.ask_model('sys', 'text', Image.new('RGB', (64, 64)))
+        IO.ask_model('sys', 'text', Image.new('RGB', (64, 64)))
     finally:
-        AC.server_json, AC.action_prefix = old
+        IO.server_json, IO.action_prefix = old
     assert budgets == [2400, 4800], 'the budget stops at the maximum'
 
 
@@ -51,9 +52,9 @@ def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_repla
 
     def fake_write(text, image, trace, tries=3, end_image=None, full=None):
         written.append(text)
-        return good, AC.compile_policy(good), 0
-    old = AC.write_policy
-    AC.write_policy = fake_write
+        return good, CK.compile_policy(good), 0
+    old = W.write_policy
+    W.write_policy = fake_write
     agent = AC.Agent.__new__(AC.Agent)                      # not __init__: it starts the model server
     agent.pool = AC.ThreadPoolExecutor(1)
     agent.reset_game()
@@ -61,7 +62,7 @@ def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_repla
     try:
         info = {'description': 'Dodge.', 'controls': 'Arrows.', 'width': test_loop.W, 'height': test_loop.H, 'game_id': 'fake', 'title': 'fake', 'genre': 'x'}
         idle = "def policy(scene):\n    return []"
-        agent.policy, agent.code = AC.compile_policy(idle), idle
+        agent.policy, agent.code = CK.compile_policy(idle), idle
         agent.key = (info['game_id'], info['description'])
         agent.want_rewrite = False
         keys_seen, t = [], 0.0
@@ -79,34 +80,34 @@ def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_repla
         assert ['ArrowRight'] in keys_seen, 'the new policy pressed keys in the same attempt'
         assert len(written) <= 3, 'rewrites are capped'
     finally:
-        AC.write_policy = old
+        W.write_policy = old
 
 
 def test_every_policy_is_saved_as_a_file_with_its_result_and_rejected_ones_too():
     import shutil
-    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
-    AC.FILES.update(game='fake', n=0)
+    shutil.rmtree(IO.POLICY_DIR, ignore_errors=True)
+    IO.FILES.update(game='fake', n=0)
     broken = 'def policy(scene):\n    keys = ['
     good = "def policy(scene):\n    return ['ArrowLeft']"
     replies = [broken, STRAT_OK]
-    old = AC.ask_model, AC.see_line
-    AC.ask_model, AC.see_line = (lambda system, text, image: FIND_OK if system is AC.FIND_SYSTEM else replies.pop(0)), (lambda image, q: 'a line')
-    AC.FIND_CACHE.update(game=None, code=None, fn=None)
+    old = IO.ask_model, IO.see_line
+    IO.ask_model, IO.see_line = (lambda system, text, image: FIND_OK if system is P.FIND_SYSTEM else replies.pop(0)), (lambda image, q: 'a line')
+    W.FIND_CACHE.update(game=None, code=None, fn=None)
     try:
-        code, fn, tries = AC.write_policy('brief', Image.new('RGB', (64, 64)), _recorded(), tries=3)
+        code, fn, tries = W.write_policy('brief', Image.new('RGB', (64, 64)), _recorded(), tries=3)
     finally:
-        AC.ask_model, AC.see_line = old
-        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        IO.ask_model, IO.see_line = old
+        W.FIND_CACHE.update(game=None, code=None, fn=None)
     assert tries == 1 and code.endswith(STRAT_OK)
-    names = sorted(f.name for f in AC.POLICY_DIR.iterdir() if f.suffix == '.py')
+    names = sorted(f.name for f in IO.POLICY_DIR.iterdir() if f.suffix == '.py')
     assert names == ['rejected_fake_01.py'], names
-    recs = [json.loads(l) for l in (AC.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()]
+    recs = [json.loads(l) for l in (IO.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()]
     ptries = [t for t in recs[-1]['tries'] if t['stage'] == 'policy']
     assert recs[-1]['outcome'] == 'accepted' and len(ptries) == 2 and ptries[0]['file'] == 'rejected_fake_01.py' and ptries[0]['problem'], recs[-1]
-    text = (AC.POLICY_DIR / names[0]).read_text()
+    text = (IO.POLICY_DIR / names[0]).read_text()
     assert text.startswith('# REJECTED (try 1): it does not compile') and 'keys = [' in text
-    path = AC.save_policy(good, 'accepted after 2 tries')
-    AC.note_file(path, 'attempt 1: survived 12.3s score=None idle=0%')
+    path = IO.save_policy(good, 'accepted after 2 tries')
+    IO.note_file(path, 'attempt 1: survived 12.3s score=None idle=0%')
     text = path.read_text()
     assert path.name == 'policy_fake_02.py' and text.splitlines()[0] == '# accepted after 2 tries' and text.splitlines()[-1].startswith('# attempt 1: survived 12.3s')
     compile(text, 'policy_fake_02.py', 'exec')                       # the file is a valid Python file
@@ -120,9 +121,9 @@ def test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite
     def fake_write(text, image, trace, tries=3, end_image=None, full=None):
         written.append(text)
         code = pending_codes.pop(0) if pending_codes else "def policy(scene):\n    return ['ArrowUp']"
-        return code, AC.compile_policy(code), 0
-    old_w, old_every = AC.write_policy, AC.POLICY_EVERY_S
-    AC.write_policy, AC.POLICY_EVERY_S = fake_write, 6.0
+        return code, CK.compile_policy(code), 0
+    old_w, old_every = W.write_policy, AC.POLICY_EVERY_S
+    W.write_policy, AC.POLICY_EVERY_S = fake_write, 6.0
     agent = AC.Agent.__new__(AC.Agent)
     agent.pool = AC.ThreadPoolExecutor(1)
     agent.reset_game()
@@ -131,7 +132,7 @@ def test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite
     try:
         info = {'description': 'Dodge.', 'controls': 'Arrows.', 'width': test_loop.W, 'height': test_loop.H, 'game_id': 'fake', 'title': 'f', 'genre': 'x'}
         first = "def policy(scene):\n    return ['ArrowLeft']"
-        agent.policy, agent.code, agent.key, agent.want_rewrite = AC.compile_policy(first), first, (info['game_id'], info['description']), False
+        agent.policy, agent.code, agent.key, agent.want_rewrite = CK.compile_policy(first), first, (info['game_id'], info['description']), False
         agent.written_t = 0.0
         t, played = 0.0, []
         for i in range(260):
@@ -145,11 +146,11 @@ def test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite
         assert written and 'HOW YOUR RUNNING POLICY DID' in written[0] and 'ArrowLeft x' in written[0] and "return ['ArrowLeft']" in written[0], written[0][-700:]
         assert 'score readings 30 -> 30' in written[0] or 'score readings 10 -> 30' in written[0], 'the score readings of its life are in the numbers'
         assert any('ArrowUp' in c for c in played), 'a later periodic rewrite played'
-        log = AC.LOG.read_text()
+        log = IO.LOG.read_text()
         assert '[policy idle]' in log and '[policy rollback]' in log, 'the idle replacement was rolled back to the version that pressed keys'
         assert len(agent.versions) >= 1 and agent.versions[0]['steps'] >= AC.IDLE_MIN_STEPS
     finally:
-        AC.write_policy, AC.POLICY_EVERY_S = old_w, old_every
+        W.write_policy, AC.POLICY_EVERY_S = old_w, old_every
 
 
 def _wake_agent(policy_code, rewrite_code=None):
@@ -158,13 +159,13 @@ def _wake_agent(policy_code, rewrite_code=None):
     def fake_write(text, image, trace, tries=3, end_image=None, full=None):
         written.append(text)
         code = rewrite_code or policy_code
-        return code, AC.compile_policy(code), 0
+        return code, CK.compile_policy(code), 0
     agent = AC.Agent.__new__(AC.Agent)
     agent.pool = AC.ThreadPoolExecutor(1)
     agent.reset_game()
     agent.base = types.SimpleNamespace(general=None, step=lambda obs, tools: AC.Action('sequence', {'steps': [{'keys': ['Enter'], 'duration_ms': 200}]}))      # the general agent: Enter
     info = {'description': 'Dodge.', 'controls': 'Arrows.', 'width': test_loop.W, 'height': test_loop.H, 'game_id': 'fake', 'title': 'f', 'genre': 'x'}
-    agent.policy, agent.code, agent.key, agent.want_rewrite, agent.written_t = AC.compile_policy(policy_code), policy_code, (info['game_id'], info['description']), False, 0.0
+    agent.policy, agent.code, agent.key, agent.want_rewrite, agent.written_t = CK.compile_policy(policy_code), policy_code, (info['game_id'], info['description']), False, 0.0
     return agent, info, written, fake_write
 
 
@@ -185,8 +186,8 @@ def _play(agent, info, frames_at, n=80, white_at=None):
 
 
 def test_handoff_is_read_from_the_policy_return():
-    assert AC.handoff_reason('handoff') == '' and AC.handoff_reason(('handoff', 'a menu I do not know')) == 'a menu I do not know'
-    assert AC.handoff_reason(['ArrowLeft']) is None and AC.handoff_reason((['ArrowLeft'], (3, 4))) is None and AC.handoff_reason(None) is None
+    assert CK.handoff_reason('handoff') == '' and CK.handoff_reason(('handoff', 'a menu I do not know')) == 'a menu I do not know'
+    assert CK.handoff_reason(['ArrowLeft']) is None and CK.handoff_reason((['ArrowLeft'], (3, 4))) is None and CK.handoff_reason(None) is None
 
 
 def test_a_live_policy_gets_the_frame_and_the_helpers_and_its_step_time_is_in_the_numbers():
@@ -202,11 +203,11 @@ def test_the_self_check_runs_policies_that_read_pixels_on_recorded_scenes():
     for i in range(20):
         img = Image.open(io.BytesIO(test_loop.frame(i))).convert('RGB')
         trace.append(AC.S.analyze(img, trace[-1] if trace else None, 0.2))
-    pix = AC.compile_policy("def policy(scene):\n    m = scene.color_mask((200, 0, 0), (255, 120, 120))\n    c = scene.centroid(m)\n    return ['ArrowLeft'] if c is None or c[0] < scene.w / 2 else ['ArrowRight']")
-    r = AC.self_check(pix, trace, True)
+    pix = CK.compile_policy("def policy(scene):\n    m = scene.color_mask((200, 0, 0), (255, 120, 120))\n    c = scene.centroid(m)\n    return ['ArrowLeft'] if c is None or c[0] < scene.w / 2 else ['ArrowRight']")
+    r = CK.self_check(pix, trace, True)
     assert r is None or 'does not react' in r, r                       # it ran on every recorded scene without raising and within the time limit
-    assert AC.self_check(AC.compile_policy("def policy(scene):\n    return scene.rgb.nonexistent"), trace, True).startswith('it raised')
-    assert AC.self_check(AC.compile_policy("def policy(scene):\n    return 'handoff'"), trace, False) is None, 'a handoff is a valid return'
+    assert CK.self_check(CK.compile_policy("def policy(scene):\n    return scene.rgb.nonexistent"), trace, True).startswith('it raised')
+    assert CK.self_check(CK.compile_policy("def policy(scene):\n    return 'handoff'"), trace, False) is None, 'a handoff is a valid return'
 
 def test_a_pixel_policy_is_not_rejected_for_the_time_the_frame_takes_and_a_really_slow_one_is():
     import io
@@ -214,30 +215,30 @@ def test_a_pixel_policy_is_not_rejected_for_the_time_the_frame_takes_and_a_reall
     for i in range(20):
         img = Image.open(io.BytesIO(test_loop.frame(i))).convert('RGB')
         trace.append(AC.S.analyze(img, trace[-1] if trace else None, 0.2))
-    pix = AC.compile_policy("def policy(scene):\n    a = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.3, 0.7))\n    b = scene.centroid(scene.color_mask((0, 100, 200), (100, 200, 255)))\n    return ['ArrowLeft'] if a is None else ['ArrowRight']")
-    r = AC.self_check(pix, trace, False)
+    pix = CK.compile_policy("def policy(scene):\n    a = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.3, 0.7))\n    b = scene.centroid(scene.color_mask((0, 100, 200), (100, 200, 255)))\n    return ['ArrowLeft'] if a is None else ['ArrowRight']")
+    r = CK.self_check(pix, trace, False)
     assert r is None, r
-    slow = AC.compile_policy("def policy(scene):\n    t = 0\n    for i in range(8000000):\n        t += i\n    return ['ArrowLeft']")
-    r = AC.self_check(slow, trace, False)
+    slow = CK.compile_policy("def policy(scene):\n    t = 0\n    for i in range(8000000):\n        t += i\n    return ['ArrowLeft']")
+    r = CK.self_check(slow, trace, False)
     assert r and r.startswith('it is too slow') and 'ms per call' in r, r
 
 
 def test_key_names_are_forgiven_and_isinstance_is_available():
-    assert AC.parse_out(['enter'], 100, 100)[0] == ['Enter'] and AC.parse_out('ArrowLeft', 100, 100)[0] == ['ArrowLeft']
-    assert AC.parse_out(('space', (5, 6)), 100, 100) == (['Space'], [], (5, 6))
-    assert AC.parse_out(['arrowleft', 'mouse'], 100, 100) == (['ArrowLeft'], ['left'], None)
+    assert CK.parse_out(['enter'], 100, 100)[0] == ['Enter'] and CK.parse_out('ArrowLeft', 100, 100)[0] == ['ArrowLeft']
+    assert CK.parse_out(('space', (5, 6)), 100, 100) == (['Space'], [], (5, 6))
+    assert CK.parse_out(['arrowleft', 'mouse'], 100, 100) == (['ArrowLeft'], ['left'], None)
     try:
-        AC.parse_out(['banana'], 100, 100)
+        CK.parse_out(['banana'], 100, 100)
         assert False
     except ValueError:
         pass
-    assert AC.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if isinstance(scene.t, float) else []")(types.SimpleNamespace(t=1.0)) == ['ArrowLeft']
+    assert CK.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if isinstance(scene.t, float) else []")(types.SimpleNamespace(t=1.0)) == ['ArrowLeft']
 
 
 def test_the_controller_plays_only_hostile_real_time_games():
     def general(threat, pace='fast'):
         return types.SimpleNamespace(game_model={'THREAT': threat} if threat else {}, nt=types.SimpleNamespace(pace=pace))
-    old_kind, old_w = AC.KIND, AC.write_policy
+    old_kind, old_w = AC.KIND, W.write_policy
     AC.KIND = 'hostile'
     try:
         agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
@@ -250,18 +251,18 @@ def test_the_controller_plays_only_hostile_real_time_games():
         AC.KIND = 'any'
         assert agent.eligible() is True
         AC.KIND = 'hostile'
-        AC.write_policy = fake
+        W.write_policy = fake
         agent.base.general = general('benign, the road just scrolls')
         played = _play(agent, info, None, n=40)
         assert ['ArrowRight'] not in played and ['Enter'] in played and not written, 'a benign game: the general agent plays, no policy is written'
         agent2, info2, written2, fake2 = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
-        AC.write_policy = fake2
+        W.write_policy = fake2
         agent2.base.general = general('hostile, falling blocks')
         played = _play(agent2, info2, None, n=40)
         assert ['ArrowRight'] in played, 'a hostile game: the policy plays'
-        assert "[controller] on" in AC.LOG.read_text() and "[controller] off" in AC.LOG.read_text()
+        assert "[controller] on" in IO.LOG.read_text() and "[controller] off" in IO.LOG.read_text()
     finally:
-        AC.KIND, AC.write_policy = old_kind, old_w
+        AC.KIND, W.write_policy = old_kind, old_w
 
 
 def _play_moving(agent, info, pattern):
@@ -287,12 +288,12 @@ def test_the_restart_key_is_read_from_the_start_line():
 
 def test_after_a_death_the_controller_presses_the_start_key_itself_and_then_hands_over():
     agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
-    old_w = AC.write_policy
-    AC.write_policy = fake
+    old_w = W.write_policy
+    W.write_policy = fake
     try:
         return _restart_checks(agent, info)
     finally:
-        AC.write_policy = old_w
+        W.write_policy = old_w
 
 
 def _restart_checks(agent, info):
@@ -342,93 +343,93 @@ BAND_SEEN = "def policy(scene):\n    c = scene.centroid(scene.color_mask((235, 2
 
 def test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one():
     trace = _recorded()
-    runs = lambda code: AC.perception_run(AC.compile_policy(code), trace)
-    assert AC.perception_numbers(runs(GOOD_SEEN)) is None, AC.perception_numbers(runs(GOOD_SEEN))
-    assert "did not set scene.state['seen']" in AC.perception_numbers(runs("def policy(scene):\n    return ['ArrowLeft']"))
-    assert 'covers more than 5%' in AC.perception_numbers(runs(BAND_SEEN))
-    assert 'only 0 of' in AC.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
+    runs = lambda code: CK.perception_run(CK.compile_policy(code), trace)
+    assert CK.perception_numbers(runs(GOOD_SEEN)) is None, CK.perception_numbers(runs(GOOD_SEEN))
+    assert "did not set scene.state['seen']" in CK.perception_numbers(runs("def policy(scene):\n    return ['ArrowLeft']"))
+    assert 'covers more than 5%' in CK.perception_numbers(runs(BAND_SEEN))
+    assert 'only 0 of' in CK.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
     jump = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 30 if n % 2 else scene.w - 30, 'cy': 50, 'w': 20, 'h': 20}}\n    return []"
-    assert 'jumps across the screen' in AC.perception_numbers(runs(jump))
+    assert 'jumps across the screen' in CK.perception_numbers(runs(jump))
     static = "def policy(scene):\n    scene.state['seen'] = {'player': {'cx': 400, 'cy': 300, 'w': 20, 'h': 20}}\n    return []"
-    assert AC.perception_numbers(runs(static)) is None, 'no keys were pressed on the recording: a still player is fine'
+    assert CK.perception_numbers(runs(static)) is None, 'no keys were pressed on the recording: a still player is fine'
     for scn in trace:
         scn['_keys'] = ['ArrowRight']
-    assert 'never moved' in AC.perception_numbers(runs(static))
-    assert AC.seen_of({'seen': 'junk'}) is None and AC.seen_of({'seen': {'player': (5, 6), 'hazards': [(1, 2, 3, 4)], 'targets': [{'cx': 1, 'cy': 1}]}}) == ((5.0, 6.0, 16.0, 16.0), [(1.0, 2.0, 3.0, 4.0)], [(1.0, 1.0, 16.0, 16.0)])
+    assert 'never moved' in CK.perception_numbers(runs(static))
+    assert CK.seen_of({'seen': 'junk'}) is None and CK.seen_of({'seen': {'player': (5, 6), 'hazards': [(1, 2, 3, 4)], 'targets': [{'cx': 1, 'cy': 1}]}}) == ((5.0, 6.0, 16.0, 16.0), [(1.0, 2.0, 3.0, 4.0)], [(1.0, 1.0, 16.0, 16.0)])
 
 
 def test_no_policy_is_written_while_no_test_frame_shows_a_player_until_the_waits_run_out():
-    AC.FILES.update(game='fake_menu', n=0, menu_waits=0)
+    IO.FILES.update(game='fake_menu', n=0, menu_waits=0)
     trace = _recorded()
     asked = []
-    old = AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC
+    old = IO.ask_model, IO.see_line, IO.ask_text, W.SPEC
     try:
-        AC.SPEC = True
-        AC.ask_model, AC.see_line = (lambda system, text, image: asked.append(text) or GOOD_SEEN), (lambda image, q: 'a title screen')
-        AC.ask_text = lambda system, q, image, n=200: "PLAYER: NONE\nHAZARDS: NONE\nTARGETS: NONE"
-        AC.SPEC_CACHE.update(game=None, spec=None)
+        W.SPEC = True
+        IO.ask_model, IO.see_line = (lambda system, text, image: asked.append(text) or GOOD_SEEN), (lambda image, q: 'a title screen')
+        IO.ask_text = lambda system, q, image, n=200: "PLAYER: NONE\nHAZARDS: NONE\nTARGETS: NONE"
+        W.SPEC_CACHE.update(game=None, spec=None)
         try:
-            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=1)
+            W.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=1)
             raise AssertionError('a menu screen must not get a policy yet')
-        except AC.NotPlaying:
+        except W.NotPlaying:
             pass
-        assert not asked and AC.SPEC_CACHE['spec'] is None, 'the model must not be asked for code, and the menu answer is not cached'
-        AC.FILES['menu_waits'] = AC.MENU_WAITS_MAX                         # waited long enough: write from what there is
-        assert AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=1)[2] == 0 and asked
+        assert not asked and W.SPEC_CACHE['spec'] is None, 'the model must not be asked for code, and the menu answer is not cached'
+        IO.FILES['menu_waits'] = W.MENU_WAITS_MAX                         # waited long enough: write from what there is
+        assert W.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=1)[2] == 0 and asked
     finally:
-        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC = old
-        AC.SPEC_CACHE.update(game=None, spec=None)
-        AC.FILES['menu_waits'] = 0
+        IO.ask_model, IO.see_line, IO.ask_text, W.SPEC = old
+        W.SPEC_CACHE.update(game=None, spec=None)
+        IO.FILES['menu_waits'] = 0
 
 
 def test_the_screen_ledger_is_one_background_job_at_a_time_and_the_writer_is_shown_the_restart_screen():
     import shutil
     from lv import judge as J
-    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
-    p = AC.parse_screen("KIND: death | NOTE: game over, results | BUTTON: 50 62.5")
+    shutil.rmtree(IO.POLICY_DIR, ignore_errors=True)
+    p = IO.parse_screen("KIND: death | NOTE: game over, results | BUTTON: 50 62.5")
     assert p == {'kind': 'death', 'note': 'game over, results', 'button': (50.0, 62.5)}, p
-    assert AC.parse_screen("KIND: playing | NOTE: ship and asteroids | BUTTON: none")['button'] is None and AC.parse_screen("nonsense") is None and AC.parse_screen("KIND: sleeping") is None
+    assert IO.parse_screen("KIND: playing | NOTE: ship and asteroids | BUTTON: none")['button'] is None and IO.parse_screen("nonsense") is None and IO.parse_screen("KIND: sleeping") is None
     calls = []
-    old = AC.SCREENS, AC.screen_line
+    old = AC.SCREENS, IO.screen_line
     try:
         AC.SCREENS = True
-        AC.screen_line = lambda image: calls.append(1) or "KIND: death | NOTE: game over | BUTTON: 50 60"
+        IO.screen_line = lambda image: calls.append(1) or "KIND: death | NOTE: game over | BUTTON: 50 60"
         agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
         _play(agent, info, None, n=100)                       # 20 s of steps, 5 per second
         J.wait()
         assert 1 <= len(calls) <= 6, f"{len(calls)} looks in 20 s: one every {AC.SCREEN_EVERY_S:g} s at most"
         rs = agent._restart_screen()
         assert rs is not None and rs['kind'] == 'death' and abs(rs['button_px'][0] - 0.5 * test_loop.W) < 1 and rs['thumb'].size[0] <= 640
-        lines = [json.loads(l) for l in (AC.LOG.parent / 'screens.jsonl').read_text().splitlines()]
-        assert lines and lines[-1]['kind'] == 'death' and (AC.POLICY_DIR / lines[-1]['image']).is_file()
+        lines = [json.loads(l) for l in (IO.LOG.parent / 'screens.jsonl').read_text().splitlines()]
+        assert lines and lines[-1]['kind'] == 'death' and (IO.POLICY_DIR / lines[-1]['image']).is_file()
         texts, images = [], []
-        old_ask = AC.ask_model, AC.see_line, AC.SPEC
+        old_ask = IO.ask_model, IO.see_line, W.SPEC
         try:
-            AC.SPEC = False
-            AC.ask_model, AC.see_line = (lambda system, text, image: texts.append(text) or images.append(image) or (FIND_OK if system is AC.FIND_SYSTEM else STRAT_OK)), (lambda image, q: 'a line')
-            AC.FILES['restart'] = rs
-            AC.FIND_CACHE.update(game=None, code=None, fn=None)
-            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
+            W.SPEC = False
+            IO.ask_model, IO.see_line = (lambda system, text, image: texts.append(text) or images.append(image) or (FIND_OK if system is P.FIND_SYSTEM else STRAT_OK)), (lambda image, q: 'a line')
+            IO.FILES['restart'] = rs
+            W.FIND_CACHE.update(game=None, code=None, fn=None)
+            W.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
             assert "Picture 2: a death screen" in texts[-1] and "game over" in texts[-1] and "(320, 240)" in texts[-1], texts[-1][-500:]
             assert isinstance(images[-1], list) and [im.size for im in images[-1]][0] == (320, 200) and images[-1][1].size[0] <= 640, 'two separate pictures, the first one at its own size'
-            AC.FILES['restart'] = None
+            IO.FILES['restart'] = None
             texts.clear(); images.clear()
-            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
+            W.write_policy('Game: g\nBrief: b', Image.new('RGB', (320, 200)), _recorded(), tries=1)
             assert not isinstance(images[-1], list), 'without a restart screen the writer gets the one picture as before'
         finally:
-            AC.ask_model, AC.see_line, AC.SPEC = old_ask
-            AC.FILES['restart'] = None
+            IO.ask_model, IO.see_line, W.SPEC = old_ask
+            IO.FILES['restart'] = None
     finally:
-        AC.SCREENS, AC.screen_line = old
+        AC.SCREENS, IO.screen_line = old
 
 
 def test_a_menu_with_a_moving_background_is_not_playing_when_the_screen_record_says_menu():
     from lv import judge as J
     state = {"kind": "menu"}
-    old = AC.SCREENS, AC.screen_line
+    old = AC.SCREENS, IO.screen_line
     try:
         AC.SCREENS = True
-        AC.screen_line = lambda image: "KIND: %s | NOTE: title screen | BUTTON: 50 60" % state["kind"]
+        IO.screen_line = lambda image: "KIND: %s | NOTE: title screen | BUTTON: 50 60" % state["kind"]
         agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
         agent.screen_t = -1e9
         played, alive, t = [], [], 0.0
@@ -444,9 +445,9 @@ def test_a_menu_with_a_moving_background_is_not_playing_when_the_screen_record_s
             t = round(t + 0.2, 3)
         assert not any(alive[5:55]) and ['ArrowRight'] not in played[5:55], 'a menu is not played'
         assert all(alive[85:]) and ['ArrowRight'] in played[85:], 'once the record says playing the policy plays'
-        assert '[screen] not playing' in AC.LOG.read_text() and '[screen] playing' in AC.LOG.read_text()
+        assert '[screen] not playing' in IO.LOG.read_text() and '[screen] playing' in IO.LOG.read_text()
     finally:
-        AC.SCREENS, AC.screen_line = old
+        AC.SCREENS, IO.screen_line = old
 
 
 def test_the_trace_keeps_recorded_pixels():
@@ -458,7 +459,7 @@ def test_the_trace_keeps_recorded_pixels():
 
 def test_helpers_and_constants_a_policy_defines_at_module_level_are_visible_inside_it():
     code = "LIMIT = 5\n\ndef helper(x):\n    return x + 1\n\ndef policy(scene):\n    return ['ArrowLeft'] if helper(1) < LIMIT else []"
-    assert AC.compile_policy(code)(None) == ['ArrowLeft']
+    assert CK.compile_policy(code)(None) == ['ArrowLeft']
 
 
 def test_a_policy_can_look_at_the_frames_before_the_current_one():
@@ -480,20 +481,20 @@ def test_with_flash_next_every_model_call_of_the_controller_goes_through_the_bac
 
     def no_server(*a, **k):
         raise AssertionError('server_json (the llama-server) must not be called with Flash-Next')
-    old = AC.FLASH, AC.MANAGER.generate, AC.server_json
-    AC.FLASH, AC.MANAGER.generate, AC.server_json = True, fake_generate, no_server
+    old = IO.FLASH, IO.MANAGER.generate, IO.server_json
+    IO.FLASH, IO.MANAGER.generate, IO.server_json = True, fake_generate, no_server
     img = Image.new('RGB', (64, 64))
     try:
         replies = ["Here it is:\n```python\ndef policy(scene):\n    return ['ArrowLeft']\n```\nDone."]
-        code = AC.ask_model('sys', 'text', img)
-        assert code == "def policy(scene):\n    return ['ArrowLeft']" and AC.compile_policy(code)(types.SimpleNamespace(blobs=[])) == ['ArrowLeft']
+        code = IO.ask_model('sys', 'text', img)
+        assert code == "def policy(scene):\n    return ['ArrowLeft']" and CK.compile_policy(code)(types.SimpleNamespace(blobs=[])) == ['ArrowLeft']
         replies = ["    return ['ArrowUp']"]
-        assert AC.ask_model('sys', 'text', img) == "def policy(scene):\n    return ['ArrowUp']"        # a bare body gets the header
+        assert IO.ask_model('sys', 'text', img) == "def policy(scene):\n    return ['ArrowUp']"        # a bare body gets the header
         replies = ['SEE: the player is at the bottom']
-        assert AC.see_line(img, 'where?') == 'the player is at the bottom'
+        assert IO.see_line(img, 'where?') == 'the player is at the bottom'
         assert [c[0] for c in calls] == ['judge'] * 3 and all(c[1] == 1 for c in calls), calls
     finally:
-        AC.FLASH, AC.MANAGER.generate, AC.server_json = old
+        IO.FLASH, IO.MANAGER.generate, IO.server_json = old
 
 
 def test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm():
@@ -513,31 +514,31 @@ def test_an_attempt_can_start_before_any_policy_exists_when_code_is_the_only_arm
 
 
 def test_a_retry_is_sampled_hotter_and_told_when_it_repeats_the_earlier_code():
-    shutil_ok = AC.POLICY_DIR.mkdir(parents=True, exist_ok=True)
-    AC.FILES.update(game='fake_retry', n=0)
+    shutil_ok = IO.POLICY_DIR.mkdir(parents=True, exist_ok=True)
+    IO.FILES.update(game='fake_retry', n=0)
     trace = _recorded()
     seen_t, texts = [], []
     def ask(system, text, image):
-        seen_t.append(AC.POLICY_TEMP["t"]); texts.append(text)
+        seen_t.append(IO.POLICY_TEMP["t"]); texts.append(text)
         return "def find(scene):\n    return ["
-    old = AC.ask_model, AC.see_line, AC.SPEC, AC.LOOK, AC.FIND_TRIES
+    old = IO.ask_model, IO.see_line, W.SPEC, W.LOOK, W.FIND_TRIES
     try:
-        AC.ask_model, AC.see_line, AC.SPEC, AC.LOOK, AC.FIND_TRIES = ask, (lambda image, q: 'a line'), False, False, 3
-        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        IO.ask_model, IO.see_line, W.SPEC, W.LOOK, W.FIND_TRIES = ask, (lambda image, q: 'a line'), False, False, 3
+        W.FIND_CACHE.update(game=None, code=None, fn=None)
         try:
-            AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=3)
+            W.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), trace, tries=3)
         except ValueError:
             pass
     finally:
-        AC.ask_model, AC.see_line, AC.SPEC, AC.LOOK, AC.FIND_TRIES = old
+        IO.ask_model, IO.see_line, W.SPEC, W.LOOK, W.FIND_TRIES = old
     assert seen_t == [0.2, 0.5, 0.8][:len(seen_t)] and len(seen_t) == 3, seen_t
     assert "same code as an earlier try" in texts[2], texts[2][-300:]
 
 
 def test_a_policy_can_catch_exceptions_with_the_usual_names():
-    fn = AC.compile_policy("def policy(scene):\n    try:\n        return [1 / 0]\n    except Exception:\n        return ['ArrowLeft']")
+    fn = CK.compile_policy("def policy(scene):\n    try:\n        return [1 / 0]\n    except Exception:\n        return ['ArrowLeft']")
     assert fn(None) == ['ArrowLeft']
-    fn = AC.compile_policy("def policy(scene):\n    try:\n        return [{}['x']]\n    except (KeyError, ValueError):\n        return ['ArrowRight']")
+    fn = CK.compile_policy("def policy(scene):\n    try:\n        return [{}['x']]\n    except (KeyError, ValueError):\n        return ['ArrowRight']")
     assert fn(None) == ['ArrowRight']
 
 
@@ -546,30 +547,30 @@ def test_the_writer_sees_a_gridded_frame_picks_regions_and_gets_crops_with_their
     full = np.full((1000, 1600, 3), (30, 34, 40), np.uint8)
     full[480:520, 780:820] = (210, 60, 50)                  # a red thing at (800, 500)
     full = Image.fromarray(full)
-    g = AC.grid_image(full)
+    g = W.grid_image(full)
     assert g.size[0] == 960 and g.size[1] == 600
     asked = []
     def ask_t(system, q, image, n=200):
         asked.append((q, image)); return "CROP: 770 470 830 530 - an enemy\nCROP: 10 10 12 12 - too small\nnonsense"
     seen_pics, texts = [], []
     def ask(system, text, image):
-        seen_pics.append(image); texts.append(text); return FIND_OK if system is AC.FIND_SYSTEM else STRAT_OK
+        seen_pics.append(image); texts.append(text); return FIND_OK if system is P.FIND_SYSTEM else STRAT_OK
     import shutil
-    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
-    AC.FILES.update(game='fake_look', n=0, restart=None)
-    old = AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC
-    AC.FIND_CACHE.update(game=None, code=None, fn=None)
+    shutil.rmtree(IO.POLICY_DIR, ignore_errors=True)
+    IO.FILES.update(game='fake_look', n=0, restart=None)
+    old = IO.ask_model, IO.see_line, IO.ask_text, W.SPEC
+    W.FIND_CACHE.update(game=None, code=None, fn=None)
     try:
-        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC = ask, (lambda image, q: 'a line'), ask_t, False
-        code, fn, tries = AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), _recorded(), tries=1, full=full)
+        IO.ask_model, IO.see_line, IO.ask_text, W.SPEC = ask, (lambda image, q: 'a line'), ask_t, False
+        code, fn, tries = W.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), _recorded(), tries=1, full=full)
     finally:
-        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC = old
-        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        IO.ask_model, IO.see_line, IO.ask_text, W.SPEC = old
+        W.FIND_CACHE.update(game=None, code=None, fn=None)
     assert "1600x1000" in asked[0][0] and "CROP:" in asked[0][0]
     assert isinstance(seen_pics[0], list) and len(seen_pics[0]) == 2, 'the screen and one crop (the second region was too small)'
     assert "ZOOMED REGIONS" in texts[0] and "picture 2: an enemy" in texts[0] and "main colour (210, 60, 50)" in texts[0], texts[0][-500:]
-    rec = [json.loads(l) for l in (AC.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()][-1]
-    assert rec['look']['crops'][0]['colour'] == [210, 60, 50] and (AC.POLICY_DIR / f"write_{rec['id']:02d}_grid.jpg").exists()
+    rec = [json.loads(l) for l in (IO.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()][-1]
+    assert rec['look']['crops'][0]['colour'] == [210, 60, 50] and (IO.POLICY_DIR / f"write_{rec['id']:02d}_grid.jpg").exists()
 
 
 FIND_OK = "def find(scene):\n    c = scene.centroid(scene.color_mask((235, 235, 235), (255, 255, 255)))\n    return {'player': {'cx': c[0], 'cy': c[1], 'w': 80, 'h': 80} if c else None, 'hazards': [], 'targets': []}"
@@ -578,76 +579,76 @@ STRAT_OK = "def policy(scene):\n    # NOTE: the ship is the pale green thing\n  
 
 def test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is_not_installed():
     import shutil
-    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
-    AC.FILES.update(game='fake_two', n=0, restart=None)
-    AC.NOTES.update(game=None, lines=[])
+    shutil.rmtree(IO.POLICY_DIR, ignore_errors=True)
+    IO.FILES.update(game='fake_two', n=0, restart=None)
+    IO.NOTES.update(game=None, lines=[])
     trace = _recorded()
     calls = []
     replies = {"find": [FIND_OK], "policy": [STRAT_OK]}
     def ask(system, text, image):
-        kind = "find" if system is AC.FIND_SYSTEM else "policy"
+        kind = "find" if system is P.FIND_SYSTEM else "policy"
         calls.append((kind, text)); return replies[kind].pop(0)
-    old = AC.ask_model, AC.see_line, AC.SPEC, AC.LOOK
+    old = IO.ask_model, IO.see_line, W.SPEC, W.LOOK
     try:
-        AC.ask_model, AC.see_line, AC.SPEC, AC.LOOK = ask, (lambda image, q: 'a line'), False, False
-        AC.FIND_CACHE.update(game=None, code=None, fn=None)
-        code, fn, tries = AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+        IO.ask_model, IO.see_line, W.SPEC, W.LOOK = ask, (lambda image, q: 'a line'), False, False
+        W.FIND_CACHE.update(game=None, code=None, fn=None)
+        code, fn, tries = W.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         assert [c[0] for c in calls] == ["find", "policy"] and tries == 0
         assert "def find(scene)" in calls[1][1] and "find() on the frame shown: player" in calls[1][1], calls[1][1][-600:]
         assert "_find_impl" in code and "scene.state['seen'] = r" in code
         st = {}
-        out = fn(__import__('lv.policy_api', fromlist=['x']).PolicyScene(trace[-1]["w"], trace[-1]["h"], trace[-1]["blobs"], 1.0, rgb=AC._rgb_of(trace[-1]), state=st))
+        out = fn(__import__('lv.policy_api', fromlist=['x']).PolicyScene(trace[-1]["w"], trace[-1]["h"], trace[-1]["blobs"], 1.0, rgb=CK._rgb_of(trace[-1]), state=st))
         assert out in (['ArrowLeft'], ['ArrowRight']) and st['seen']['player'] is not None, 'the strategy ran through find() and the result was recorded for the lost-player gate'
         calls.clear(); replies["policy"] = [STRAT_OK]                                # a second write of the same game: the finder is kept, only the strategy is asked
-        AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+        W.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         assert [c[0] for c in calls] == ["policy"], calls
         assert "NOTES ABOUT THIS GAME" in calls[0][1] and "find() passed its checks" in calls[0][1] and "you noted: the ship is the pale green thing" in calls[0][1], calls[0][1][-700:]
-        assert (AC.POLICY_DIR / "notes_fake_two.txt").exists()
-        AC.FILES["game"] = "another_game"
-        assert AC.notes_text() == "", "notes belong to one game"
-        AC.FILES["game"] = "fake_two"
-        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        assert (IO.POLICY_DIR / "notes_fake_two.txt").exists()
+        IO.FILES["game"] = "another_game"
+        assert IO.notes_text() == "", "notes belong to one game"
+        IO.FILES["game"] = "fake_two"
+        W.FIND_CACHE.update(game=None, code=None, fn=None)
         calls.clear(); replies["find"] = ["def find(scene):\n    return {'player': None, 'hazards': [], 'targets': []}"] * 2; replies["policy"] = [STRAT_OK] * 2
         try:
-            AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+            W.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         except ValueError:
             pass      # a finder that finds nothing may make the strategy fail its own check: that is the strategy step, not the finder
         assert [c[0] for c in calls][:3] == ["find", "find", "policy"], "a finder that never passes its checks is used anyway: the score judges it"
         assert "What it measured on the recorded frames: player: found in 0 of" in calls[1][1] and "cv2.matchTemplate" in calls[1][1], calls[1][1][-700:]
         calls.clear(); replies["find"] = ["def find(scene:\n   broken"] * 2
         try:
-            AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+            W.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         except ValueError as e:
             assert "did not compile" in str(e)
         else:
             raise AssertionError("code that does not compile cannot be used")
     finally:
-        AC.ask_model, AC.see_line, AC.SPEC, AC.LOOK = old
-        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        IO.ask_model, IO.see_line, W.SPEC, W.LOOK = old
+        W.FIND_CACHE.update(game=None, code=None, fn=None)
 
 
 def test_the_keys_test_rejects_a_fixed_icon_and_the_report_gives_numbers():
     trace = _recorded()
-    runs = lambda code: AC.perception_run(AC.compile_policy(code), trace)
+    runs = lambda code: CK.perception_run(CK.compile_policy(code), trace)
     for scn in trace:
         scn['_keys'] = ['ArrowRight']
     icon = "def policy(scene):\n    scene.state['seen'] = {'player': {'cx': 40, 'cy': 30, 'w': 20, 'h': 20}}\n    return []"
     wobble = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 400 - 6 * n, 'cy': 300, 'w': 20, 'h': 20}}\n    return []"
     follows = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 100 + 6 * n, 'cy': 300, 'w': 20, 'h': 20}}\n    return []"
-    assert 'never moved' in AC.perception_numbers(runs(icon))
-    assert 'does not move the way the keys push it' in AC.perception_numbers(runs(wobble))
-    assert AC.perception_numbers(runs(follows)) is None, AC.perception_numbers(runs(follows))
-    rep = AC.perception_report(runs(follows))
+    assert 'never moved' in CK.perception_numbers(runs(icon))
+    assert 'does not move the way the keys push it' in CK.perception_numbers(runs(wobble))
+    assert CK.perception_numbers(runs(follows)) is None, CK.perception_numbers(runs(follows))
+    rep = CK.perception_report(runs(follows))
     assert 'player: found in' in rep and 'moved that way' in rep and 'hazards: 0 to 0' in rep, rep
 
 
 def test_a_player_that_is_really_gone_for_a_while_is_not_a_failed_finder():
     trace = _recorded()
-    runs = lambda code: AC.perception_run(AC.compile_policy(code), trace)
+    runs = lambda code: CK.perception_run(CK.compile_policy(code), trace)
     gap = ("def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n"
            "    scene.state['seen'] = {'player': {'cx': 100 + 5 * n if (n // 8) % 2 == 0 else 300, 'cy': 200, 'w': 20, 'h': 20} if (n // 4) % 2 == 0 else None}\n    return []")
-    assert AC.perception_numbers(runs(gap)) is None, AC.perception_numbers(runs(gap))
-    assert 'only 0 of' in AC.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
+    assert CK.perception_numbers(runs(gap)) is None, CK.perception_numbers(runs(gap))
+    assert 'only 0 of' in CK.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
 
 
 if __name__ == '__main__':

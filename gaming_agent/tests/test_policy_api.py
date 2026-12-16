@@ -102,37 +102,37 @@ def test_numpy_and_cv2_keep_to_pixels_and_arrays():
 
 
 def test_a_written_policy_can_use_all_of_it():
-    import agent_code as AC
+    from lv import code_check as CK
     code = ("def policy(scene):\n"
             "    line = scene.centroid(scene.color_mask((0, 150, 0), (110, 255, 110)), rows=(0.4, 0.9))\n"
             "    me = scene.me('green')\n"
             "    if line is None or me is None:\n        return ['ArrowUp']\n"
             "    k = np.sign(line[0] - me['cx'])\n"
             "    return ['ArrowRight'] if k > 0 else ['ArrowLeft']\n")
-    fn = AC.compile_policy(code)
+    fn = CK.compile_policy(code)
     s = scene([blob('green', 400, 700)], rgb=line_frame())
     assert fn(s) == ['ArrowRight']
     cv = ("def policy(scene):\n    m = cv2.inRange(scene.rgb, (0, 150, 0), (110, 255, 110))\n    return ['ArrowLeft'] if cv2.countNonZero(m) > 0 else []\n")
-    if AC.CV2 is not None:
-        assert AC.compile_policy(cv)(scene([], rgb=line_frame())) == ['ArrowLeft']
-    bad = AC.compile_policy("def policy(scene):\n    return [str(np.load)]")
+    if CK.CV2 is not None:
+        assert CK.compile_policy(cv)(scene([], rgb=line_frame())) == ['ArrowLeft']
+    bad = CK.compile_policy("def policy(scene):\n    return [str(np.load)]")
     try:
         bad(scene([]))
         assert False
     except AttributeError:
         pass
     try:
-        AC.compile_policy("import os\ndef policy(scene):\n    return []")
+        CK.compile_policy("import os\ndef policy(scene):\n    return []")
         assert False, 'imports are still not allowed'
     except ImportError:
         pass
 
 
 def test_the_prompt_tells_the_model_about_the_helpers():
-    import agent_code as AC
+    from lv import code_check as CK, code_prompts as P
     for word in ('scene.lead', 'scene.coming', 'scene.dodge_dir', 'scene.rgb', 'scene.color_mask', 'scene.centroid', "'handoff'"):
-        assert word in AC.SYSTEM, word
-    assert ('cv2 (OpenCV)' in AC.SYSTEM) == (AC.CV2 is not None)
+        assert word in P.SYSTEM, word
+    assert ('cv2 (OpenCV)' in P.SYSTEM) == (CK.CV2 is not None)
 
 
 def test_nearest_gives_one_blob_and_color_mask_matches_the_plain_comparison():
@@ -242,16 +242,19 @@ def test_in_pixel_mode_the_policy_gets_only_the_picture_and_a_short_prompt():
             assert "only have the picture" in str(e)
         else:
             raise AssertionError(bad + " must be hidden")
-    import importlib, agent_code as AC
+    import importlib
+    from lv import code_check as CK, code_prompts as P
     os.environ['GGA_CODE_API'] = 'pixels'
     try:
-        px = importlib.reload(AC)
-        assert px.PIXELS and len(px.SYSTEM) < 6000 and "scene.rgb" in px.SYSTEM and "blobs_from" not in px.SYSTEM and "scene.me" not in px.SYSTEM, len(px.SYSTEM)
-        fn = px.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if scene.rgb.min() == 0 else []")
-        assert fn(px._view(PA.PolicyScene(60, 40, [], 1.0, rgb=a, state={}))) == ['ArrowLeft']
+        ck = importlib.reload(CK)                     # PIXELS is read when the module loads; the prompts read it from there
+        pr = importlib.reload(P)
+        assert ck.PIXELS and len(pr.SYSTEM) < 6000 and "scene.rgb" in pr.SYSTEM and "blobs_from" not in pr.SYSTEM and "scene.me" not in pr.SYSTEM, len(pr.SYSTEM)
+        fn = ck.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if scene.rgb.min() == 0 else []")
+        assert fn(ck._view(PA.PolicyScene(60, 40, [], 1.0, rgb=a, state={}))) == ['ArrowLeft']
     finally:
         os.environ['GGA_CODE_API'] = 'full'
-        importlib.reload(AC)
+        importlib.reload(CK)
+        importlib.reload(P)
 
 
 if __name__ == "__main__":

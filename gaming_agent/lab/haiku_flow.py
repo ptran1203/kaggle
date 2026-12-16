@@ -23,13 +23,14 @@ os.environ.setdefault("GGA_CODE_API", "pixels")
 os.environ.setdefault("GGA_REVIEW", "1")
 import test_loop  # noqa: F401,E402  (the fake harness package agent_code imports)
 import agent_code as AC  # noqa: E402
+from lv import code_check as CK, code_io as IO, code_prompts as P, code_write as W  # noqa: E402
 
 D = ROOT / "lab" / "out" / "haiku_flow"
 D.mkdir(parents=True, exist_ok=True)
 SRC = ROOT / "lab" / "out" / "haiku_asteroid"
-AC.POLICY_DIR = D / "policies"
-AC.LOG = D / "agent.log"
-AC.FILES.update(game="asteroid_capitalist", n=0, restart=None)
+IO.POLICY_DIR = D / "policies"
+IO.LOG = D / "agent.log"
+IO.FILES.update(game="asteroid_capitalist", n=0, restart=None)
 FRAME = sorted(glob.glob(str(ROOT / "lab/out/haiku_trace/trace/step*.jpg")))[10]
 TEXT = (SRC / "prompt_user_clean.txt").read_text(encoding="utf8")          # brief, what the screen shows, plan, restart paragraph: what _request builds
 BRIEF = TEXT.split("\n\n")[0]
@@ -49,51 +50,51 @@ def main():
     cmd = sys.argv[1]
     full = Image.open(FRAME).convert("RGB")
     if cmd == "look":
-        AC.grid_image(full).save(D / "grid.jpg", quality=90)
-        (D / "look_prompt.txt").write_text(AC.LOOK_Q.format(W=full.size[0], H=full.size[1], brief=BRIEF), encoding="utf8")
+        W.grid_image(full).save(D / "grid.jpg", quality=90)
+        (D / "look_prompt.txt").write_text(P.LOOK_Q.format(W=full.size[0], H=full.size[1], brief=BRIEF), encoding="utf8")
         full.save(D / "frame_full.jpg", quality=90)
         print("wrote", D / "grid.jpg", D / "look_prompt.txt")
     elif cmd == "crops":
         reply = (D / "look_reply.txt").read_text(encoding="utf8")
-        AC.ask_text = lambda system, q, image, n=200: reply
-        lk = AC.look(full, BRIEF)
+        IO.ask_text = lambda system, q, image, n=200: reply
+        lk = W.look(full, BRIEF)
         for k, c in enumerate(lk["crops"], 1):
             c["image"].save(D / f"crop{k}.jpg", quality=92)
         seen = "\n".join(l for l in TEXT.split("\n\n")[1].split("\n"))
-        msg = BRIEF + "\n\n" + seen + "\n\n" + AC.look_text(lk["crops"], 2) + ("\n\n" + AC.notes_text() if AC.notes_text() else "") + "\n\nWrite find(scene) now."
+        msg = BRIEF + "\n\n" + seen + "\n\n" + W.look_text(lk["crops"], 2) + ("\n\n" + IO.notes_text() if IO.notes_text() else "") + "\n\nWrite find(scene) now."
         (D / "find_prompt.txt").write_text(msg, encoding="utf8")
-        (D / "find_system.txt").write_text(AC.FIND_SYSTEM, encoding="utf8")
-        print(AC.look_text(lk["crops"], 2))
+        (D / "find_system.txt").write_text(P.FIND_SYSTEM, encoding="utf8")
+        print(W.look_text(lk["crops"], 2))
     elif cmd == "checkfind":
         code = Path(sys.argv[2]).read_text(encoding="utf8")
-        fn = AC.compile_find(code)
+        fn = CK.compile_find(code)
         tr = trace()
-        runs = AC.perception_run(AC._as_policy(fn), tr)
-        problem = AC.perception_numbers(runs)
-        sheet = AC.review_sheet(runs)
+        runs = CK.perception_run(CK._as_policy(fn), tr)
+        problem = CK.perception_numbers(runs)
+        sheet = CK.review_sheet(runs)
         if sheet is not None:
             sheet.save(D / "find_sheet.jpg", quality=88)
-        print("measured:", AC.perception_report(runs))
+        print("measured:", CK.perception_report(runs))
         print("numbers:", problem or "OK", "| player found in", sum(1 for _, s in runs if s and s[0]), "of", len(runs))
     elif cmd == "strategy":
         code = (D / "find_final.py").read_text(encoding="utf8")
-        fn = AC.compile_find(code)
+        fn = CK.compile_find(code)
         tr = trace()
-        runs = AC.perception_run(AC._as_policy(fn), tr)
+        runs = CK.perception_run(CK._as_policy(fn), tr)
         n_pl = sum(1 for _, sn in runs if sn and sn[0])
-        AC.note(f"find() passed its checks: player found in {n_pl} of {len(runs)} recorded frames")
-        AC.model_notes(code)
-        last = AC.perception_run(AC._as_policy(fn), tr[-3:], n=3)
-        msg = (TEXT + ("\n\n" + AC.notes_text() if AC.notes_text() else "") + "\n\nThe finder, already written and checked; call find(scene) in your policy:\n```python\n" + code + "\n```\n"
-               + AC.describe_found(last[-1][1] if last else None) + "\nWrite policy(scene) now.")
+        IO.note(f"find() passed its checks: player found in {n_pl} of {len(runs)} recorded frames")
+        IO.model_notes(code)
+        last = CK.perception_run(CK._as_policy(fn), tr[-3:], n=3)
+        msg = (TEXT + ("\n\n" + IO.notes_text() if IO.notes_text() else "") + "\n\nThe finder, already written and checked; call find(scene) in your policy:\n```python\n" + code + "\n```\n"
+               + W.describe_found(last[-1][1] if last else None) + "\nWrite policy(scene) now.")
         (D / "strat_prompt.txt").write_text(msg, encoding="utf8")
-        (D / "strat_system.txt").write_text(AC.STRAT_SYSTEM, encoding="utf8")
-        print(AC.describe_found(last[-1][1] if last else None))
+        (D / "strat_system.txt").write_text(P.STRAT_SYSTEM, encoding="utf8")
+        print(W.describe_found(last[-1][1] if last else None))
     elif cmd == "finish":
         pol = Path(sys.argv[2]).read_text(encoding="utf8")
-        code = AC.join_find((D / "find_final.py").read_text(encoding="utf8"), pol)
-        fn = AC.compile_policy(code)
-        print("self_check:", AC.self_check(fn, trace(), True) or "OK")
+        code = W.join_find((D / "find_final.py").read_text(encoding="utf8"), pol)
+        fn = CK.compile_policy(code)
+        print("self_check:", CK.self_check(fn, trace(), True) or "OK")
         (D / "policy_flow.py").write_text(code, encoding="utf8")
     else:
         print(__doc__)
