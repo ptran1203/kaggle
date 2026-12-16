@@ -427,13 +427,14 @@ def perception_numbers(runs):
     if sum(1 for _, s in runs if s is None) > 0.5 * n:
         return "it did not set scene.state['seen'] = {'player': ..., 'hazards': [...], 'targets': [...]} on the recorded scenes (set it on every step, before any return)"
     found = [(scn, s[0]) for scn, s in runs if s and s[0]]
-    if len(found) < 0.6 * n:
-        return f"it found a player in only {len(found)} of {n} recorded scenes: the player does not vanish, find it in every scene (by what it looks like and does, not one colour name)"
+    if len(found) < 0.4 * n:      # the player may really be missing for a while (dead and about to respawn, a menu, a cut scene), so only a finder that rarely finds it is wrong
+        return f"it found a player in only {len(found)} of {n} recorded scenes: the player is on screen most of the time, find it whenever it is (by what it looks like and does, not one colour name)"
     if sum(1 for scn, p in found if p[2] * p[3] > 0.05 * scn["w"] * scn["h"]) > 0.3 * len(found):
         return "the 'player' box covers more than 5% of the screen in many scenes: that is a background band or panel, not the player"
-    jumps = sum(1 for (s1, a), (_, b) in zip(found, found[1:]) if math.hypot(a[0] - b[0], a[1] - b[1]) > 0.2 * s1["w"])
-    if jumps > 0.25 * len(found):
-        return f"the player box jumps across the screen in {jumps} of {len(found)} steps: it does not follow one object"
+    pairs = [(s1, a[0], b[0]) for (s1, a), (_, b) in zip(runs, runs[1:]) if a and a[0] and b and b[0]]      # two steps in a row with a player: a respawn after a gap may land anywhere
+    jumps = sum(1 for s1, a, b in pairs if math.hypot(a[0] - b[0], a[1] - b[1]) > 0.2 * s1["w"])
+    if jumps > 0.25 * max(1, len(pairs)):
+        return f"the player box jumps across the screen in {jumps} of {len(pairs)} steps: it does not follow one object"
     moved = [k for scn, _ in found for k in scn.get("_keys", []) if k.startswith("Arrow") or k in "wasd"]
     xs, ys = [p[0] for _, p in found], [p[1] for _, p in found]
     if len(moved) >= 0.5 * len(found) and max(xs) - min(xs) < 0.02 * found[0][0]["w"] and max(ys) - min(ys) < 0.02 * found[0][0]["h"]:
@@ -828,6 +829,7 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
             runs = []
             try:
                 fn = compile_find(reply)
+                last = (reply, fn)
                 runs = perception_run(_as_policy(fn), trace)
                 problem = perception_numbers(runs)
                 if problem is None and REVIEW:
@@ -856,9 +858,13 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
             report = perception_report(runs) if runs else ""
             msg = (msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + f"What it measured on the recorded frames: {report}." + chr(10)
                    + "If the same method keeps failing, change method. Some ways to find things: " + " | ".join(METHODS) + chr(10) + "Write the complete corrected function, kept short.")
+        if found is None and last is not None:      # no threshold decides: the last finder that compiles is used anyway and the score of the attempts tells whether it was good
+            found = last
+            log(f"[find] no try passed its checks ({problem}): the last one is used anyway")
+            note(f"find() never passed its checks, used anyway: {str(problem)[:120]}")
         if found is None:
-            end_record(rec, "not installed: find() failed its checks")
-            raise ValueError("find() failed its checks: " + str(problem))
+            end_record(rec, "not installed: find() did not compile")
+            raise ValueError("find() did not compile: " + str(problem))
     find_code, find_fn = found
     last_runs = perception_run(_as_policy(find_fn), trace[-3:], n=3)
     msg0 = (text + (chr(10) * 2 + notes_text() if notes_text() else "") + chr(10) * 2 + "The finder, already written and checked; call find(scene) in your policy:" + chr(10) + "```python" + chr(10) + find_code + chr(10) + "```" + chr(10)

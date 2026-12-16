@@ -859,14 +859,20 @@ def test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is
         assert AC.notes_text() == "", "notes belong to one game"
         AC.FILES["game"] = "fake_two"
         AC.FIND_CACHE.update(game=None, code=None, fn=None)
-        calls.clear(); replies["find"] = ["def find(scene):\n    return {'player': None, 'hazards': [], 'targets': []}"] * 2
+        calls.clear(); replies["find"] = ["def find(scene):\n    return {'player': None, 'hazards': [], 'targets': []}"] * 2; replies["policy"] = [STRAT_OK] * 2
+        try:
+            AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+        except ValueError:
+            pass      # a finder that finds nothing may make the strategy fail its own check: that is the strategy step, not the finder
+        assert [c[0] for c in calls][:3] == ["find", "find", "policy"], "a finder that never passes its checks is used anyway: the score judges it"
+        assert "What it measured on the recorded frames: player: found in 0 of" in calls[1][1] and "cv2.matchTemplate" in calls[1][1], calls[1][1][-700:]
+        calls.clear(); replies["find"] = ["def find(scene:\n   broken"] * 2
         try:
             AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         except ValueError as e:
-            assert "find() failed its checks" in str(e) and [c[0] for c in calls] == ["find", "find"]
-            assert "What it measured on the recorded frames: player: found in 0 of" in calls[1][1] and "cv2.matchTemplate" in calls[1][1], calls[1][1][-700:]
+            assert "did not compile" in str(e)
         else:
-            raise AssertionError("a finder that finds no player must not be installed")
+            raise AssertionError("code that does not compile cannot be used")
     finally:
         AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW, AC.TWO_STAGE, AC.LOOK = old
         AC.FIND_CACHE.update(game=None, code=None, fn=None)
@@ -885,6 +891,15 @@ def test_the_keys_test_rejects_a_fixed_icon_and_the_report_gives_numbers():
     assert AC.perception_numbers(runs(follows)) is None, AC.perception_numbers(runs(follows))
     rep = AC.perception_report(runs(follows))
     assert 'player: found in' in rep and 'moved that way' in rep and 'hazards: 0 to 0' in rep, rep
+
+
+def test_a_player_that_is_really_gone_for_a_while_is_not_a_failed_finder():
+    trace = _recorded()
+    runs = lambda code: AC.perception_run(AC.compile_policy(code), trace)
+    gap = ("def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n"
+           "    scene.state['seen'] = {'player': {'cx': 100 + 5 * n if (n // 8) % 2 == 0 else 300, 'cy': 200, 'w': 20, 'h': 20} if (n // 4) % 2 == 0 else None}\n    return []")
+    assert AC.perception_numbers(runs(gap)) is None, AC.perception_numbers(runs(gap))
+    assert 'only 0 of' in AC.perception_numbers(runs("def policy(scene):\n    scene.state['seen'] = {'player': None}\n    return []"))
 
 
 if __name__ == '__main__':
@@ -914,6 +929,7 @@ if __name__ == '__main__':
     test_the_wake_hold_is_short_and_shorter_when_the_policy_asked()
     test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one()
     test_the_keys_test_rejects_a_fixed_icon_and_the_report_gives_numbers()
+    test_a_player_that_is_really_gone_for_a_while_is_not_a_failed_finder()
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
     test_helpers_and_constants_a_policy_defines_at_module_level_are_visible_inside_it()
