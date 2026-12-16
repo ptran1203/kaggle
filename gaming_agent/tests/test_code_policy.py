@@ -8,6 +8,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("GGA_COMMIT_S", "0")   # the commit window has its own test; the wake tests below play from the first step
 os.environ.setdefault("GGA_SCREENS", "0")   # the screen ledger calls the model in the background; its own test turns it on with a fake
 os.environ.setdefault("GGA_SPEC", "0")   # the review-loop tests below are for the older review; the test cases have their own test
+os.environ.setdefault("GGA_TWO_STAGE", "0")   # the older tests drive the one-step writer; the two-step writer has its own test
 os.environ.setdefault("GGA_CODE_API", "full")   # these tests drive policies that use the helpers; the pixel-only default has its own test
 os.environ.setdefault("GGA_SPEC_TESTS", "1")   # the tests below grade against test cases; the default (off) has its own test
 os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
@@ -822,7 +823,49 @@ def test_the_writer_sees_a_gridded_frame_picks_regions_and_gets_crops_with_their
     assert rec['look']['crops'][0]['colour'] == [210, 60, 50] and (AC.POLICY_DIR / f"write_{rec['id']:02d}_grid.jpg").exists()
 
 
+FIND_OK = "def find(scene):\n    m = scene.me()\n    return {'player': m, 'hazards': [], 'targets': scene.find('white')[:2]}"
+STRAT_OK = "def policy(scene):\n    o = find(scene)\n    p = o['player']\n    return ['ArrowLeft'] if p and p['cx'] < scene.w / 2 else ['ArrowRight']"
+
+
+def test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is_not_installed():
+    import shutil
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    AC.FILES.update(game='fake_two', n=0, restart=None)
+    trace = _recorded()
+    calls = []
+    replies = {"find": [FIND_OK], "policy": [STRAT_OK]}
+    def ask(system, text, image):
+        kind = "find" if system is AC.FIND_SYSTEM else "policy"
+        calls.append((kind, text)); return replies[kind].pop(0)
+    old = AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW, AC.TWO_STAGE, AC.LOOK
+    try:
+        AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW, AC.TWO_STAGE, AC.LOOK = ask, (lambda image, q: 'a line'), False, False, True, False
+        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        code, fn, tries = AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+        assert [c[0] for c in calls] == ["find", "policy"] and tries == 0
+        assert "def find(scene)" in calls[1][1] and "find() on the frame shown: player" in calls[1][1], calls[1][1][-600:]
+        assert "_find_impl" in code and "scene.state['seen'] = r" in code
+        st = {}
+        out = fn(__import__('lv.policy_api', fromlist=['x']).PolicyScene(trace[-1]["w"], trace[-1]["h"], trace[-1]["blobs"], 1.0, rgb=AC._rgb_of(trace[-1]), state=st))
+        assert out in (['ArrowLeft'], ['ArrowRight']) and st['seen']['player'] is not None, 'the strategy ran through find() and the result was recorded for the lost-player gate'
+        calls.clear(); replies["policy"] = [STRAT_OK]                                # a second write of the same game: the finder is kept, only the strategy is asked
+        AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+        assert [c[0] for c in calls] == ["policy"], calls
+        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+        calls.clear(); replies["find"] = ["def find(scene):\n    return {'player': None, 'hazards': [], 'targets': []}"] * 2
+        try:
+            AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
+        except ValueError as e:
+            assert "find() failed its checks" in str(e) and [c[0] for c in calls] == ["find", "find"]
+        else:
+            raise AssertionError("a finder that finds no player must not be installed")
+    finally:
+        AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW, AC.TWO_STAGE, AC.LOOK = old
+        AC.FIND_CACHE.update(game=None, code=None, fn=None)
+
+
 if __name__ == '__main__':
+    test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is_not_installed()
     test_the_writer_sees_a_gridded_frame_picks_regions_and_gets_crops_with_their_measured_colour()
     test_without_test_cases_the_writer_gets_the_plan_but_no_boxes_to_match_and_nothing_is_graded()
     test_a_policy_can_catch_exceptions_with_the_usual_names()

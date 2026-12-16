@@ -39,6 +39,7 @@ IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 SPEC = os.environ.get("GGA_SPEC", "1") == "1"   # perception test cases: the model marks the player, hazards and targets on a few recorded frames and writes a plan BEFORE the code; a new policy must find them there (lv/spec.py) or it is not used
 PIXELS = os.environ.get("GGA_CODE_API", "pixels") == "pixels"   # pixels (default): the policy gets only the picture (scene.rgb, small, past_rgb, diff, color_at, color_mask, centroid) and numpy / cv2: no blobs, tracking, lead, coming, templates, background or palette helpers (they stay in lv/policy_api.py, hidden); full: all of them
+TWO_STAGE = os.environ.get("GGA_TWO_STAGE", "1") == "1"   # the policy is written in two steps with a small prompt each: 1) find(scene) = where the player, hazards and targets are (checked on recorded frames, kept for the game), 2) policy(scene) = what to press, using find(); a find() that fails its checks is not installed
 LOOK = os.environ.get("GGA_LOOK", "1") == "1"   # before writing, the writer is shown the frame with a labelled pixel grid and picks up to 4 regions to zoom in on; it gets those crops as pictures with the real colour measured in them by code
 SPEC_TESTS = os.environ.get("GGA_SPEC_TESTS", "0") == "1"   # test-driven writing: show the marked boxes as TEST CASES (with the colours measured in them) and grade the policy against them; the VLM marks are wrong in some frames. Off: the writer gets the plan only, the marks are used just to see that a game is being played, and the check is the model looking at the boxes the policy drew
 SPEC_FRAMES = 5           # how many recorded frames are marked
@@ -663,6 +664,143 @@ def look_text(crops, first):
     return ("ZOOMED REGIONS you asked to see are the pictures after the screen picture(s), in this order; the colours were measured by a program in the real pixels, not by eye:" + chr(10) + chr(10).join(lines))
 
 
+FIND_SYSTEM = """You write one Python function, find(scene), for a real-time browser game. It must locate the things a controller needs, from the picture only. It runs every 0.2 seconds (under 60 ms, never raise).
+
+def find(scene):
+    # scene.w, scene.h: screenshot size in pixels; scene.rgb: the screenshot as a numpy uint8 array (h, w, 3), x = column, y = row (y grows downward)
+    # scene.t: seconds since this attempt began; scene.state: a dict that lives as long as this function (use it to remember things between steps)
+    # scene.small(step=4): the screenshot sampled every `step` pixels (16 times fewer pixels at step 4: use it for whole-screen work, multiply coordinates back)
+    # scene.past_rgb(k) / scene.diff(k, step): the screenshot k steps ago (k = 1..4, 0.2 s apart) / how much each pixel changed since then (None at the start)
+    # scene.color_at(x, y): (r, g, b) of a pixel; scene.color_mask(lo, hi): boolean (h, w) mask of pixels whose channels are all between two (r, g, b) triples; scene.centroid(mask)
+    # np (numpy) and cv2 (OpenCV: inRange, connectedComponentsWithStats, findContours, matchTemplate, morphologyEx ...) are available; no imports
+    # return {'player': box or None, 'hazards': [boxes], 'targets': [boxes]}, a box being {'cx': x, 'cy': y, 'w': w, 'h': h} in pixels
+
+player = the one object the user's keys or mouse move (it stays on screen); hazards = what hurts it or ends the run; targets = what the brief says to reach, collect, destroy or stay on. Ignore text, the score and other HUD, life icons, thin bands along the screen edges and specks. Find things by colour, size, shape and motion: use the colours given with the zoomed pictures (they were measured in the real pixels), or read them with scene.color_at; never guess a colour word. Do not hard-code positions of moving things. Return the player in every frame where it is on screen (None only when it really is not, for instance on a menu). Do not decide what to press: that is written later. Keep it under 50 lines and output only the code, starting with `def find(scene):`."""
+STRAT_SYSTEM = """You write the control function of a real-time browser game: policy(scene), run every 0.2 seconds on the CPU (under 100 ms, never raise). Finding the objects is already done: a function find(scene) exists (its code is shown to you) and returns {'player': box or None, 'hazards': [boxes], 'targets': [boxes]}, a box being {'cx', 'cy', 'w', 'h'} in pixels (y grows downward). You decide what to press.
+
+def policy(scene):
+    # scene.w, scene.h: screenshot size; scene.t: seconds since this attempt began; scene.state: a dict that lives as long as this policy
+    # objs = find(scene)   the objects of this frame (call it once per step); keep earlier positions in scene.state to get speeds
+    # return: keys, or (keys, aim)
+    #   keys: list of keys to HOLD for the next 0.2 s, e.g. ['ArrowLeft'] or ['ArrowRight', 'ArrowUp'] or [] for none.
+    #         Allowed: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Shift Control, single letters a-z, and 'Mouse' (hold the left mouse button) or 'RightMouse'
+    #   aim: optional (x, y) in screenshot pixels to point the mouse at (also where a 'Mouse' click lands)
+
+Work out from the brief and the plan how to score and what ends the run, then turn it into rules on the boxes from find(). Timing: your keys land about a second after the screenshot, so a rule like "press left when the target is left" overshoots and swings. Use a dead zone wider than one step of movement, press the correcting key for one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing. Aim the mouse where a moving thing will be (its position plus its speed times about one second), not where it is.
+If find() returns no player, do not stand still and do not guess one direction: sweep left for 10 steps then right for 10 steps. Menus, title and game-over screens: if there is a button, click it with return ['Mouse'], (x, y) where x, y come from the pixels of the button (scene.rgb, scene.color_mask).
+Rules: pure Python, no printing, no file or network access, key names inside a list. Keep it under 50 lines. Output only the code. Begin the function body with 3 to 5 comment lines that are your plan: `# goal: what earns score`, `# avoid: what ends the run`, `# rule: what to press and when`; then the code."""
+
+
+FIND_CACHE = {"game": None, "code": None, "fn": None}
+
+
+def _as_policy(find_fn):
+    """find() as a policy that records what it found, so the perception checks and the review sheet work on it unchanged."""
+    def fn(scene):
+        scene.state["seen"] = find_fn(scene)
+        return []
+    return fn
+
+
+def compile_find(code):
+    env = {"__builtins__": SAFE, "math": math, "np": PA.np_for_policy()}
+    if CV2 is not None:
+        env["cv2"] = CV2
+    exec(compile(code, "<find>", "exec"), env)
+    return env["find"]
+
+
+def join_find(find_code, policy_code):
+    """One file for the controller: the finder (renamed, wrapped so every call records scene.state['seen']) and the strategy that calls find(scene)."""
+    impl = re.sub(r"\bdef find\(", "def _find_impl(", find_code, count=1)
+    wrap = "def find(scene):\n    r = _find_impl(scene)\n    scene.state['seen'] = r\n    return r\n"
+    return impl.rstrip() + chr(10) * 2 + wrap + chr(10) + policy_code
+
+
+def describe_found(seen):
+    if not seen:
+        return "find() found nothing on this frame"
+    pl, hz, tg = seen
+    one = lambda b: f"({b[0]:.0f}, {b[1]:.0f}) {b[2]:.0f}x{b[3]:.0f}"
+    return ("find() on the frame shown: player " + (one(pl) if pl else "none") + "; hazards " + ("; ".join(one(b) for b in hz[:12]) or "none") + "; targets " + ("; ".join(one(b) for b in tg[:12]) or "none"))
+
+
+def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
+    """Step 1: find(scene) (kept per game while it still passes the checks on the recorded frames). Step 2: policy(scene) that calls it. Returns (code, fn, tries_used)."""
+    game = FILES["game"]
+    head = text.split(chr(10) * 2)[0]
+    found = None
+    if FIND_CACHE["game"] == game and FIND_CACHE["fn"] is not None:
+        runs = perception_run(_as_policy(FIND_CACHE["fn"]), trace)
+        if perception_numbers(runs) is None:
+            found = (FIND_CACHE["code"], FIND_CACHE["fn"])
+            log("[find] the finder of this game still passes on the recorded frames: kept")
+        else:
+            log("[find] the kept finder fails on the recent frames: written again")
+    if found is None:
+        msg0 = head + chr(10) * 2 + chr(10).join(seen_lines) + (chr(10) * 2 + look_text(looked, 2) if looked else "") + chr(10) * 2 + "Write find(scene) now."
+        msg, last = msg0, None
+        for i in range(tries):
+            t_try = time.time()
+            POLICY_TEMP["t"] = min(0.8, 0.2 + 0.3 * i)
+            reply = ask_model(FIND_SYSTEM, msg, [image] + [c["image"] for c in looked] if looked else image)
+            reply = reply if "def find" in reply else reply.replace("def policy(scene):", "def find(scene):", 1)
+            tr = {"stage": "find", "prompt": msg, "reply": reply, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
+            rec["tries"].append(tr)
+            try:
+                fn = compile_find(reply)
+                runs = perception_run(_as_policy(fn), trace)
+                problem = perception_numbers(runs)
+                if problem is None and REVIEW:
+                    problem, sheet = review_policy(_as_policy(fn), trace)
+                    if sheet is not None:
+                        try:
+                            POLICY_DIR.mkdir(parents=True, exist_ok=True)
+                            sheet.save(POLICY_DIR / f"review_{game}_{FILES['n'] + 1:02d}_find{i + 1}.jpg", quality=85)
+                        except OSError:
+                            pass
+            except Exception as e:
+                problem = f"it does not compile or run: {repr(e)[:160]}"
+            if problem is not None and any(reply.strip() == t["reply"].strip() for t in rec["tries"][:-1]):
+                problem += ". This is the same code as an earlier try: do something different (another way to find the player and the objects)"
+            tr["problem"] = problem
+            if problem is None:
+                found = (reply, fn)
+                FIND_CACHE.update(game=game, code=reply, fn=fn)
+                break
+            log(f"[find try {i + 1} failed] {problem}")
+            msg = msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + "Write the complete corrected function, kept short."
+        if found is None:
+            end_record(rec, "not installed: find() failed its checks")
+            raise ValueError("find() failed its checks: " + str(problem))
+    find_code, find_fn = found
+    last_runs = perception_run(_as_policy(find_fn), trace[-3:], n=3)
+    msg0 = (text + chr(10) * 2 + "The finder, already written and checked; call find(scene) in your policy:" + chr(10) + "```python" + chr(10) + find_code + chr(10) + "```" + chr(10)
+            + describe_found(last_runs[-1][1] if last_runs else None) + chr(10) + "Write policy(scene) now.")
+    msg = msg0
+    for i in range(tries):
+        t_try = time.time()
+        POLICY_TEMP["t"] = min(0.8, 0.2 + 0.3 * i)
+        reply = ask_model(STRAT_SYSTEM, msg, pics if len(pics) > 1 else image)
+        tr = {"stage": "policy", "prompt": msg, "reply": reply, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
+        rec["tries"].append(tr)
+        try:
+            code = join_find(find_code, reply)
+            fn = compile_policy(code)
+            problem = self_check(fn, trace, i == 0)
+        except Exception as e:
+            problem = f"it does not compile: {repr(e)[:160]}"
+        tr["problem"] = problem
+        if problem is None:
+            end_record(rec, "accepted")
+            return code, fn, i
+        log(f"[policy try {i + 1} failed] {problem}")
+        tr["file"] = getattr(save_policy(reply, f"REJECTED (try {i + 1}): {problem}", "rejected"), "name", None)
+        msg = msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + "Write the complete corrected function, kept short (under 50 lines)."
+    end_record(rec, "not installed")
+    raise ValueError(problem)
+
+
 def spec_problem(fn, spec):
     """Run the policy over the recorded window like the live agent and grade the boxes it reports on the marked frames: (a sentence about what is wrong or None, a rank: higher is closer to the test cases)."""
     runs = perception_run(fn, spec["window"])
@@ -757,12 +895,15 @@ def write_policy(text, image, trace, tries=3, end_image=None, full=None):
                  "When the policy sees a screen like picture 2 it must click the button that continues or restarts the game: return ['Mouse'], (x, y) with x, y found in the pixels "
                  "(a template cut from the button, or its colour), not a guessed position. On screens like picture 1 it plays as before.")
         rec["restart"] = {k: rs[k] for k in ("kind", "t", "note", "image") if k in rs}
+    text_nolook, pics_nolook = text, list(pics)
     if looked:
         text += chr(10) * 2 + look_text(looked, len(pics) + 1)
         pics += [c["image"] for c in looked]
     msg = text
     rec["seen"] = seen
     spec_record(rec, spec)
+    if TWO_STAGE:
+        return write_two_stage(rec, text_nolook, seen, image, pics_nolook, looked, trace, tries)
     best = None
     for i in range(tries):
         t_try = time.time()
