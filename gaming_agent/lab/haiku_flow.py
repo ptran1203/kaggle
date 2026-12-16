@@ -35,12 +35,13 @@ TEXT = (SRC / "prompt_user_clean.txt").read_text(encoding="utf8")          # bri
 BRIEF = TEXT.split("\n\n")[0]
 
 
-def trace(n=40, start=520):
+def trace(n=40, start=30):
     run = ROOT / "lab/out/haiku_asteroid_px2_run/frames"
     out = []
+    rows = [json.loads(l) for l in (ROOT / "lab/out/haiku_asteroid_px2_run/seen.jsonl").read_text(encoding="utf8").splitlines()]    # the keys the run really pressed
     for k in range(start, start + n):
         im = Image.open(run / f"{k:05d}.jpg").convert("RGB").resize((400, 250))
-        out.append({"w": 1600, "h": 1000, "blobs": [], "_small": np.asarray(im), "_keys": []})
+        out.append({"w": 1600, "h": 1000, "blobs": [], "_small": np.asarray(im), "_keys": list(rows[k].get("keys") or []) if k < len(rows) else []})
     return out
 
 
@@ -72,6 +73,7 @@ def main():
         sheet = AC.review_sheet(runs)
         if sheet is not None:
             sheet.save(D / "find_sheet.jpg", quality=88)
+        print("measured:", AC.perception_report(runs))
         print("numbers:", problem or "OK", "| player found in", sum(1 for _, s in runs if s and s[0]), "of", len(runs))
     elif cmd == "strategy":
         code = (D / "find_final.py").read_text(encoding="utf8")

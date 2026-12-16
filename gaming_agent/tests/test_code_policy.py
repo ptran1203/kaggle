@@ -9,6 +9,7 @@ os.environ.setdefault("GGA_COMMIT_S", "0")   # the commit window has its own tes
 os.environ.setdefault("GGA_SCREENS", "0")   # the screen ledger calls the model in the background; its own test turns it on with a fake
 os.environ.setdefault("GGA_SPEC", "0")   # the review-loop tests below are for the older review; the test cases have their own test
 os.environ.setdefault("GGA_TWO_STAGE", "0")   # the older tests drive the one-step writer; the two-step writer has its own test
+os.environ.setdefault("GGA_FIND_TRIES", "2")   # the finder test hands out two replies
 os.environ.setdefault("GGA_CODE_API", "full")   # these tests drive policies that use the helpers; the pixel-only default has its own test
 os.environ.setdefault("GGA_SPEC_TESTS", "1")   # the tests below grade against test cases; the default (off) has its own test
 os.environ.setdefault("GGA_CODE_BLOBS", "1")   # these tests drive blob-based policies; the default (no blob list) has its own test below
@@ -863,11 +864,27 @@ def test_two_steps_find_then_strategy_the_finder_is_kept_and_a_failing_finder_is
             AC.write_policy('Game: g\nBrief: b\n\nWrite the policy now.', Image.new('RGB', (64, 64)), trace, tries=2)
         except ValueError as e:
             assert "find() failed its checks" in str(e) and [c[0] for c in calls] == ["find", "find"]
+            assert "What it measured on the recorded frames: player: found in 0 of" in calls[1][1] and "cv2.matchTemplate" in calls[1][1], calls[1][1][-700:]
         else:
             raise AssertionError("a finder that finds no player must not be installed")
     finally:
         AC.ask_model, AC.see_line, AC.SPEC, AC.REVIEW, AC.TWO_STAGE, AC.LOOK = old
         AC.FIND_CACHE.update(game=None, code=None, fn=None)
+
+
+def test_the_keys_test_rejects_a_fixed_icon_and_the_report_gives_numbers():
+    trace = _recorded()
+    runs = lambda code: AC.perception_run(AC.compile_policy(code), trace)
+    for scn in trace:
+        scn['_keys'] = ['ArrowRight']
+    icon = "def policy(scene):\n    scene.state['seen'] = {'player': {'cx': 40, 'cy': 30, 'w': 20, 'h': 20}}\n    return []"
+    wobble = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 400 - 6 * n, 'cy': 300, 'w': 20, 'h': 20}}\n    return []"
+    follows = "def policy(scene):\n    n = scene.state.get('n', 0) + 1\n    scene.state['n'] = n\n    scene.state['seen'] = {'player': {'cx': 100 + 6 * n, 'cy': 300, 'w': 20, 'h': 20}}\n    return []"
+    assert 'never moved' in AC.perception_numbers(runs(icon))
+    assert 'does not move the way the keys push it' in AC.perception_numbers(runs(wobble))
+    assert AC.perception_numbers(runs(follows)) is None, AC.perception_numbers(runs(follows))
+    rep = AC.perception_report(runs(follows))
+    assert 'player: found in' in rep and 'moved that way' in rep and 'hazards: 0 to 0' in rep, rep
 
 
 if __name__ == '__main__':
@@ -896,6 +913,7 @@ if __name__ == '__main__':
     test_no_scripted_restart_for_a_click_start_or_when_it_is_off()
     test_the_wake_hold_is_short_and_shorter_when_the_policy_asked()
     test_the_perception_numbers_catch_a_band_a_missing_record_a_lost_player_and_a_jumping_one()
+    test_the_keys_test_rejects_a_fixed_icon_and_the_report_gives_numbers()
     test_the_review_loop_sends_a_wrong_policy_back_and_the_model_looks_at_the_drawn_frames()
     test_the_trace_keeps_recorded_pixels()
     test_helpers_and_constants_a_policy_defines_at_module_level_are_visible_inside_it()

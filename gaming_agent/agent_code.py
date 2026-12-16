@@ -39,6 +39,7 @@ IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 SPEC = os.environ.get("GGA_SPEC", "1") == "1"   # perception test cases: the model marks the player, hazards and targets on a few recorded frames and writes a plan BEFORE the code; a new policy must find them there (lv/spec.py) or it is not used
 PIXELS = os.environ.get("GGA_CODE_API", "pixels") == "pixels"   # pixels (default): the policy gets only the picture (scene.rgb, small, past_rgb, diff, color_at, color_mask, centroid) and numpy / cv2: no blobs, tracking, lead, coming, templates, background or palette helpers (they stay in lv/policy_api.py, hidden); full: all of them
+FIND_TRIES = int(os.environ.get("GGA_FIND_TRIES", "4"))   # experiments the finder writer may run: each one is checked on the recorded frames and the numbers come back before the next
 TWO_STAGE = os.environ.get("GGA_TWO_STAGE", "1") == "1"   # the policy is written in two steps with a small prompt each: 1) find(scene) = where the player, hazards and targets are (checked on recorded frames, kept for the game), 2) policy(scene) = what to press, using find(); a find() that fails its checks is not installed
 LOOK = os.environ.get("GGA_LOOK", "1") == "1"   # before writing, the writer is shown the frame with a labelled pixel grid and picks up to 4 regions to zoom in on; it gets those crops as pictures with the real colour measured in them by code
 SPEC_TESTS = os.environ.get("GGA_SPEC_TESTS", "0") == "1"   # test-driven writing: show the marked boxes as TEST CASES (with the colours measured in them) and grade the policy against them; the VLM marks are wrong in some frames. Off: the writer gets the plan only, the marks are used just to see that a game is being played, and the check is the model looking at the boxes the policy drew
@@ -437,7 +438,48 @@ def perception_numbers(runs):
     xs, ys = [p[0] for _, p in found], [p[1] for _, p in found]
     if len(moved) >= 0.5 * len(found) and max(xs) - min(xs) < 0.02 * found[0][0]["w"] and max(ys) - min(ys) < 0.02 * found[0][0]["h"]:
         return "the player box never moved on the recorded scenes although movement keys were being pressed: it is a static marker or panel, not what the keys move (look for what moves: scene.moving_blobs())"
+    steered, agree = key_agreement(runs)
+    if steered >= 8 and agree < 0.4 * steered:      # a box that moves at random agrees about a third of the time
+        return f"the player box does not move the way the keys push it: in {steered} steps with a direction key it moved that way only {agree} times (it is probably a fixed icon, a bullet or an enemy, not what the keys move; look for what follows the keys)"
     return None
+
+
+KEY_DIRS = {"ArrowLeft": (-1, 0), "a": (-1, 0), "ArrowRight": (1, 0), "d": (1, 0), "ArrowUp": (0, -1), "w": (0, -1), "ArrowDown": (0, 1), "s": (0, 1)}
+
+
+def key_agreement(runs):
+    """(steps with a direction key, how many of them moved the player box that way into this scene): the program's own test of 'the box is what the keys move'."""
+    steered = agree = 0
+    for (scn, s), (nxt, t) in zip(runs, runs[1:]):
+        dirs = [KEY_DIRS[k] for k in nxt.get("_keys", []) if k in KEY_DIRS]      # _keys of a scene = what was held on the step before it, so it explains the move from the scene before
+        if not dirs or not s or not s[0] or not t or not t[0]:
+            continue
+        steered += 1
+        dx, dy = t[0][0] - s[0][0], t[0][1] - s[0][1]
+        step = 0.005 * scn["w"]
+        if any((ax and dx * ax >= step) or (ay and dy * ay >= step) for ax, ay in dirs):
+            agree += 1
+    return steered, agree
+
+
+def perception_report(runs):
+    """What the recorded frames say about a finder, in plain numbers (shown to the model after every try, passed or failed)."""
+    n = len(runs)
+    rows = [s for _, s in runs if s]
+    found = [(scn, s[0]) for scn, s in runs if s and s[0]]
+    lines = []
+    if found:
+        path = sum(math.hypot(a[0] - b[0], a[1] - b[1]) for (_, a), (_, b) in zip(found, found[1:]))
+        lines.append(f"player: found in {len(found)} of {n} frames, typical size {int(np.median([p[2] for _, p in found]))}x{int(np.median([p[3] for _, p in found]))}, moved {int(path)} px in total")
+    else:
+        lines.append(f"player: found in 0 of {n} frames")
+    steered, agree = key_agreement(runs)
+    if steered:
+        lines.append(f"keys: in {steered} steps with a direction key the player box moved that way {agree} times")
+    for name, k in (("hazards", 1), ("targets", 2)):
+        c = [len(s[k]) for s in rows] or [0]
+        lines.append(f"{name}: {min(c)} to {max(c)} boxes per frame (median {int(np.median(c))})")
+    return "; ".join(lines)
 
 
 def review_sheet(runs, k=4):
@@ -755,6 +797,12 @@ def describe_found(seen):
     return ("find() on the frame shown: player " + (one(pl) if pl else "none") + "; hazards " + ("; ".join(one(b) for b in hz[:12]) or "none") + "; targets " + ("; ".join(one(b) for b in tg[:12]) or "none"))
 
 
+METHODS = ("colour: pick the colours of the object with scene.color_at / scene.color_mask, then connected components and a size filter",
+           "motion: scene.diff(k, step) shows what changed; the player is what follows our keys, so look at changed pixels near where it was",
+           "background: keep a running median of scene.small() frames in scene.state; what differs from it is a moving object",
+           "template: cut a small picture of the object from a frame where you are sure of it, keep it in scene.state, find it again with cv2.matchTemplate")
+
+
 def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
     """Step 1: find(scene) (kept per game while it still passes the checks on the recorded frames). Step 2: policy(scene) that calls it. Returns (code, fn, tries_used)."""
     game = FILES["game"]
@@ -770,13 +818,14 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
     if found is None:
         msg0 = head + chr(10) * 2 + chr(10).join(seen_lines) + (chr(10) * 2 + look_text(looked, 2) if looked else "") + (chr(10) * 2 + notes_text() if notes_text() else "") + chr(10) * 2 + "Write find(scene) now."
         msg, last = msg0, None
-        for i in range(tries):
+        for i in range(FIND_TRIES):
             t_try = time.time()
             POLICY_TEMP["t"] = min(0.8, 0.2 + 0.3 * i)
             reply = ask_model(FIND_SYSTEM, msg, [image] + [c["image"] for c in looked] if looked else image)
             reply = reply if "def find" in reply else reply.replace("def policy(scene):", "def find(scene):", 1)
             tr = {"stage": "find", "prompt": msg, "reply": reply, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
             rec["tries"].append(tr)
+            runs = []
             try:
                 fn = compile_find(reply)
                 runs = perception_run(_as_policy(fn), trace)
@@ -802,9 +851,11 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
                 model_notes(reply)
                 break
             log(f"[find try {i + 1} failed] {problem}")
-            note(f"find() try failed: {problem[:150]}")
+            note(f"find() try {i + 1} failed: {problem[:150]}")
             model_notes(reply)
-            msg = msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + "Write the complete corrected function, kept short."
+            report = perception_report(runs) if runs else ""
+            msg = (msg0 + chr(10) * 2 + "Your previous answer:" + chr(10) + "```python" + chr(10) + reply + chr(10) + "```" + chr(10) + f"Problem: {problem}." + chr(10) + f"What it measured on the recorded frames: {report}." + chr(10)
+                   + "If the same method keeps failing, change method. Some ways to find things: " + " | ".join(METHODS) + chr(10) + "Write the complete corrected function, kept short.")
         if found is None:
             end_record(rec, "not installed: find() failed its checks")
             raise ValueError("find() failed its checks: " + str(problem))
