@@ -422,6 +422,33 @@ def test_the_screen_ledger_is_one_background_job_at_a_time_and_the_writer_is_sho
         AC.SCREENS, AC.screen_line = old
 
 
+def test_a_menu_with_a_moving_background_is_not_playing_when_the_screen_record_says_menu():
+    from lv import judge as J
+    state = {"kind": "menu"}
+    old = AC.SCREENS, AC.screen_line
+    try:
+        AC.SCREENS = True
+        AC.screen_line = lambda image: "KIND: %s | NOTE: title screen | BUTTON: 50 60" % state["kind"]
+        agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
+        agent.screen_t = -1e9
+        played, alive, t = [], [], 0.0
+        for i in range(120):
+            if i == 60:
+                state["kind"] = "playing"
+            jpg = test_loop.frame(i)                                  # every frame differs: pixels alone say playing
+            obs = types.SimpleNamespace(image=jpg, elapsed_s=t, info=info, frames=[(t, jpg)], held={}, last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0)
+            a = agent.step(obs, [])
+            J.wait()
+            alive.append(agent.alive)
+            played.append(a.params['steps'][0]['keys'] if a.tool == 'sequence' and a.params.get('steps') else None)
+            t = round(t + 0.2, 3)
+        assert not any(alive[5:55]) and ['ArrowRight'] not in played[5:55], 'a menu is not played'
+        assert all(alive[85:]) and ['ArrowRight'] in played[85:], 'once the record says playing the policy plays'
+        assert '[screen] not playing' in AC.LOG.read_text() and '[screen] playing' in AC.LOG.read_text()
+    finally:
+        AC.SCREENS, AC.screen_line = old
+
+
 def test_the_trace_keeps_recorded_pixels():
     agent, info, written, fake = _wake_agent("def policy(scene):\n    return ['ArrowRight']")
     _play(agent, info, None, n=12)

@@ -183,6 +183,7 @@ SCREEN_Q = ("This is one screenshot of a browser game. Say what kind of screen i
             "menu = title or start screen; death = game over, results or retry screen; settings = options or pause screen; dialog = popup, tutorial or story text; playing = the game is running.")
 SCREEN_KINDS = ("playing", "menu", "death", "settings", "dialog", "other")
 NEEDS_RESTART = ("menu", "death", "settings", "dialog")
+SCREEN_FRESH_S = 8.0      # the newest screen record counts for this long (game seconds, from the moment the look was asked): a menu with a moving background is not "playing" just because its pixels change
 
 
 def parse_screen(reply):
@@ -971,6 +972,7 @@ class Agent:
         self.cmds = collections.deque(maxlen=8)      # the last inputs played
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.big_change = 0.0
+        self.screen_stop = False               # the screen ledger says the game is not running (menu, death, settings, dialog)
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
         self.cur, self.versions = None, []                    # stats of the running policy, and of the ones it replaced: {code, t0, steps, idle, outs}
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
@@ -991,6 +993,15 @@ class Agent:
         return ok
 
     # -- screen state -----------------------------------------------------------------------------------
+    def _screen_stops(self, el):
+        """True while the newest, fresh screen record says the game is not running. Pixels alone cannot tell a menu with a moving background from play."""
+        r = self.screens[-1] if self.screens else None
+        stop = r is not None and r["kind"] in NEEDS_RESTART and el - r["t"] <= SCREEN_FRESH_S
+        if stop != self.screen_stop:
+            self.screen_stop = stop
+            log(f"[screen] {'not playing' if stop else 'playing'} at {el:.0f} s by the screen record ({r['kind'] if r else 'none'}: {r['note'][:60] if r else ''}), whatever the pixels do")
+        return stop
+
     def _alive(self, img, el):
         gray = np.asarray(img.convert("L").resize((80, 50)), dtype=np.float32)
         diff = 0.0 if self.prev_gray is None else float(np.abs(gray - self.prev_gray).mean())
@@ -999,7 +1010,7 @@ class Agent:
         self.prev_frames = list(self.frames)               # the 4 frames before this one, for scene.past_rgb / scene.diff
         self.frames.append(img)
         self.motion = (self.motion + [diff > 0.35])[-4:]
-        moving = sum(self.motion) >= 2
+        moving = sum(self.motion) >= 2 and not self._screen_stops(el)
         if moving:
             self.static_n = 0
             if self.alive and el - self.alive_since >= ATTEMPT_MAX_S:     # time limit: close this attempt, open the next
