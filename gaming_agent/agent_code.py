@@ -39,6 +39,7 @@ IDLE_MIN_STEPS = 25
 POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy is rewritten this often (game seconds) from the current screen and how the running one did; 0 = only after an attempt ends or when idle
 SPEC = os.environ.get("GGA_SPEC", "1") == "1"   # perception test cases: the model marks the player, hazards and targets on a few recorded frames and writes a plan BEFORE the code; a new policy must find them there (lv/spec.py) or it is not used
 PIXELS = os.environ.get("GGA_CODE_API", "pixels") == "pixels"   # pixels (default): the policy gets only the picture (scene.rgb, small, past_rgb, diff, color_at, color_mask, centroid) and numpy / cv2: no blobs, tracking, lead, coming, templates, background or palette helpers (they stay in lv/policy_api.py, hidden); full: all of them
+LOOK = os.environ.get("GGA_LOOK", "1") == "1"   # before writing, the writer is shown the frame with a labelled pixel grid and picks up to 4 regions to zoom in on; it gets those crops as pictures with the real colour measured in them by code
 SPEC_TESTS = os.environ.get("GGA_SPEC_TESTS", "0") == "1"   # test-driven writing: show the marked boxes as TEST CASES (with the colours measured in them) and grade the policy against them; the VLM marks are wrong in some frames. Off: the writer gets the plan only, the marks are used just to see that a game is being played, and the check is the model looking at the boxes the policy drew
 SPEC_FRAMES = 5           # how many recorded frames are marked
 SPEC_KEEP_S = 90          # the test cases are reused by the periodic rewrites for this long (seconds), then made again from the current screens
@@ -605,6 +606,63 @@ def measured_colours(spec):
     return "\n".join(out)
 
 
+LOOK_Q = ("This is one frame of a browser game with a grid on it: the numbers on the top and left edges are positions in screen pixels (the screen is {W}x{H}). {brief}\n"
+          "To write code that finds things by their colour and shape you need to see a few of them up close. Choose up to 4 small regions to zoom in on: the PLAYER, a HAZARD, a TARGET, and anything else the code has to tell apart "
+          "(each region about 40 to 200 pixels wide, tight around one thing). Answer with one line per region, exactly:\n"
+          "CROP: x_min y_min x_max y_max - what it is")
+LOOK_GRID = 100          # a grid line every this many screen pixels
+
+
+def grid_image(full, width=960):
+    """The frame shrunk to `width` with a line every LOOK_GRID screen pixels and the pixel numbers on the top and left edges (the numbers are screen pixels, not picture pixels)."""
+    W, H = full.size
+    k = width / W
+    im = full.convert("RGB").resize((width, max(1, round(H * k))))
+    d = ImageDraw.Draw(im)
+    for x in range(0, W, LOOK_GRID):
+        X = round(x * k)
+        d.line([(X, 0), (X, im.height)], fill=(255, 0, 255) if x % 500 == 0 else (150, 60, 150), width=1)
+        if x % 200 == 0:
+            d.text((X + 2, 1), str(x), fill=(255, 255, 0))
+    for y in range(0, H, LOOK_GRID):
+        Y = round(y * k)
+        d.line([(0, Y), (im.width, Y)], fill=(255, 0, 255) if y % 500 == 0 else (150, 60, 150), width=1)
+        if y % 200 == 0:
+            d.text((2, Y + 1), str(y), fill=(255, 255, 0))
+    return im
+
+
+def look(full, brief):
+    """Show the writer the gridded frame, let it pick regions, and cut them from the full-size frame: [{'box', 'label', 'image', 'colour'}] (colour measured in the real pixels), plus the grid picture and the raw answer."""
+    W, H = full.size
+    grid = grid_image(full)
+    raw = ask_text("You look at game screenshots and answer exactly in the format you are asked for.", LOOK_Q.format(W=W, H=H, brief=brief), grid, 160)
+    arr = np.asarray(full.convert("RGB"))
+    crops = []
+    for m in re.finditer(r"CROP:\s*(\d+)\D+?(\d+)\D+?(\d+)\D+?(\d+)\s*[-:]?\s*(.*)", raw):
+        x0, y0, x1, y1 = (int(v) for v in m.groups()[:4])
+        x0, x1 = sorted((max(0, min(W - 1, x0)), max(0, min(W, x1))))
+        y0, y1 = sorted((max(0, min(H - 1, y0)), max(0, min(H, y1))))
+        if x1 - x0 < 16 or y1 - y0 < 16:
+            continue
+        pic = full.convert("RGB").crop((x0, y0, x1, y1))
+        z = 320 / max(pic.size)
+        pic = pic.resize((max(1, round(pic.size[0] * z)), max(1, round(pic.size[1] * z))), Image.NEAREST if z > 1 else Image.BILINEAR)
+        crops.append({"box": (x0, y0, x1, y1), "label": m.group(5).strip()[:60], "image": pic, "colour": _box_colour(arr, ((x0 + x1) / 2, (y0 + y1) / 2, x1 - x0, y1 - y0))})
+        if len(crops) >= 4:
+            break
+    return {"grid": grid, "raw": raw, "crops": crops}
+
+
+def look_text(crops, first):
+    lines = []
+    for k, c in enumerate(crops):
+        x0, y0, x1, y1 = c["box"]
+        col = c["colour"]
+        lines.append(f"  picture {first + k}: {c['label'] or 'region'} at ({x0}, {y0})-({x1}, {y1}): " + (f"main colour {col}, scene.color_mask({tuple(max(0, v - 35) for v in col)}, {tuple(min(255, v + 35) for v in col)})" if col else "no single object colour (mostly background)"))
+    return ("ZOOMED REGIONS you asked to see are the pictures after the screen picture(s), in this order; the colours were measured by a program in the real pixels, not by eye:" + chr(10) + chr(10).join(lines))
+
+
 def spec_problem(fn, spec):
     """Run the policy over the recorded window like the live agent and grade the boxes it reports on the marked frames: (a sentence about what is wrong or None, a rank: higher is closer to the test cases)."""
     runs = perception_run(fn, spec["window"])
@@ -630,7 +688,7 @@ def review_policy(fn, trace):
     return problem, sheet
 
 
-def write_policy(text, image, trace, tries=3, end_image=None):
+def write_policy(text, image, trace, tries=3, end_image=None, full=None):
     """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again.
     The model first states what it sees now (and what ended the last attempt); that line is added to the prompt."""
     rec = begin_record(image)
@@ -673,6 +731,23 @@ def write_policy(text, image, trace, tries=3, end_image=None):
         rec["seen"] = seen
         end_record(rec, "not started: no player on any test frame")
         raise NotPlaying("no player on any test frame")
+    looked = []
+    if LOOK and full is not None:
+        try:
+            t_look = time.time()
+            lk = look(full, text.split(chr(10) * 2)[0])
+            looked = lk["crops"]
+            rec["look"] = {"raw": lk["raw"], "secs": round(time.time() - t_look, 1), "crops": [{"box": c["box"], "label": c["label"], "colour": c["colour"]} for c in looked]}
+            try:
+                POLICY_DIR.mkdir(parents=True, exist_ok=True)
+                lk["grid"].save(POLICY_DIR / f"write_{rec['id']:02d}_grid.jpg", quality=80)
+                for k, c in enumerate(looked):
+                    c["image"].save(POLICY_DIR / f"write_{rec['id']:02d}_crop{k + 1}.jpg", quality=90)
+            except OSError:
+                pass
+            log("[look] " + " | ".join(f"{c['label']} {c['box']} colour {c['colour']}" for c in looked))
+        except Exception as e:
+            log(f"[look failed] {repr(e)[:120]}")
     rs = FILES.get("restart")
     pics = [image]
     if rs:
@@ -682,6 +757,9 @@ def write_policy(text, image, trace, tries=3, end_image=None):
                  "When the policy sees a screen like picture 2 it must click the button that continues or restarts the game: return ['Mouse'], (x, y) with x, y found in the pixels "
                  "(a template cut from the button, or its colour), not a guessed position. On screens like picture 1 it plays as before.")
         rec["restart"] = {k: rs[k] for k in ("kind", "t", "note", "image") if k in rs}
+    if looked:
+        text += chr(10) * 2 + look_text(looked, len(pics) + 1)
+        pics += [c["image"] for c in looked]
     msg = text
     rec["seen"] = seen
     spec_record(rec, spec)
@@ -1127,7 +1205,7 @@ class Agent:
             end = self.last_img.copy(); end.thumbnail((768, 480))
         FILES["el"], FILES["kind"] = self.last_el, self.ask_kind
         FILES["restart"] = self._restart_screen()
-        return self.pool.submit(write_policy, (chr(10) * 2).join(text), small, list(self.trace), 3, end)
+        return self.pool.submit(write_policy, (chr(10) * 2).join(text), small, list(self.trace), 3, end, full=img.copy())
 
     def _poll(self):
         if self.pending is not None and self.pending.done():

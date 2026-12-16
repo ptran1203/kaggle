@@ -51,7 +51,7 @@ def test_a_policy_that_presses_nothing_is_rewritten_during_the_attempt_and_repla
     written = []
     good = "def policy(scene):\n    return ['ArrowRight']"
 
-    def fake_write(text, image, trace, tries=3, end_image=None):
+    def fake_write(text, image, trace, tries=3, end_image=None, full=None):
         written.append(text)
         return good, AC.compile_policy(good), 0
     old = AC.write_policy
@@ -116,7 +116,7 @@ def test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite
         "def policy(scene):\n    return []",                       # the first rewrite is an idle one
     ]
 
-    def fake_write(text, image, trace, tries=3, end_image=None):
+    def fake_write(text, image, trace, tries=3, end_image=None, full=None):
         written.append(text)
         code = pending_codes.pop(0) if pending_codes else "def policy(scene):\n    return ['ArrowUp']"
         return code, AC.compile_policy(code), 0
@@ -154,7 +154,7 @@ def test_the_policy_is_rewritten_on_a_timer_with_its_numbers_and_an_idle_rewrite
 def _wake_agent(policy_code, rewrite_code=None):
     written = []
 
-    def fake_write(text, image, trace, tries=3, end_image=None):
+    def fake_write(text, image, trace, tries=3, end_image=None, full=None):
         written.append(text)
         code = rewrite_code or policy_code
         return code, AC.compile_policy(code), 0
@@ -793,7 +793,37 @@ def test_without_test_cases_the_writer_gets_the_plan_but_no_boxes_to_match_and_n
         AC.SPEC_CACHE.update(game=None, spec=None)
 
 
+def test_the_writer_sees_a_gridded_frame_picks_regions_and_gets_crops_with_their_measured_colour():
+    import numpy as np
+    full = np.full((1000, 1600, 3), (30, 34, 40), np.uint8)
+    full[480:520, 780:820] = (210, 60, 50)                  # a red thing at (800, 500)
+    full = Image.fromarray(full)
+    g = AC.grid_image(full)
+    assert g.size[0] == 960 and g.size[1] == 600
+    asked = []
+    def ask_t(system, q, image, n=200):
+        asked.append((q, image)); return "CROP: 770 470 830 530 - an enemy\nCROP: 10 10 12 12 - too small\nnonsense"
+    seen_pics, texts = [], []
+    def ask(system, text, image):
+        seen_pics.append(image); texts.append(text); return GOOD_SEEN
+    import shutil
+    shutil.rmtree(AC.POLICY_DIR, ignore_errors=True)
+    AC.FILES.update(game='fake_look', n=0, restart=None)
+    old = AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC, AC.REVIEW
+    try:
+        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC, AC.REVIEW = ask, (lambda image, q: 'a line'), ask_t, False, False
+        code, fn, tries = AC.write_policy('Game: g\nBrief: b', Image.new('RGB', (64, 64)), _recorded(), tries=1, full=full)
+    finally:
+        AC.ask_model, AC.see_line, AC.ask_text, AC.SPEC, AC.REVIEW = old
+    assert "1600x1000" in asked[0][0] and "CROP:" in asked[0][0]
+    assert isinstance(seen_pics[0], list) and len(seen_pics[0]) == 2, 'the screen and one crop (the second region was too small)'
+    assert "ZOOMED REGIONS" in texts[0] and "picture 2: an enemy" in texts[0] and "main colour (210, 60, 50)" in texts[0], texts[0][-500:]
+    rec = [json.loads(l) for l in (AC.LOG.parent / 'policy_writes.jsonl').read_text().splitlines()][-1]
+    assert rec['look']['crops'][0]['colour'] == [210, 60, 50] and (AC.POLICY_DIR / f"write_{rec['id']:02d}_grid.jpg").exists()
+
+
 if __name__ == '__main__':
+    test_the_writer_sees_a_gridded_frame_picks_regions_and_gets_crops_with_their_measured_colour()
     test_without_test_cases_the_writer_gets_the_plan_but_no_boxes_to_match_and_nothing_is_graded()
     test_a_policy_can_catch_exceptions_with_the_usual_names()
     test_colours_are_measured_from_the_marked_boxes_and_empty_boxes_are_dropped()
