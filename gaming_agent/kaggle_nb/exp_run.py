@@ -197,13 +197,14 @@ def summary(results):
 
 
 def live_stats(out):
-    """', 215 decisions (2.4/s; code 180, act 35), best score 190' from the live.json that play.py rewrites every second ('' until it exists)."""
+    """', 215 decisions (2.4/s; code 180, act 35), best score 190, last 120' from the live.json that play.py rewrites every second ('' until it exists)."""
     try:
         d = json.loads((Path(out) / "live.json").read_text())
         n, t = int(d["decisions"]), max(float(d["t"]), 1e-6)
         modes = ", ".join(f"{k} {v}" for k, v in sorted(d.get("modes", {}).items(), key=lambda kv: -kv[1]))
-        best = d.get("best")
-        return f", {n} decisions ({n / t:.1f}/s" + (f"; {modes}" if modes else "") + ")" + (f", best score {best:g}" if isinstance(best, (int, float)) else "")
+        best, last = d.get("best"), d.get("last")
+        return (f", {n} decisions ({n / t:.1f}/s" + (f"; {modes}" if modes else "") + ")" + (f", best score {best:g}" if isinstance(best, (int, float)) else "")
+                + (f", last {last:g}" if isinstance(last, (int, float)) else ""))          # last = the newest reading: it falls to 0 when the agent died and the game restarted
     except (OSError, ValueError, KeyError, TypeError):
         return ""
 
