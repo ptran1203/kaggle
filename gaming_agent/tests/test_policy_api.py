@@ -1,6 +1,5 @@
 """The scene a written policy gets (lv/policy_api.py): helpers over the blobs, the raw frame, and the limited numpy / cv2."""
 import os, sys
-os.environ.setdefault('GGA_CODE_API', 'full')   # these tests are about the helpers; the pixel-only default is tested at the end
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import numpy as np
 from lv import policy_api as PA
@@ -128,13 +127,6 @@ def test_a_written_policy_can_use_all_of_it():
         pass
 
 
-def test_the_prompt_tells_the_model_about_the_helpers():
-    from lv import code_check as CK, code_prompts as P
-    for word in ('scene.lead', 'scene.coming', 'scene.dodge_dir', 'scene.rgb', 'scene.color_mask', 'scene.centroid', "'handoff'"):
-        assert word in P.SYSTEM, word
-    assert ('cv2 (OpenCV)' in P.SYSTEM) == (CK.CV2 is not None)
-
-
 def test_nearest_gives_one_blob_and_color_mask_matches_the_plain_comparison():
     s = scene([blob('red', 100, 100), blob('red', 600, 100), blob('green', 500, 700)])
     assert s.nearest('red', near=(590, 90))['cx'] == 600 and s.nearest('blue') is None
@@ -242,19 +234,10 @@ def test_in_pixel_mode_the_policy_gets_only_the_picture_and_a_short_prompt():
             assert "only have the picture" in str(e)
         else:
             raise AssertionError(bad + " must be hidden")
-    import importlib
     from lv import code_check as CK, code_prompts as P
-    os.environ['GGA_CODE_API'] = 'pixels'
-    try:
-        ck = importlib.reload(CK)                     # PIXELS is read when the module loads; the prompts read it from there
-        pr = importlib.reload(P)
-        assert ck.PIXELS and len(pr.SYSTEM) < 6000 and "scene.rgb" in pr.SYSTEM and "blobs_from" not in pr.SYSTEM and "scene.me" not in pr.SYSTEM, len(pr.SYSTEM)
-        fn = ck.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if scene.rgb.min() == 0 else []")
-        assert fn(ck._view(PA.PolicyScene(60, 40, [], 1.0, rgb=a, state={}))) == ['ArrowLeft']
-    finally:
-        os.environ['GGA_CODE_API'] = 'full'
-        importlib.reload(CK)
-        importlib.reload(P)
+    assert len(P.WRITER_SYSTEM) < 6000 and "scene.rgb" in P.WRITER_SYSTEM and "blobs_from" not in P.WRITER_SYSTEM and "scene.me" not in P.WRITER_SYSTEM, len(P.WRITER_SYSTEM)
+    fn = CK.compile_policy("def policy(scene):\n    return ['ArrowLeft'] if scene.rgb.min() == 0 else []")
+    assert fn(PA.PixelView(PA.PolicyScene(60, 40, [], 1.0, rgb=a, state={}))) == ['ArrowLeft']
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@
 --run     a run folder with frames.zip (<tick>.jpg, 640x400) and steps.js
 --dev     tick ranges the policy writer may look at; --test ranges kept back for scoring (give them to nobody who writes policies)
 --first   the tick whose frame and blob list go into the user prompt (a frame where the game is running)
-Writes <out>/system_prompt.txt (exactly SYSTEM + API_TEXT + CV2_TEXT of lv/code_prompts.py), <out>/games/<game>/{clips,clips.json,first_frame.jpg,prompt.txt}.
+Writes <out>/system_prompt.txt (exactly WRITER_SYSTEM of lv/code_prompts.py), <out>/games/<game>/{clips,clips.json,first_frame.jpg,prompt.txt}.
 Untrusted run folders are only read: frames and text, nothing is executed."""
 import argparse, ast, json, os, re, sys, zipfile
 from pathlib import Path
@@ -38,9 +38,9 @@ def main():
     env.mkdir(parents=True, exist_ok=True)
     lit = {}
     for n in ast.parse((ROOT / "lv" / "code_prompts.py").read_text(encoding="utf8")).body:
-        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id in ("SYSTEM", "API_TEXT", "CV2_TEXT") and n.targets[0].id not in lit:
+        if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and n.targets[0].id == "WRITER_SYSTEM" and n.targets[0].id not in lit:
             lit[n.targets[0].id] = ast.literal_eval(n.value)
-    (env / "system_prompt.txt").write_text(lit["SYSTEM"] + lit["API_TEXT"] + lit["CV2_TEXT"], encoding="utf8")
+    (env / "system_prompt.txt").write_text(lit["WRITER_SYSTEM"], encoding="utf8")
     games = {g["title"]: g for g in json.load(open(ROOT / "data/games.json", encoding="utf8"))["games"].values()}
     z = zipfile.ZipFile(run / "frames.zip")
     steps = json.loads(re.search(r"const STEPS=(\[.*?\]);\s*(?:const|$)", (run / "steps.js").read_text(), re.S).group(1))

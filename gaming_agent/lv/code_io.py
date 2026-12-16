@@ -37,9 +37,6 @@ def flash_text(system, text, image, max_new):
     return re.sub(r"^\s*(SEE|STATE|VERDICT)\s*:\s*", "", out or "").strip()
 
 
-POLICY_TEMP = {"t": 0.2}          # sampling temperature of the policy writer: write_policy raises it on a retry
-
-
 def ask_model(system, text, image):
     if FLASH:                                            # Flash-Next answers a chat message: take the code out of its reply (fenced or not)
         t0 = time.time()
@@ -54,7 +51,7 @@ def ask_model(system, text, image):
     prefix = action_prefix(system, text, MANAGER.marker, len(b64s), lead="```python\ndef policy(scene):\n")
     budget = POLICY_TOKENS
     while True:
-        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=b64s), temperature=POLICY_TEMP["t"],
+        r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=b64s), temperature=0.2,
                                             n_predict=budget, cache_prompt=False, stop=["```"] + STOPS), timeout=240)
         if r.get("stop_type") != "limit" or budget >= POLICY_TOKENS_MAX:      # a reply cut by the budget is not code: ask again with more room
             break
@@ -62,21 +59,6 @@ def ask_model(system, text, image):
         budget = min(POLICY_TOKENS_MAX, budget * 2)
     TIMINGS["policy"].append(time.time() - t0)
     return "def policy(scene):\n" + r["content"].rstrip()
-
-
-def see_line(image, question):
-    """One short observation line from the model about a frame, used as extra context for policy writing."""
-    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
-    import base64
-    b64 = base64.b64encode(buf.getvalue()).decode()
-    if FLASH:
-        return flash_text("You look at one frame of a browser game and answer in one short factual line.", question, image, 70)
-    t0 = time.time()
-    prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", question, MANAGER.marker, 1, lead="SEE: ")
-    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
-                                        n_predict=70, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=120)
-    TIMINGS["observe"].append(time.time() - t0)
-    return r["content"].strip()
 
 
 def ask_text(system, question, image, n=200):
@@ -144,16 +126,6 @@ def save_policy(code, header, kind="policy"):
         return None
 
 
-def note_file(path, line):
-    """Append a result line to a saved policy file."""
-    if path is not None:
-        try:
-            with path.open("a", encoding="utf8") as f:
-                f.write("# " + line + chr(10))
-        except OSError:
-            pass
-
-
 def log(msg):
     try:
         LOG.parent.mkdir(parents=True, exist_ok=True)
@@ -162,33 +134,3 @@ def log(msg):
     except OSError:
         pass
     print(msg, flush=True)
-
-
-NOTES = {"game": None, "lines": []}
-
-
-def note(line):
-    """A line the agent keeps about the game it is playing (what worked, what failed, what the writer noted): shown to the writer on its next steps, saved next to the policies."""
-    g = FILES.get("game")
-    if NOTES["game"] != g:
-        NOTES.update(game=g, lines=[])
-    line = " ".join(str(line).split())[:200]
-    if not line or line in NOTES["lines"]:
-        return
-    NOTES["lines"].append(line)
-    del NOTES["lines"][:-25]
-    try:
-        POLICY_DIR.mkdir(parents=True, exist_ok=True)
-        (POLICY_DIR / f"notes_{g}.txt").write_text(chr(10).join(NOTES["lines"]), encoding="utf8")
-    except OSError:
-        pass
-
-
-def notes_text():
-    lines = NOTES["lines"] if NOTES["game"] == FILES.get("game") else []
-    return ("NOTES ABOUT THIS GAME from earlier steps (yours and the program's, newest last): use them and do not repeat what failed:" + chr(10) + chr(10).join("- " + l for l in lines[-15:])) if lines else ""
-
-
-def model_notes(code):
-    for m in re.finditer(r"#\s*NOTE:\s*(.+)", code or ""):
-        note("you noted: " + m.group(1))

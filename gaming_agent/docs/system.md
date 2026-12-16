@@ -3,7 +3,7 @@
 One offline agent plays every browser game from screenshots. Two kinds of players share the work:
 
 - **General agent** (`agent_lv.py`): a fast **actor** and a slow **coach**. Plays every game.
-- **Controller** (`agent_code.py`): the model writes a small Python program that steers at 5 steps per second. Used only in *hostile real-time* games (standing still gets you hurt). The general agent still plays menus, restarts and anything the program cannot handle.
+- **Controller** (`agent_code.py`): the model writes a small Python program that steers at 5 steps per second. Used only in *hostile real-time* games (standing still gets you hurt). The general agent plays the first 30 s, menus, restarts and anything the program cannot handle. Loop: after 30 s of play the model looks at 6 pictures of the last 30 s, writes a plan, writes `policy(scene)` with numpy / cv2, sees what the code decides on those pictures and corrects it (at most `GGA_ADJUSTS` = 3 times); the policy is rewritten every 30 s; a big scene change (threshold learned from the game's own screens) hands the game to the general agent and the code is reviewed on the new pictures.
 
 ## 1. The big picture
 
@@ -88,11 +88,12 @@ Notes on the paste: `"_agent"` appears twice, so the last one (`agent_code.py`) 
 | `GGA_SEE_FORM` | decide | form for real-time games (empty = old plain line) |
 | `GGA_SEE_TOKENS` / `GGA_SLOW_TOKENS` | 80 / 160 | length of the SEE line; word limits follow |
 | `GGA_CODE_KIND` | hostile | controller plays only hostile real-time games (`any` = all) |
-| `GGA_SPEC` | 1 | before the code the model marks player/hazards/targets on 5 recorded frames and writes a plan (lv/spec.py); it only checks that a game is being played (no player on any frame = a menu, the write waits) and gives the writer the plan; the finder is checked by `perception_numbers` on recorded frames |
+| `GGA_ADJUSTS` | 3 | corrections of the written code after the first try; each one sees what the code decided on the recorded pictures (lv/code_write.py) |
 | `GGA_SCREENS` | 1 | A background call (one job at a time, every `GGA_SCREEN_EVERY` = 4 s, sooner on a big scene change) sorts the screen into playing / menu / death / settings / dialog and appends it to `screens.jsonl` (+ `policies/screen_NNN.jpg`). The newest menu / death / settings / dialog screen is shown to the policy writer next to the current screen, with the order to click its button when the policy sees such a screen. |
-| (controller prompt) | always | the policy-writing prompt prefers pixels (colour masks, `cv2.connectedComponentsWithStats`, `scene.small()`) to the colour-word blob list, and the policy can see the 4 frames before the current one: `scene.past_rgb(k)`, `scene.diff(k, step)` (motion), k = 1..4 |
+| (controller prompt) | always | the policy gets only the picture (`scene.rgb`, `small`, `past_rgb`, `diff`, `color_mask`, `centroid`) and numpy / cv2, and can leave a note for the writer in `scene.state['debug']` |
 | `GGA_FAST_RESTART` | 1 | after a death the controller presses the START key itself (3 tries) |
-| `GGA_POLICY_EVERY` | 30 | seconds between controller rewrites |
+| `GGA_POLICY_EVERY` | 30 | seconds of play before the first write and between two writes (0 = never) |
+| `GGA_WAKE_SHARE` | 0.35 | upper limit of the scene-change threshold (share of the screen that jumped between two steps); the threshold itself is learned between 0.12 and this from the game's playing steps and from the jumps before menu / death screens |
 | `GGA_SCENE` | 2 | blob finder: `2` merges the colour parts of a sprite into one blob, drops tile patterns, marks what moved and runs about 5x faster at 1600x1000; `1` = the old colour-word finder |
 | `GGA_MULTI` | 0 | N earlier screenshots in slow games |
 | `GGA_POOL` | set by exp_run | extra test games from the `gga-game-pool` dataset |
