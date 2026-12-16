@@ -72,7 +72,6 @@ configs={run_name: {
     "GGA_INSIGHTS": "0",            # background general rules (replaces the per-input memory block)
     "GGA_SCRATCHPAD": "0",          # background facts about the current board (not GGA_NOTES!)
     "GGA_PLAYBOOK": "0",            # genre how-to text from strategies/*.md
-    "GGA_WAKE": "1",                # controller gives the screen to the general agent on a scene change or a handoff
     "GGA_BACK": "1",                # turn-based: may ask "back N" (see an earlier screenshot with the answer drawn on it)
     "GGA_ZOOM": "1",                # turn-based: may ask "crop X Y W H" (see that part enlarged)
     "GGA_LOOKS": "3",               # turn-based: looks allowed before it must act
@@ -89,15 +88,10 @@ Notes on the paste: `"_agent"` appears twice, so the last one (`agent_code.py`) 
 | `GGA_SEE_FORM` | decide | form for real-time games (empty = old plain line) |
 | `GGA_SEE_TOKENS` / `GGA_SLOW_TOKENS` | 80 / 160 | length of the SEE line; word limits follow |
 | `GGA_CODE_KIND` | hostile | controller plays only hostile real-time games (`any` = all) |
-| `GGA_CODE_BLOBS` | 0 | 0: the controller writer gets no colour-word blob list (`scene.blobs` empty, pixels only: masks, cv2, `blobs_from`, `moving_blobs`); 1: old blob list |
-| `GGA_SPEC` | 1 | before the code the model marks player/hazards/targets on 5 recorded frames and writes a plan (lv/spec.py); a new policy is graded on them (player >= 75% of frames, objects >= 50%) and told what it missed for up to 3 tries; the test cases only advise: when the tries run out the policy that came closest is still installed (log `[spec unresolved ... using the best policy anyway]`), it never counts as a failed write. A policy that does not compile or crashes is still rejected. 0 = older review |
+| `GGA_SPEC` | 1 | before the code the model marks player/hazards/targets on 5 recorded frames and writes a plan (lv/spec.py); it only checks that a game is being played (no player on any frame = a menu, the write waits) and gives the writer the plan; the finder is checked by `perception_numbers` on recorded frames |
 | `GGA_SCREENS` | 1 | A background call (one job at a time, every `GGA_SCREEN_EVERY` = 4 s, sooner on a big scene change) sorts the screen into playing / menu / death / settings / dialog and appends it to `screens.jsonl` (+ `policies/screen_NNN.jpg`). The newest menu / death / settings / dialog screen is shown to the policy writer next to the current screen, with the order to click its button when the policy sees such a screen. |
-| `GGA_COMMIT_S` | 0 (off; 30 made the policy sit on game-over screens) | A policy keeps the screen for this many game seconds from its first step (and again for each new policy): no wake event, no lost-player gate, no watchdog hand-over in that window, so it gets a fair try. 0 = off. The attempt ending, a policy error and the idle rewrite still apply. |
-| `GGA_WATCHDOG` / `GGA_WATCH_EVERY` | 0 / 15 | while the controller plays, a background model call looks at the screenshot every 15 s and answers PLAYING or STUCK (menu, game over, dialog); STUCK: the general agent plays and looks again every 5 s until it says PLAYING |
 | (controller prompt) | always | the policy-writing prompt prefers pixels (colour masks, `cv2.connectedComponentsWithStats`, `scene.small()`) to the colour-word blob list, and the policy can see the 4 frames before the current one: `scene.past_rgb(k)`, `scene.diff(k, step)` (motion), k = 1..4 |
-| `GGA_REVIEW` | 0 | perception review: a new policy must also record `scene.state['seen']` (player, hazards, targets); plain numbers check it (player found, not a background band, does not jump), then the model looks at those boxes drawn on 4 recorded frames and says OK or BAD (saved as `policies/review_*.jpg`); BAD sends it back, on the last try the policy is used anyway; while it plays, a policy that records no player for 10 steps in a row (2 s) gives the screen to the general agent (menus, game over) until it sees the player again |
 | `GGA_FAST_RESTART` | 1 | after a death the controller presses the START key itself (3 tries) |
-| `GGA_WAKE_HOLD_S` / `GGA_WAKE_HANDOFF_HOLD_S` | 2 / 1 | seconds the general agent plays after a wake event |
 | `GGA_POLICY_EVERY` | 30 | seconds between controller rewrites |
 | `GGA_SCENE` | 2 | blob finder: `2` merges the colour parts of a sprite into one blob, drops tile patterns, marks what moved and runs about 5x faster at 1600x1000; `1` = the old colour-word finder |
 | `GGA_MULTI` | 0 | N earlier screenshots in slow games |

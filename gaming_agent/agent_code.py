@@ -25,7 +25,7 @@ from lv import core as C  # noqa: E402
 from lv import scene as S1  # noqa: E402
 from lv import scene2 as S2  # noqa: E402
 from lv import policy_api as PA  # noqa: E402
-from lv import judge as J  # noqa: E402   (the background helper thread: the watchdog runs on it)
+from lv import judge as J  # noqa: E402   (the background helper thread: the screen ledger runs on it)
 S = S1 if os.environ.get("GGA_SCENE", "2") == "1" else S2        # GGA_SCENE=2: the blob finder that merges sprites, drops tile patterns and marks what moved
 from lv.backend import MANAGER, STOPS, TIMINGS, action_prefix, server_json  # noqa: E402
 
@@ -40,32 +40,18 @@ POLICY_EVERY_S = float(os.environ.get("GGA_POLICY_EVERY", 30))     # the policy 
 SPEC = os.environ.get("GGA_SPEC", "1") == "1"   # perception test cases: the model marks the player, hazards and targets on a few recorded frames and writes a plan BEFORE the code; a new policy must find them there (lv/spec.py) or it is not used
 PIXELS = os.environ.get("GGA_CODE_API", "pixels") == "pixels"   # pixels (default): the policy gets only the picture (scene.rgb, small, past_rgb, diff, color_at, color_mask, centroid) and numpy / cv2: no blobs, tracking, lead, coming, templates, background or palette helpers (they stay in lv/policy_api.py, hidden); full: all of them
 FIND_TRIES = int(os.environ.get("GGA_FIND_TRIES", "4"))   # experiments the finder writer may run: each one is checked on the recorded frames and the numbers come back before the next
-TWO_STAGE = os.environ.get("GGA_TWO_STAGE", "1") == "1"   # the policy is written in two steps with a small prompt each: 1) find(scene) = where the player, hazards and targets are (checked on recorded frames, kept for the game), 2) policy(scene) = what to press, using find(); a find() that fails its checks is not installed
 LOOK = os.environ.get("GGA_LOOK", "1") == "1"   # before writing, the writer is shown the frame with a labelled pixel grid and picks up to 4 regions to zoom in on; it gets those crops as pictures with the real colour measured in them by code
-SPEC_TESTS = os.environ.get("GGA_SPEC_TESTS", "0") == "1"   # test-driven writing: show the marked boxes as TEST CASES (with the colours measured in them) and grade the policy against them; the VLM marks are wrong in some frames. Off: the writer gets the plan only, the marks are used just to see that a game is being played, and the check is the model looking at the boxes the policy drew
 SPEC_FRAMES = 5           # how many recorded frames are marked
 SPEC_KEEP_S = 90          # the test cases are reused by the periodic rewrites for this long (seconds), then made again from the current screens
-BLOBS = os.environ.get("GGA_CODE_BLOBS", "0") == "1"   # 0 (default): the writer gets no colour-word blob list and scene.blobs is empty: it must find things by pixels (masks, cv2, scene.blobs_from, moving_blobs); 1: the old blob list
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 FLASH = os.environ.get("GGA_BACKEND") == "flashnext"   # the model is Flash-Next on SGLang (OpenAI-style API through MANAGER.generate): there is no llama-server /completion to call
-REVIEW = os.environ.get("GGA_REVIEW", "0") == "1"   # perception review: a new policy also records what it thinks the player, hazards and targets are (scene.state['seen']); the boxes are checked by numbers and drawn on recorded frames for the model to look at before the policy is used
-WATCHDOG = os.environ.get("GGA_WATCHDOG", "0") == "1"   # a background model call looks at the screen while the controller plays and says whether the game is running or stuck on a menu / game over / dialog; stuck: the general agent plays until it says running again
-WATCH_EVERY_S = float(os.environ.get("GGA_WATCH_EVERY", 15))   # seconds between two looks while the controller plays
 SCREENS = os.environ.get("GGA_SCREENS", "1") == "1"   # a background call sorts the screen (playing / menu / death / settings / dialog) into screens.jsonl; the policy writer is shown the newest screen that needs a restart
 SCREEN_EVERY_S = float(os.environ.get("GGA_SCREEN_EVERY", 4))   # seconds between two looks (sooner when the screen changes a lot); one job at a time, a busy helper skips it
-WATCH_BACK_S = 5.0        # seconds between two looks while the general agent holds the screen because of the watchdog
-COMMIT_S = float(os.environ.get("GGA_COMMIT_S", 0))   # a policy that has started playing keeps the screen this long (game seconds): no wake event, no lost-player gate, no watchdog hand-over (0 = off). The attempt ending, a policy error and the idle rewrite still apply
-LOST_STEPS = 10           # with GGA_REVIEW: this many steps in a row without a player box (2 s) and the general agent plays instead of the policy (a menu, a game-over screen, a cutscene)
-FOUND_STEPS = 3           # ... and the policy plays again after this many steps with the player in view
-WAKE = os.environ.get("GGA_WAKE", "0") == "1"     # wake events: while the policy plays, a big scene change or its own 'handoff' return gives the screen to the general agent for a few seconds and asks for a rewrite from the new screen
-WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop)
-WAKE_HOLD_S = float(os.environ.get("GGA_WAKE_HOLD_S", 2.0))  # the general agent plays this long after a scene-change wake event
-WAKE_HANDOFF_HOLD_S = float(os.environ.get("GGA_WAKE_HANDOFF_HOLD_S", 1.0))   # ... and after the policy asked for help (the screen has not changed: a short look is enough)
+WAKE_SHARE = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # share of the (80x50) screen whose brightness jumped between two steps that counts as a scene change (a menu, a death screen, a shop): the screen ledger looks sooner
 FAST_RESTART = os.environ.get("GGA_FAST_RESTART", "1") == "1"      # after a death the controller presses the coach's START key itself (no model call) a few times before the general agent takes over
 RESTART_TRIES = 3         # scripted restart presses before the general agent is asked
 RESTART_GAP_S = 1.0       # seconds between two of them
 SELF_CHECK_S_PER_CALL = 0.12   # a written policy must answer in this many seconds on average on the recorded scenes (the step is 0.2 s; the frame build is not counted)
-WAKE_COOLDOWN_S = 8.0     # least time between two wake events (a scrolling background must not wake it every step)
 MENU_WAITS_MAX = 4        # writes put off because no test frame shows a player; after this many the policy is written anyway (a game whose player the model cannot mark must not wait forever)
 MENU_RETRY_S = 8.0        # wait this long before asking again
 SETTLE_S = 1.5            # write / rewrite only from a frame this far into a running attempt (not a title screen)
@@ -124,32 +110,23 @@ Pattern: m = scene.color_mask(lo, hi) with lo/hi taken from the real colour of t
 Budget: the whole call must stay under about 100 ms, so use a few numpy or cv2 operations per call, on scene.small() when you can. Use the blob list only for what pixels do not give you (velocities, a quick first look)."""
 CV2_TEXT = " cv2 (OpenCV) is available too: inRange, findContours, connectedComponentsWithStats, HoughLinesP, Canny, erode, dilate, matchTemplate, resize and the like; no file functions."
 SYSTEM = SYSTEM + API_TEXT + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
-if not BLOBS:
-    # no blob list: the writer finds everything from pixels
-    for _a, _b in (
-        ("    # scene.blobs: list of dicts with keys name (colour word), cx, cy (centre, pixels, y grows downward), w, h, area,\n    #              vx, vy (velocity in pixels per second, 0 if unknown)\n",
-         "    # scene.blobs is EMPTY: find things from the pixels (scene.rgb, scene.small, scene.diff, scene.blobs_from(mask), scene.moving_blobs()).\n    #   A blob is a dict with cx, cy (centre, pixels, y grows downward), w, h, area, vx, vy (velocity in pixels per second, 0 if unknown)\n"),
-        ("Work out from the screenshot and the blob list which blob is the player", "Work out from the screenshot which object is the player"),
-        ("identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things)", "find them in code from the pixels by colour, shape, size and motion (do not hard-code positions of moving things)"),
-        ("(blobs are dicts like above)", "(blobs are dicts with cx, cy, w, h, area, vx, vy)"),
-        ("    scene.find(name=None, near=None, min_area=0)  a LIST of blobs of that colour word (maybe empty), nearest to `near` (a blob or (x, y)) first, else biggest first\n    scene.nearest(name=None, near=None)  ONE blob or None (the first of find): use this when you want a single blob\n    scene.me(name=None)        the player's blob (of that colour; it keeps following the same one from step to step)\n",
-         "    scene.me(among=objs)       the player's blob out of `objs` (it keeps following the same one from step to step)\n"),
-        ("Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys.", "Never find the player by one colour alone: a sprite can be several colours; use size, shape, position and what moves when you press keys."),
-        ("Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all \"black\", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot,", "You work from PIXELS only (there is no blob list). Look at the screenshot,"),
-        (" Use the blob list only for what pixels do not give you (velocities, a quick first look).", ""),
-        ("gives blobs like scene.blobs (with vx, vy tracked from the last step)", "gives blobs (with vx, vy tracked from the last step)"),
-    ):
-        if _a in SYSTEM: SYSTEM = SYSTEM.replace(_a, _b)
-        else: raise SystemExit("prompt text not found: " + _a[:60])
+# no blob list: the writer finds everything from pixels
+for _a, _b in (
+    ("    # scene.blobs: list of dicts with keys name (colour word), cx, cy (centre, pixels, y grows downward), w, h, area,\n    #              vx, vy (velocity in pixels per second, 0 if unknown)\n",
+     "    # scene.blobs is EMPTY: find things from the pixels (scene.rgb, scene.small, scene.diff, scene.blobs_from(mask), scene.moving_blobs()).\n    #   A blob is a dict with cx, cy (centre, pixels, y grows downward), w, h, area, vx, vy (velocity in pixels per second, 0 if unknown)\n"),
+    ("Work out from the screenshot and the blob list which blob is the player", "Work out from the screenshot which object is the player"),
+    ("identify them in code by colour and position/size (blob lists change every frame; do not hard-code positions of moving things)", "find them in code from the pixels by colour, shape, size and motion (do not hard-code positions of moving things)"),
+    ("(blobs are dicts like above)", "(blobs are dicts with cx, cy, w, h, area, vx, vy)"),
+    ("    scene.find(name=None, near=None, min_area=0)  a LIST of blobs of that colour word (maybe empty), nearest to `near` (a blob or (x, y)) first, else biggest first\n    scene.nearest(name=None, near=None)  ONE blob or None (the first of find): use this when you want a single blob\n    scene.me(name=None)        the player's blob (of that colour; it keeps following the same one from step to step)\n",
+     "    scene.me(among=objs)       the player's blob out of `objs` (it keeps following the same one from step to step)\n"),
+    ("Never find the player by one colour word alone: a sprite can be several colours and the blob list may split it; use size, shape, position and what moves when you press keys.", "Never find the player by one colour alone: a sprite can be several colours; use size, shape, position and what moves when you press keys."),
+    ("Prefer PIXELS to the blob list. The blob colour words are coarse (many dark things are all \"black\", one sprite can split in two) and the list also holds text and HUD. Look at the screenshot,", "You work from PIXELS only (there is no blob list). Look at the screenshot,"),
+    (" Use the blob list only for what pixels do not give you (velocities, a quick first look).", ""),
+    ("gives blobs like scene.blobs (with vx, vy tracked from the last step)", "gives blobs (with vx, vy tracked from the last step)"),
+):
+    if _a in SYSTEM: SYSTEM = SYSTEM.replace(_a, _b)
+    else: raise SystemExit("prompt text not found: " + _a[:60])
 
-
-SEEN_TEXT = """
-
-Also record what you think is on the screen, on every step: scene.state['seen'] = {'player': blob or None, 'hazards': [blobs], 'targets': [blobs]}
-(blobs are dicts with cx, cy, w, h, so scene.me() and scene.find() results work; for something you found from pixels build {'cx': x, 'cy': y, 'w': w, 'h': h}).
-player = what your keys or mouse move; hazards = what hurts you or ends the run; targets = what the Brief says to reach, collect, destroy or stay on.
-Before the policy is used it is run on recorded screenshots, these boxes are drawn on four of them (cyan = player, red = hazards, yellow = targets) and checked; wrong boxes send it back to you.
-Decide what the player is first (it is one object that stays on the screen and moves when you press keys); never pick a background band, a panel, text or a life icon."""
 
 SYSTEM_PX = """You write a Python control function for a real-time browser game. It runs on the CPU every 0.2 seconds (it must take under 100 ms and never raise) and sees only the picture.
 
@@ -171,13 +148,8 @@ You get a picture, a description of the game and what the controls are. Look at 
 Timing: your keys land about a second after the screenshot you saw, so a rule like "press left when the target is left" overshoots and swings. Use a dead zone wider than one step of movement, press the correcting key for one or two steps, then wait about five steps (count them in scene.state) before correcting again, and press nothing when nothing needs fixing. Aim the mouse where a moving thing will be (its position plus its speed times about one second), not where it is.
 If you cannot find the player, do not stand still and do not guess one direction: sweep left for 10 steps then right for 10 steps, and try again on the next step. Menus, title and game-over screens: if there is a button, click it with return ['Mouse'], (x, y) where x, y come from the pixels of the button.
 Rules: pure Python, no printing, no file or network access, key names inside a list. Keep it under 60 lines. Output only the code. Begin the function body with 3 to 5 comment lines that are your plan: `# player: how you recognise it`, `# hazards/targets: how you recognise them`, `# rule: what to press and when`; then the code."""
-SEEN_TEXT_PX = """
-
-Also record what you think is on the screen, on every step: scene.state['seen'] = {'player': box or None, 'hazards': [boxes], 'targets': [boxes]}, a box being {'cx': x, 'cy': y, 'w': w, 'h': h} in pixels.
-player = what your keys or mouse move; hazards = what hurts you or ends the run; targets = what the brief says to reach, collect, destroy or stay on."""
 if PIXELS:
     SYSTEM = SYSTEM_PX + (CV2_TEXT if PA.cv2_for_policy() is not None else "")
-    SEEN_TEXT = SEEN_TEXT_PX
 
 
 def _view(sc):
@@ -203,24 +175,6 @@ def flash_text(system, text, image, max_new):
     """The same question through the active backend's generate() (Flash-Next): the reply without a leading SEE: / STATE: / VERDICT: label. Helper mode: a slow reply never stops the run."""
     out = MANAGER.generate(system, _imgs(image), text, "", max_new, "judge")
     return re.sub(r"^\s*(SEE|STATE|VERDICT)\s*:\s*", "", out or "").strip()
-
-
-def watch_line(image, cmds):
-    """One line from the model: 'PLAYING' or 'STUCK: what the screen shows and what to press or click to go on' (a background call)."""
-    buf = io.BytesIO(); image.save(buf, "JPEG", quality=85)
-    import base64
-    b64 = base64.b64encode(buf.getvalue()).decode()
-    q = ("This is the current screenshot of a browser game. A program has been sending these inputs for the last seconds: " + (", ".join(cmds[-4:]) or "none") + ". "
-         "Is the game running right now (the player can be controlled and things on the screen move because of the game), or is it stopped on a menu, title, game-over or results screen, a dialog, or otherwise stuck? "
-         "Answer in one line: PLAYING, or STUCK: what the screen shows and what to press or click to go on.")
-    if FLASH:
-        return flash_text("You look at one frame of a browser game and answer in one short factual line.", q, image, 60)
-    t0 = time.time()
-    prefix = action_prefix("You look at one frame of a browser game and answer in one short factual line.", q, MANAGER.marker, 1, lead="STATE: ")
-    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
-                                        n_predict=60, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=60)
-    TIMINGS["watch"].append(time.time() - t0)
-    return r["content"].strip()
 
 
 SCREEN_Q = ("This is one screenshot of a browser game. Say what kind of screen it is. Answer in one line: "
@@ -270,10 +224,6 @@ def restart_key(start):
 
 
 CV2 = PA.cv2_for_policy()      # the limited OpenCV a policy may use (None when it is not installed)
-
-
-class Lost(Exception):
-    """The policy sees no player: the general agent plays this step."""
 
 
 class NotPlaying(Exception):
@@ -388,7 +338,7 @@ def self_check(fn, trace, first_try):
     base = max(0, len(trace) - 15)
     for i, scn in enumerate(trace[base:], base):         # the last scenes: a policy that reads pixels must stay fast, and 15 are enough to see that it reacts
         try:
-            scenes.append(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
+            scenes.append(PA.PolicyScene(scn["w"], scn["h"], [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i)))
             res = fn(_view(scenes[-1]))
             if handoff_reason(res) is not None:
                 outs.append((("handoff",), (), None))
@@ -412,7 +362,7 @@ def perception_run(fn, trace, n=40):
     for i, scn in enumerate(trace[base:], base):
         state.pop("seen", None)
         try:
-            fn(_view(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i))))
+            fn(_view(PA.PolicyScene(scn["w"], scn["h"], [], 1.0, rgb=_rgb_of(scn), state=state, past=_past_of(trace, i))))
         except Exception:
             pass
         out.append((scn, seen_of(state)))
@@ -503,24 +453,6 @@ def review_sheet(runs, k=4):
     return sheet
 
 
-def review_line(sheet):
-    """The model looks at the four drawn frames: 'OK' or 'BAD: what is wrong'."""
-    buf = io.BytesIO(); sheet.save(buf, "JPEG", quality=85)
-    import base64
-    b64 = base64.b64encode(buf.getvalue()).decode()
-    q = ("This picture has 4 numbered frames of a browser game. A program marked what it thinks it sees: a CYAN box = the PLAYER (what the user controls), RED boxes = HAZARDS, YELLOW boxes = TARGETS. "
-         "Check the boxes by eye in every frame. Answer in one line: OK if the cyan box is on the same real player in each frame (or the player is really not visible) and the red and yellow boxes sit on real objects with nothing important left out; "
-         "otherwise BAD: and say what is wrong (for example: cyan box on the background, on text or on a life icon, enemies without a box, boxes on the score text).")
-    if FLASH:
-        return flash_text("You check object detection on game screenshots and answer in one short factual line.", q, sheet, 90)
-    t0 = time.time()
-    prefix = action_prefix("You check object detection on game screenshots and answer in one short factual line.", q, MANAGER.marker, 1, lead="VERDICT: ")
-    r = server_json("/completion", dict(prompt=dict(prompt_string=prefix, multimodal_data=[b64]), temperature=0, top_k=1,
-                                        n_predict=90, cache_prompt=False, stop=[chr(10)] + STOPS), timeout=120)
-    TIMINGS["review"].append(time.time() - t0)
-    return r["content"].strip()
-
-
 def ask_text(system, question, image, n=200):
     """A few lines from the model about one frame or a few frames sent as separate pictures (the answer may have several lines)."""
     if FLASH:
@@ -588,11 +520,6 @@ def make_spec(trace, brief):
     except Exception as e:
         log(f"[spec plan failed] {repr(e)[:100]}")
     spec = {"window": window, "idx": keep, "frames": frames, "plan": plan, "raws": raws, "plan_prompt": PLAN_Q.format(brief=brief, n=len(pick))}
-    try:
-        spec["colours"] = measured_colours(spec)
-    except Exception as e:
-        spec["colours"] = ""
-        log(f"[spec colours failed] {repr(e)[:100]}")
     return spec
 
 
@@ -619,35 +546,6 @@ def _box_colour(rgb, b):
     far = np.abs(fg - bg).max(axis=1)
     fg = fg[far >= np.median(far)]                         # the frame is stored at a quarter size: edge pixels are blended with the background, so keep the half that differs most
     return tuple(int(v) for v in np.median(fg, axis=0))
-
-
-def measured_colours(spec):
-    """Real colours of what the model marked, read from the pixels: lines for the prompt, or '' when no two frames agree. A colour counts when at least two marked frames give nearly the same one."""
-    out = []
-    for kind, label in (("player", "player"), ("hazards", "hazards"), ("targets", "targets")):
-        found = []
-        for f, i in zip(spec["frames"], spec["idx"]):
-            rgb = _rgb_of(spec["window"][i])()
-            boxes = [f["player"]] if kind == "player" and f.get("player") else (f.get(kind) or [])[:6] if kind != "player" else []
-            for b in boxes:
-                c = _box_colour(rgb, b)
-                if c is not None:
-                    found.append((c, b[2], b[3], i))
-        groups = []
-        for c, w, h, i in found:
-            for g in groups:
-                if max(abs(a - b) for a, b in zip(g["c"], c)) <= 40:
-                    g["m"].append((c, w, h, i)); break
-            else:
-                groups.append({"c": c, "m": [(c, w, h, i)]})
-        for g in sorted(groups, key=lambda g: -len(g["m"]))[:2 if kind != "player" else 1]:
-            frames = {m[3] for m in g["m"]}
-            if len(frames) >= 2:
-                c = tuple(int(np.median([m[0][k] for m in g["m"]])) for k in range(3))
-                w, h = int(np.median([m[1] for m in g["m"]])), int(np.median([m[2] for m in g["m"]]))
-                lo, hi = [max(0, v - 40) for v in c], [min(255, v + 40) for v in c]
-                out.append(f"  {label}: colour about {c}, marked box about {w}x{h} px (seen in {len(frames)} frames); use scene.color_mask({tuple(lo)}, {tuple(hi)})")
-    return "\n".join(out)
 
 
 LOOK_Q = ("This is one frame of a browser game with a grid on it: the numbers on the top and left edges are positions in screen pixels (the screen is {W}x{H}). {brief}\n"
@@ -832,14 +730,6 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
                 last = (reply, fn)
                 runs = perception_run(_as_policy(fn), trace)
                 problem = perception_numbers(runs)
-                if problem is None and REVIEW:
-                    problem, sheet = review_policy(_as_policy(fn), trace)
-                    if sheet is not None:
-                        try:
-                            POLICY_DIR.mkdir(parents=True, exist_ok=True)
-                            sheet.save(POLICY_DIR / f"review_{game}_{FILES['n'] + 1:02d}_find{i + 1}.jpg", quality=85)
-                        except OSError:
-                            pass
             except Exception as e:
                 problem = f"it does not compile or run: {repr(e)[:160]}"
             if problem is not None and any(reply.strip() == t["reply"].strip() for t in rec["tries"][:-1]):
@@ -895,31 +785,6 @@ def write_two_stage(rec, text, seen_lines, image, pics, looked, trace, tries):
     raise ValueError(problem)
 
 
-def spec_problem(fn, spec):
-    """Run the policy over the recorded window like the live agent and grade the boxes it reports on the marked frames: (a sentence about what is wrong or None, a rank: higher is closer to the test cases)."""
-    runs = perception_run(fn, spec["window"])
-    problem = perception_numbers(runs)
-    if problem is not None:
-        return problem, -1.0
-    seens = [runs[i][1] for i in spec["idx"]]
-    nums, bad = SP.grade(spec["frames"], seens, spec["window"][0]["w"], strict_none=False)
-    (pl_ok, pl_n), (ob_ok, ob_n) = nums["player"], nums["objects"]
-    return bad, (pl_ok / pl_n if pl_n else 1.0) + (ob_ok / ob_n if ob_n else 1.0) - 0.5 * nums["junk_frames"]
-
-
-def review_policy(fn, trace):
-    """The perception review of a policy that passed the self-check: (problem sentence or None, the drawn sheet or None)."""
-    runs = perception_run(fn, trace)
-    problem = perception_numbers(runs)
-    sheet = review_sheet(runs)
-    if problem is None and sheet is not None:
-        say = review_line(sheet)
-        log("[review] " + say)
-        if not say.upper().startswith("OK"):
-            problem = "a reviewer looking at the boxes you recorded, drawn on four recorded frames (cyan = player, red = hazards, yellow = targets), said: " + say
-    return problem, sheet
-
-
 def write_policy(text, image, trace, tries=3, end_image=None, full=None):
     """Ask the model for a policy; if it does not compile or fails the self-check, show it the error and ask again.
     The model first states what it sees now (and what ended the last attempt); that line is added to the prompt."""
@@ -949,12 +814,6 @@ def write_policy(text, image, trace, tries=3, end_image=None, full=None):
                     SPEC_CACHE.update(game=game, t=time.time(), spec=spec)
             if spec is not None:
                 text += (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + spec["plan"] if spec["plan"] else "")
-                if SPEC_TESTS:
-                    text += chr(10) * 2 + "TEST CASES: your policy is run on recorded frames and what it reports in scene.state['seen'] is compared with this (pixels; centre x, y and size w x h):" + chr(10) + SP.describe(spec["frames"]) \
-                    + chr(10) + "It must box the player in the frames that have one and box most hazards and targets. The marks come from a quick look and may be a little off: aim for the real objects."
-                cols = spec.get("colours", "") if SPEC_TESTS else ""          # colours measured inside the marked boxes inherit their mistakes: shown only with the test cases
-                if cols:
-                    text += chr(10) * 2 + "MEASURED COLOURS (read from the pixels inside those marked boxes, not guessed; use them, with a tolerance of about 40 per channel, for scene.color_mask):" + chr(10) + cols
                 log("[spec] " + SP.describe(spec["frames"]).replace(chr(10), " | ")[:600])
         except Exception as e:
             spec = None
@@ -993,57 +852,9 @@ def write_policy(text, image, trace, tries=3, end_image=None, full=None):
     if looked:
         text += chr(10) * 2 + look_text(looked, len(pics) + 1)
         pics += [c["image"] for c in looked]
-    msg = text
     rec["seen"] = seen
     spec_record(rec, spec)
-    if TWO_STAGE:
-        return write_two_stage(rec, text_nolook, seen, image, pics_nolook, looked, trace, tries)
-    best = None
-    for i in range(tries):
-        t_try = time.time()
-        POLICY_TEMP["t"] = min(0.8, 0.2 + 0.3 * i)
-        code = ask_model(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), msg, pics if len(pics) > 1 else image)
-        tr = {"prompt": msg, "reply": code, "secs": round(time.time() - t_try, 1), "problem": None, "file": None}
-        rec["tries"].append(tr)
-        soft = False
-        try:
-            fn = compile_policy(code)
-            problem = self_check(fn, trace, i == 0)
-            if problem is None and spec is not None and SPEC_TESTS:
-                problem, rank = spec_problem(fn, spec)          # the test cases advise: a policy that runs but misses them is still used (the best one) when the tries run out
-                soft = problem is not None
-                if soft and (best is None or rank > best[0]):
-                    best = (rank, code, fn)
-            elif problem is None and REVIEW:                   # no test cases: the model looks at its own boxes drawn on recorded frames instead
-                problem, sheet = review_policy(fn, trace)
-                soft = problem is not None
-                if sheet is not None:
-                    try:
-                        POLICY_DIR.mkdir(parents=True, exist_ok=True)
-                        sheet.save(POLICY_DIR / f"review_{FILES['game']}_{FILES['n'] + 1:02d}_try{i + 1}.jpg", quality=85)
-                    except OSError:
-                        pass
-        except Exception as e:
-            problem = f"it does not compile: {repr(e)[:160]}"
-        if problem is not None and any(code.strip() == t["reply"].strip() for t in rec["tries"][:-1]):
-            problem += ". This is the same code as an earlier try: do something different (another way to find the player and the objects)"
-        tr["problem"] = problem
-        if problem is None:
-            end_record(rec, "accepted")
-            return code, fn, i
-        if soft and i == tries - 1:                      # out of tries and the code runs: use it (the best against the test cases), the doubt stays in the log
-            if best is not None:
-                code, fn = best[1], best[2]
-            log(f"[{'spec' if spec is not None else 'review'} unresolved after {tries} tries, using the {'best ' if best is not None else ''}policy anyway] {problem}")
-            end_record(rec, f"accepted anyway ({'spec' if spec is not None else 'review'} unresolved)")
-            return code, fn, i
-        log(f"[policy try {i + 1} failed] {problem}")
-        tr["file"] = getattr(save_policy(code, f"REJECTED (try {i + 1}): {problem}", "rejected"), "name", None)
-        nl = chr(10)
-        msg = (text + nl + nl + "Your previous answer:" + nl + "```python" + nl + code + nl + "```" + nl
-               + f"Problem: {problem}." + nl + "Write the complete corrected function, kept short (under 50 lines).")
-    end_record(rec, "not installed")
-    raise ValueError(problem)
+    return write_two_stage(rec, text_nolook, seen, image, pics_nolook, looked, trace, tries)
 
 
 WRITES = {"n": 0, "system": False}
@@ -1082,7 +893,7 @@ def end_record(rec, outcome):
     try:
         POLICY_DIR.mkdir(parents=True, exist_ok=True)
         if not WRITES["system"]:
-            (POLICY_DIR / "write_system.txt").write_text(SYSTEM + (SEEN_TEXT if (REVIEW or SPEC) else ""), encoding="utf8")
+            (POLICY_DIR / "write_system.txt").write_text(FIND_SYSTEM + chr(10) * 2 + "-----" + chr(10) * 2 + STRAT_SYSTEM, encoding="utf8")
             WRITES["system"] = True
         with (LOG.parent / "policy_writes.jsonl").open("a", encoding="utf8") as f:
             f.write(json.dumps(rec, default=str) + chr(10))
@@ -1157,11 +968,9 @@ class Agent:
         self.lib = PA.ObjectLibrary()          # pictures of the movers seen in this game: outlives the policies, so a rewrite starts with what the last one learned
         self.frames, self.prev_frames = collections.deque(maxlen=4), []
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
-        self.watch_t, self.watch_off, self.cmds = -1e9, False, collections.deque(maxlen=8)      # watchdog: time of the last look, whether the general agent holds the screen because it said stuck, the last inputs played
-        self.commit_from = None                # game time the playing policy started its commit window
-        self.lost, self.found, self.ctl_off = 0, 0, False      # steps without / with the player in view, and whether the general agent has the screen for that reason
+        self.cmds = collections.deque(maxlen=8)      # the last inputs played
         self.gate_seen = None                  # the last answer of eligible() that was logged
-        self.big_change, self.wake_until, self.wake_last, self.wake_reason, self.wakes = 0.0, -1e9, -1e9, "", collections.Counter()   # wake events
+        self.big_change = 0.0
         self.ask_kind, self.written_t = "after_death", None   # why the running request was made (first / idle / periodic / after_death) and the game time of the last request
         self.cur, self.versions = None, []                    # stats of the running policy, and of the ones it replaced: {code, t0, steps, idle, outs}
         self.attempts, self.ops = [], collections.Counter()   # memory: one record per finished attempt
@@ -1180,24 +989,6 @@ class Agent:
             self.gate_seen = ok
             log(f"[controller] {'on' if ok else 'off'}: coach says THREAT {str(gm.get('THREAT'))[:60]!r}, pace {pace}")
         return ok
-
-    def committed(self, el):
-        """Inside the commit window: the policy that is playing has not had COMMIT_S seconds yet, so suspicion alone must not take the screen from it."""
-        return COMMIT_S > 0 and self.commit_from is not None and el - self.commit_from < COMMIT_S
-
-    def wake(self, reason, el):
-        """A wake event: the general agent plays for WAKE_HOLD_S and the policy is rewritten from this screen (the request carries the reason). False when it is off, no policy plays, or one just happened."""
-        kind = reason.split(":")[0]
-        cool = WAKE_COOLDOWN_S * (2 ** min(3, self.wakes[kind])) if kind.startswith("the policy asked") else WAKE_COOLDOWN_S      # a policy that keeps asking for help is not fixed by being asked again at once
-        if not WAKE or self.arm != "code" or self.policy is None or el - self.wake_last < cool or self.committed(el):
-            return False
-        hold = WAKE_HANDOFF_HOLD_S if kind.startswith("the policy asked") else WAKE_HOLD_S
-        self.wake_last, self.wake_until, self.wake_reason = el, el + hold, reason
-        self.wakes[kind] += 1
-        log(f"[wake] {reason} at {el:.0f} s: the general agent plays for {hold:g} s, the policy is rewritten from this screen")
-        if self.fails < 3 and self.pending is None and self.candidate is None:
-            self.want_rewrite, self.periodic = True, True
-        return True
 
     # -- screen state -----------------------------------------------------------------------------------
     def _alive(self, img, el):
@@ -1250,18 +1041,6 @@ class Agent:
         arms = list(means)
         return self.rng.choices(arms, [math.exp(means[a] / top / ARM_TEMP) for a in arms])[0]
 
-    def _watch(self, img, el):
-        """Queue one look at the screen on the helper thread; its answer switches the controller off (stuck) or back on (playing)."""
-        thumb = img.copy(); thumb.thumbnail((768, 480))
-        cmds = list(self.cmds)
-
-        def done(say):
-            stuck = say.upper().lstrip(" *\"'").startswith("STUCK")
-            if stuck != self.watch_off:
-                log(f"[watchdog] {'stuck' if stuck else 'playing again'} at {el:.0f} s: {say[:140]}")
-            self.watch_off = stuck
-        J.submit_job("watch", lambda: watch_line(thumb, cmds), done, max_age=20.0)
-
     def _note_screen(self, img, el):
         """Queue one look at the screen on the helper thread; the answer goes to screens.jsonl and, when the screen needs a restart, is kept with its picture for the policy writer. Returns whether a job was queued."""
         thumb = img.copy(); thumb.thumbnail((640, 400))
@@ -1298,8 +1077,6 @@ class Agent:
         return next((r for r in reversed(self.screens) if "thumb" in r), None)
 
     def start_attempt(self):
-        self.lost, self.found, self.ctl_off = 0, 0, False
-        self.commit_from = None
         self.arm = self.pick_arm()
         self.used_policy = False
         self.ops = collections.Counter()
@@ -1411,7 +1188,7 @@ class Agent:
         return f"Game: {info.get('title') or 'unknown'}\nBrief: {info.get('description')}\nControls: {info.get('controls')}"
 
     def _request(self, info, img, scn):
-        text = [self._brief(info)] + (["Blobs measured now (pixel coordinates):", S.describe(scn)] if BLOBS else [])
+        text = [self._brief(info)]
         if self.history and self.ask_kind not in ("periodic", "idle"):
             code, secs, _ = max(self.history, key=lambda h: h[1])
             last = self.history[-1][1]
@@ -1432,9 +1209,6 @@ class Agent:
         if share is not None and share >= IDLE_MAX:
             text.append(f"The policy pressed no key in {100 * share:.0f}% of its steps: it did not find the player or a target. "
                         "Pick the player by what it does (it moves when keys are pressed) or by size and position, and always return some key.")
-        if self.wake_reason:
-            text.append("WHY YOU ARE ASKED NOW: " + self.wake_reason + ". The policy gave up the screen for a moment; check that it still fits what the screen shows now.")
-            self.wake_reason = ""
         small = img.copy(); small.thumbnail((768, 480))
         end = None
         if self.history and self.last_img is not None:
@@ -1475,8 +1249,6 @@ class Agent:
         el = obs.elapsed_s
         self.last_el = el
         alive = self._alive(img, el)
-        if alive and self.big_change >= WAKE_SHARE:
-            self.wake(f"scene change: {100 * self.big_change:.0f}% of the screen changed in one step", el)
         if SCREENS and (el - self.screen_t >= SCREEN_EVERY_S or (self.big_change >= WAKE_SHARE and el - self.screen_t >= 1.0)):
             if self._note_screen(img, el):
                 self.screen_t = el
@@ -1517,41 +1289,20 @@ class Agent:
             a = Action("sequence", {"steps": [{"keys": [], "duration_ms": 200}]})
             a.meta = {"arm": "idle", "mode": "idle", "cmd": "none", "notes": "", "reply": "", "frozen": 0}
             return a
-        if WATCHDOG and alive and self.arm == "code" and self.policy is not None and not self.committed(el) and el - self.watch_t >= (WATCH_BACK_S if self.watch_off else WATCH_EVERY_S):
-            self.watch_t = el
-            self._watch(img, el)
-        if alive and self.arm == "code" and self.policy is not None and el >= self.wake_until and (not self.watch_off or self.committed(el)) and self.eligible():
+        if alive and self.arm == "code" and self.policy is not None and self.eligible():
             try:
                 t_pol = time.perf_counter()
                 self.pstate.pop("seen", None)
-                out = self.policy(_view(PA.PolicyScene(scn["w"], scn["h"], scn["blobs"] if BLOBS else [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate, lib=self.lib,
+                out = self.policy(_view(PA.PolicyScene(scn["w"], scn["h"], [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate, lib=self.lib,
                                                         past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None)))
                 t_pol = time.perf_counter() - t_pol
                 ho = handoff_reason(out)
                 if ho is not None:
                     raise Handoff(ho)
-                if REVIEW:                                      # a policy that records what it sees plays only while it sees the player
-                    sn = seen_of(self.pstate)
-                    if sn is None or sn[0] is None:
-                        self.lost, self.found = self.lost + 1, 0
-                    else:
-                        self.lost, self.found = 0, self.found + 1
-                    if self.ctl_off and self.committed(el):
-                        self.ctl_off = False
-                    if not self.ctl_off and self.lost >= LOST_STEPS and not self.committed(el):
-                        self.ctl_off = True
-                        log(f"[controller] no player in view for {LOST_STEPS} steps at {el:.0f} s: the general agent plays until the policy sees it again")
-                    elif self.ctl_off and self.found >= FOUND_STEPS:
-                        self.ctl_off = False
-                        log(f"[controller] player in view again at {el:.0f} s: the policy plays")
-                    if self.ctl_off:
-                        raise Lost()
                 keys, buttons, aim = parse_out(out, scn["w"], scn["h"])
                 self.last_keys = keys
                 self.lib.keys = list(keys)
                 self.used_policy = True
-                if self.ledger_of is not self.policy or self.commit_from is None:
-                    self.commit_from = el                                   # a policy starts its commit window at its first step
                 if self.ledger_of is not self.policy:                       # a different policy: its own ledger
                     self.pol_recent.clear(); self.ledger_of = self.policy
                     self.pstate.clear()
@@ -1575,10 +1326,8 @@ class Agent:
                 a = Action("sequence", {"steps": [step]})
                 a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0, "policy": getattr(self.files.get(self.code), "name", None)}
                 return a
-            except Lost:
-                pass
-            except Handoff as h:
-                self.wake("the policy asked for help" + (f": {h}" if str(h) else ""), el)
+            except Handoff:
+                pass                                            # this step goes to the general agent
             except Exception as e:
                 self.errors += 1
                 if self.errors in (1, 20):
