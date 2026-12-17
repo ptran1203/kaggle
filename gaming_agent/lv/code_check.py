@@ -8,7 +8,7 @@ from lv import policy_api as PA
 SELF_CHECK_S_PER_CALL = 0.12   # a written policy must answer in this many seconds on average on the recorded pictures (the step is 0.2 s; building the frame is not counted)
 SAFE = {k: __builtins__[k] if isinstance(__builtins__, dict) else getattr(__builtins__, k)
         for k in ("abs", "min", "max", "sum", "len", "range", "sorted", "enumerate", "zip", "float", "int", "round",
-                  "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "ZeroDivisionError", "AttributeError")}
+                  "list", "dict", "tuple", "any", "all", "bool", "str", "reversed", "map", "filter", "isinstance", "set", "divmod", "pow", "slice", "next", "iter", "Exception", "ValueError", "TypeError", "KeyError", "IndexError", "ZeroDivisionError", "AttributeError")}
 MOUSE = {"Mouse": "left", "RightMouse": "right"}
 KEYS_OK = {"ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Space", "Enter", "Shift", "Control"} | set("abcdefghijklmnopqrstuvwxyz")
 CANON = {k.lower(): k for k in sorted(KEYS_OK) + sorted(MOUSE)}

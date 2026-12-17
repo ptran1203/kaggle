@@ -93,6 +93,11 @@ def test_helpers_and_constants_a_policy_defines_at_module_level_are_visible_insi
     assert CK.compile_policy(code)(None) == ['ArrowLeft']
 
 
+def test_slice_next_and_iter_are_available_to_a_policy():
+    fn = CK.compile_policy("def policy(scene):\n    a = list(range(10))[slice(2, 5)]\n    return ['ArrowLeft'] if next(iter(a)) == 2 and a == [2, 3, 4] else []")
+    assert fn(None) == ['ArrowLeft']
+
+
 def test_a_policy_can_catch_exceptions_with_the_usual_names():
     fn = CK.compile_policy("def policy(scene):\n    try:\n        return [1 / 0]\n    except Exception:\n        return ['ArrowLeft']")
     assert fn(None) == ['ArrowLeft']
