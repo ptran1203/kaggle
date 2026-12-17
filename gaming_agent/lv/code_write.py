@@ -7,7 +7,7 @@ write_policy() is the entry point (agent_code.Agent runs it on a helper thread).
 import io, json, os, re, time
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter
 
 from lv import code_io as IO
 from lv.code_check import compile_policy, run_on_pictures
@@ -16,7 +16,7 @@ from lv.code_prompts import PLAN_Q, REVISE_Q, WRITER_SYSTEM
 
 ADJUSTS = int(os.environ.get("GGA_ADJUSTS", 3))     # corrections after the first code (each one sees what the code decided on the pictures)
 PICTURES = 6                                        # pictures taken from the last 30 s: the model looks at them and the code is tested on them
-PLAN_TOKENS = 320
+PLAN_TOKENS = 700
 WRITES = {"n": 0, "system": False}
 
 
@@ -41,11 +41,15 @@ def shots_of(buf, idx):
 
 
 def thumbs_of(buf, idx, width=768):
+    """The pictures the model looks at: shrunk with Lanczos (sharper than the default) and sharpened a little, since small sprites blur when shrunk.
+    Only the model's copy: the code under test and the live policy read the real pixels."""
     out = []
     for i in idx:
         im = _decode(buf[i][1])
-        im.thumbnail((width, width))
-        out.append(im)
+        k = min(1.0, width / max(im.size))
+        if k < 1.0:
+            im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+        out.append(im.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2)))
     return out
 
 

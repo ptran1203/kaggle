@@ -35,7 +35,8 @@ PLAN_Q = ("These are {n} pictures of one browser game, taken over the last 30 se
           "GOAL: what earns score or keeps the run alive.\n"
           "AVOID: what ends the run.\n"
           "OBJECTS: the player, the hazards and the targets, each with how to tell it apart in pixels (colour, size, shape, whether it moves).\n"
-          "ACTIONS: which of the allowed keys or mouse actions to use, and when.")
+          "ACTIONS: which of the allowed keys or mouse actions to use, and when.\n"
+          "Keep the whole answer under 200 words and finish every section.")
 REVISE_Q = ("Your code was run on the {n} pictures above, in order, with the state kept between them (they are seconds apart, so a speed estimated from the state will not look right here). What it did:\n{report}\n"
             "{problem}If the decisions fit what each picture shows, answer exactly KEEP. Otherwise write the complete corrected function in a ```python block (you may change how it finds things or the rules). "
             "{left} correction(s) left after this one.")
