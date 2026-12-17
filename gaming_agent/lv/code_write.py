@@ -15,7 +15,7 @@ from lv.code_io import FILES, log, save_policy
 from lv.code_prompts import PLAN_Q, REVISE_Q, WRITER_SYSTEM
 
 ADJUSTS = int(os.environ.get("GGA_ADJUSTS", 3))     # corrections after the first code (each one sees what the code decided on the pictures)
-PICTURES = 6                                        # pictures taken from the last 30 s: the model looks at them and the code is tested on them
+PICTURES = max(1, int(os.environ.get("GGA_PICTURES", 6)))   # pictures taken from the last 30 s: the model looks at them (every call of a write) and the code is tested on them
 PLAN_TOKENS = 700
 WRITES = {"n": 0, "system": False}
 

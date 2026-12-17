@@ -89,6 +89,7 @@ Notes on the paste: `"_agent"` appears twice, so the last one (`agent_code.py`) 
 | `GGA_SEE_TOKENS` / `GGA_SLOW_TOKENS` | 80 / 160 | length of the SEE line; word limits follow |
 | `GGA_CODE_KIND` | hostile | controller plays only hostile real-time games (`any` = all) |
 | `GGA_ADJUSTS` | 3 | corrections of the written code after the first try; each one sees what the code decided on the recorded pictures (lv/code_write.py) |
+| `GGA_PICTURES` | 6 | pictures of the last 30 s the writer looks at (sent with every call of a write) and the code is tested on |
 | `GGA_SCREENS` | 1 | A background call (one job at a time, every `GGA_SCREEN_EVERY` = 4 s, sooner on a big scene change) sorts the screen into playing / menu / death / settings / dialog and appends it to `screens.jsonl` (+ `policies/screen_NNN.jpg`). The newest menu / death / settings / dialog screen is shown to the policy writer next to the current screen, with the order to click its button when the policy sees such a screen. |
 | (controller prompt) | always | the policy gets only the picture (`scene.rgb`, `small`, `past_rgb`, `diff`, `color_mask`, `centroid`) and numpy / cv2, and can leave a note for the writer in `scene.state['debug']` |
 | `GGA_FAST_RESTART` | 1 | after a death the controller presses the START key itself (3 tries) |
