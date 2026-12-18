@@ -44,6 +44,7 @@ FAST_RESTART = os.environ.get("GGA_FAST_RESTART", "1") == "1"      # after a dea
 RESTART_TRIES = 3         # scripted restart presses before the general agent is asked
 RESTART_GAP_S = 1.0       # seconds between two of them
 SETTLE_S = 1.5            # a write only starts this far into a running attempt (not on a title screen)
+STATUS_EVERY_S = 30.0     # one [controller] status line this often (game seconds): why the policy does or does not play
 
 
 def restart_key(start):
@@ -88,6 +89,7 @@ class Agent:
         self.pstate = {}                       # scene.state of the running policy
         self.cmds = collections.deque(maxlen=8)      # the last inputs played
         self.gate_seen = None                  # the last answer of eligible() that was logged
+        self.blocked_why, self.asked_t, self.status_t, self.policy_steps = None, 0.0, -1e9, 0     # last reason a due write did not start (logged on change), when the running write was asked, last status line, steps the policy played
         self.used_policy = False
         self.attempts, self.ops = [], collections.Counter()   # memory for the general agent: one record per finished attempt
         C.MEMORY = ""
@@ -245,20 +247,48 @@ class Agent:
             text.append("Write the policy now.")
         return (chr(10) * 2).join(text)
 
+    def _status(self, el, alive):
+        """One line every STATUS_EVERY_S: why the policy does or does not play. Read it first when a run shows no `code` steps."""
+        if el - self.status_t < STATUS_EVERY_S:
+            return
+        self.status_t = el
+        g = self.base.general
+        gm = getattr(g, "game_model", None) or {}
+        log(f"[controller] status at {el:.0f} s: policy={'yes' if self.policy else 'no'} (played {self.policy_steps} steps{', suspended after a scene change' if self.suspended else ''}), "
+            f"game running={alive}, allowed={self.eligible()} (kind={KIND}, THREAT {str(gm.get('THREAT', 'not said yet'))[:40]!r}, pace {getattr(getattr(g, 'nt', None), 'pace', 'unknown')}), "
+            f"seconds of play {self.played_s:.0f}, recorded steps {len(self.buf)}, write {'running for %.0f s' % (el - self.asked_t) if self.pending is not None else 'idle'}, failed writes in a row {self.fails}, policy errors {self.errors}")
+
+    def _blocked(self, why):
+        """Say once (until the reason changes) why a write that is due does not start."""
+        if why != self.blocked_why:
+            self.blocked_why = why
+            if why:
+                log(f"[controller] a write is due but not started: {why}")
+
     def _maybe_write(self, info, el):
         """Ask for a write when it is time: 30 s of play since the last one, or the review after a scene change."""
-        if self.pending is not None or self.fails >= 3 or len(self.buf) < FRAMES_MIN or el - self.alive_since < SETTLE_S or not self.eligible():
+        if self.pending is not None:
             return
         if self.suspended:
             if self.played_s < self.review_after:
                 return
-            self.kind = "wake"
+            kind = "wake"
         elif POLICY_EVERY_S > 0 and self.played_s - self.written_at >= POLICY_EVERY_S:
-            self.kind = "first" if self.policy is None else "periodic"
+            kind = "first" if self.policy is None else "periodic"
         else:
             return
-        self.written_at = self.played_s
+        if self.fails >= 3:
+            return self._blocked("it failed 3 times in a row, no more writes in this game")
+        if not self.eligible():
+            return self._blocked(f"the controller is not allowed in this game (GGA_CODE_KIND={KIND}: the coach has to say THREAT hostile and the pace must be real-time)")
+        if len(self.buf) < FRAMES_MIN:
+            return self._blocked(f"only {len(self.buf)} recorded steps of play (need {FRAMES_MIN})")
+        if el - self.alive_since < SETTLE_S:
+            return
+        self._blocked(None)
+        self.kind, self.written_at, self.asked_t = kind, self.played_s, el
         FILES["el"], FILES["kind"] = el, self.kind
+        log(f"[write] asked ({self.kind}) at {el:.0f} s with {len(self.buf)} recorded steps")
         self.pending = self.pool.submit(W.write_policy, self._text(info), list(self.buf))
 
     def _poll(self):
@@ -266,6 +296,7 @@ class Agent:
             return
         try:
             code, fn, used = self.pending.result()
+            log(f"[write] finished after {self.last_el - self.asked_t:.0f} s of game time")
             self.files[code] = save_policy(code, f"{self.kind}, accepted after {used} correction(s), game time {self.last_el:.0f} s")
             self.policy, self.code = fn, code
             self.cur = dict(t0=self.last_el, steps=0, idle=0, outs=collections.Counter())
@@ -274,7 +305,7 @@ class Agent:
             log(f"[new policy, {self.kind}, {used} correction(s) -> {getattr(self.files[code], 'name', 'not saved')}]\n{code}\n")
         except Exception as e:
             self.fails += 1
-            log(f"[policy rejected, {self.fails} in a row] {repr(e)[:200]}")
+            log(f"[policy rejected, {self.fails} in a row] after {self.last_el - self.asked_t:.0f} s: {repr(e)[:300]}" + (" (the old policy plays on)" if self.policy else " (the general agent keeps playing)"))
         self.pending, self.suspended = None, False          # the running policy (if any) plays again
 
     def _wake(self, el):
@@ -302,6 +333,7 @@ class Agent:
             if self._note_screen(img, el):
                 self.screen_t = el
         self._poll()
+        self._status(el, alive)
         if alive:
             if self.policy is not None and not self.suspended:
                 self.changes.append(self.big_change)
@@ -331,6 +363,7 @@ class Agent:
                     raise Handoff(ho)
                 keys, buttons, aim = parse_out(out, w, h)
                 self.used_policy = True
+                self.policy_steps += 1
                 pressed = keys + [b.title() + "Mouse" for b in buttons]
                 self.cur["steps"] += 1; self.cur["idle"] += 0 if (keys or buttons or aim) else 1; self.cur["outs"][tuple(pressed)] += 1
                 cmd = "hold " + "+".join(pressed) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
@@ -346,8 +379,8 @@ class Agent:
                 pass                                            # this step goes to the general agent
             except Exception as e:
                 self.errors += 1
-                if self.errors in (1, 20):
-                    log(f"[policy error] {repr(e)[:160]}")
+                if self.errors <= 5 or self.errors % 50 == 0:
+                    log(f"[policy error #{self.errors}] the policy raised on a live frame, that step went to the general agent: {repr(e)[:200]}")
         a = self.base.step(obs, tools)
         m = getattr(a, "meta", None) or {}
         if self.alive:

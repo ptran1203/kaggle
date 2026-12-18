@@ -288,6 +288,7 @@ def test_the_controller_plays_only_hostile_real_time_games():
         played = _run(agent2, info2, 0, 40)
         assert written and ['ArrowRight'] in played, 'a hostile game: a policy is written and plays'
         assert "[controller] on" in IO.LOG.read_text() and "[controller] off" in IO.LOG.read_text()
+        assert "a write is due but not started: the controller is not allowed in this game" in IO.LOG.read_text(), 'a benign game says why nothing is written'
     finally:
         AC.KIND, W.write_policy, AC.POLICY_EVERY_S = old_kind, old_w, old_every
 
@@ -304,6 +305,9 @@ def test_a_failed_write_leaves_the_general_agent_playing_and_stops_after_three_f
         agent, info = _agent()
         played = _run(agent, info, 0, 300)
         assert len(calls) == 3 and agent.fails == 3 and agent.policy is None and all(k == ['Enter'] for k in played), (len(calls), agent.fails)
+        log = IO.LOG.read_text()
+        assert "[policy rejected, 3 in a row]" in log and "did not compile" in log and "no more writes in this game" in log and "[write] asked (first)" in log
+        assert "[controller] status at" in log and "failed writes in a row 3" in log
     finally:
         W.write_policy, AC.POLICY_EVERY_S = old_w, old_every
 
