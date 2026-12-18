@@ -87,6 +87,7 @@ def video(run, out, speed=1.0, progress=None):
                             stdin=subprocess.PIPE)
     cache = {}                                   # panels change about once per second: render each only once
     cmd, mode, reply, notes, n_out = "", "", "", "", 0
+    policy_name = ""                             # the file of the written policy that played last (meta["policy"]): which version of the code is on screen
 
     def cached(key, make):
         if key not in cache:
@@ -104,6 +105,8 @@ def video(run, out, speed=1.0, progress=None):
         m = s.get("meta") or {}
         if m.get("cmd"):
             cmd, mode = m["cmd"], m.get("mode", "")
+            if m.get("policy"):
+                policy_name = m["policy"]
             if m.get("reply"):
                 reply = m["reply"]
             notes = m.get("notes") or notes
@@ -149,9 +152,14 @@ def video(run, out, speed=1.0, progress=None):
         canvas.paste(frame, (10, 10))
         d = ImageDraw.Draw(canvas)
         d.text((12, FRAME_H + 16), f"t={t:6.1f}s   best score {fmt(s.get('score'))}   mode: {mode}", fill=(255, 230, 80), font=f_status)
-        if mode in ("code", "restart"):                           # the written controller (agent_code.py) plays this step, not the actor model
-            d.rectangle((10, 10, 250, 38), fill=(20, 140, 60) if mode == "code" else (150, 110, 20))
-            d.text((20, 16), "CONTROLLER PLAY" if mode == "code" else "CONTROLLER RESTART", fill=(255, 255, 255), font=f_status)
+        if mode == "code":                                        # who plays this step: the written controller (which policy file) / its scripted restart / the general agent (actor)
+            badge, colour = "CONTROLLER PLAY  " + (policy_name.replace(".py", "") or "policy"), (20, 140, 60)
+        elif mode == "restart":
+            badge, colour = "CONTROLLER RESTART  (presses the start key)", (150, 110, 20)
+        else:
+            badge, colour = "GENERAL AGENT  (actor model)", (40, 80, 170)
+        d.rectangle((10, 10, 26 + int(d.textlength(badge, font=f_status)), 38), fill=colour)
+        d.text((18, 16), badge, fill=(255, 255, 255), font=f_status)
         d.text((12, FRAME_H + 38), "played: " + cmd[:96], fill=(140, 220, 255), font=f_status)
         left_y = FRAME_H + 66
         canvas.paste(cached(("a", ai, back, mode in ("code", "restart")), lambda: panel(LEFT_W, H - left_y - 10, a_title, a_body, f_title, f_body)), (10, left_y))

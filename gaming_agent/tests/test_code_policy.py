@@ -444,6 +444,39 @@ def test_a_menu_with_a_moving_background_is_not_playing_when_the_screen_record_s
         AC.SCREENS, IO.screen_line = old
 
 
+def _fill_banks(agent, play_scene, stop_scene):
+    """The ledger's pictures: a few small grey frames of the playing screen and of the not-playing screen."""
+    for kind, scene in (('play', play_scene), ('stop', stop_scene)):
+        for i in range(4):
+            agent.bank[kind].append(AC.small_grey(Image.open(io.BytesIO(test_loop.frame(i, scene=scene))).convert('RGB')))
+
+
+def test_a_quiet_play_screen_that_matches_the_playing_pictures_is_alive_even_without_motion():
+    agent, info = _agent(RIGHT)
+    _fill_banks(agent, play_scene=0, stop_scene=1)
+    out = _play_moving(agent, info, [False] * 30)                              # the same still picture for 6 s: no pixel motion at all
+    assert agent.alive and agent.look == 'play', (agent.alive, agent.look)
+    assert ('code', ['ArrowRight']) in out[5:], 'the policy plays on a still screen that looks like play'
+
+
+def test_a_moving_screen_that_matches_the_not_playing_pictures_is_not_alive():
+    agent, info = _agent(RIGHT)
+    _fill_banks(agent, play_scene=0, stop_scene=1)
+    out = []
+    for i in range(40):                                                         # the block jumps every tick (motion says alive) on the stop-screen background
+        a = agent.step(types.SimpleNamespace(image=test_loop.frame(i, scene=1), elapsed_s=round(i * 0.2, 3), info=info, frames=[], held={},
+                                             last_action={'tool': None, 'ok': True, 'error': None}, program_left_s=0.0), [])
+        out.append((a.meta or {}).get('mode'))
+    assert agent.look == 'stop' and not agent.alive and 'code' not in out, (agent.look, agent.alive, set(out))
+    assert '[match]' in IO.LOG.read_text()
+
+
+def test_matching_stays_unsure_until_each_bank_has_pictures():
+    agent, info = _agent(RIGHT)
+    agent.bank['play'].append(AC.small_grey(Image.open(io.BytesIO(test_loop.frame(0))).convert('RGB')))
+    assert agent._match(Image.open(io.BytesIO(test_loop.frame(1, scene=1))).convert('RGB'), 1.0) is None
+
+
 def _play_moving(agent, info, pattern):
     """One step per entry of `pattern` (True = the screen moves, False = it stays put); returns (mode, keys) of every step."""
     out = []

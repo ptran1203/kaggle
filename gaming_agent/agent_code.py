@@ -34,6 +34,9 @@ FRAMES_MIN = 15           # a write needs at least this many recorded steps
 BUFFER_STEPS = 160        # about 30 s of steps (0.2 s each) are kept as jpeg bytes for the writer
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 SCREENS = os.environ.get("GGA_SCREENS", "1") == "1"   # a background call sorts the screen (playing / menu / death / settings / dialog) into screens.jsonl: it also stops the alive check on a menu with a moving background
+MATCH_BANK = 40          # ledger pictures kept per class (playing / not playing)
+MATCH_MIN_BANK = 3       # pictures needed in each class before matching decides
+MATCH_RATIO = 0.8        # a class must be this much closer (distance ratio) than the other to decide
 SCREEN_EVERY_S = float(os.environ.get("GGA_SCREEN_EVERY", 4))   # seconds between two looks (sooner when the screen changes a lot); one job at a time, a busy helper skips it
 SCREEN_FRESH_S = 8.0      # the newest screen record counts for this long
 WAKE_MAX = float(os.environ.get("GGA_WAKE_SHARE", 0.35))   # a scene change = the share of the (80x50) screen whose brightness jumped between two steps. The threshold is learned in WAKE_MIN .. WAKE_MAX
@@ -45,6 +48,10 @@ RESTART_TRIES = 3         # scripted restart presses before the general agent is
 RESTART_GAP_S = 1.0       # seconds between two of them
 SETTLE_S = 1.5            # a write only starts this far into a running attempt (not on a title screen)
 STATUS_EVERY_S = 30.0     # one [controller] status line this often (game seconds): why the policy does or does not play
+
+
+def small_grey(img):
+    return np.asarray(img.convert("L").resize((64, 40), Image.BOX), dtype=np.float32)
 
 
 def restart_key(start):
@@ -84,6 +91,8 @@ class Agent:
         self.big_change = 0.0
         self.frames, self.prev_frames = collections.deque(maxlen=4), []
         self.screens, self.screen_t, self.screen_id, self.screen_kind = [], -1e9, 0, None     # the screen ledger (kept in memory: kind, note, button)
+        self.bank = {"play": collections.deque(maxlen=MATCH_BANK), "stop": collections.deque(maxlen=MATCH_BANK)}     # small grey pictures the ledger labelled: playing / not playing
+        self.look = None                       # what the newest frame looks like by matching the banks: "play", "stop" or None (unsure)
         self.screen_stop = False               # the ledger says the game is not running (menu, death, settings, dialog)
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.pstate = {}                       # scene.state of the running policy
@@ -117,6 +126,22 @@ class Agent:
             log(f"[screen] {'not playing' if stop else 'playing'} at {el:.0f} s by the screen record ({r['kind'] if r else 'none'}), whatever the pixels do")
         return stop
 
+    def _match(self, img, el):
+        """Compare the frame with the ledger's pictures (one against many): "stop" when it is clearly closer to the not-playing ones (menu, death, settings, dialog), "play" when clearly
+        closer to the playing ones, None when a bank is too small or neither is clearly closer. Motion alone cannot tell a quiet play screen from a menu."""
+        look = None
+        if min(len(b) for b in self.bank.values()) >= MATCH_MIN_BANK:
+            g = small_grey(img)
+            d = {k: min(float(np.abs(g - r).mean()) for r in b) for k, b in self.bank.items()}
+            if d["stop"] < MATCH_RATIO * d["play"]:
+                look = "stop"
+            elif d["play"] < MATCH_RATIO * d["stop"]:
+                look = "play"
+        if look != self.look:
+            self.look = look
+            log(f"[match] the frame at {el:.0f} s looks like {'a not-playing screen' if look == 'stop' else 'play' if look == 'play' else 'neither (unsure)'}")
+        return look
+
     def _alive(self, img, el):
         gray = np.asarray(img.convert("L").resize((80, 50)), dtype=np.float32)
         diff = 0.0 if self.prev_gray is None else float(np.abs(gray - self.prev_gray).mean())
@@ -126,7 +151,8 @@ class Agent:
         self.frames.append(img)
         self.recent.append((el, self.big_change))
         self.motion = (self.motion + [diff > 0.35])[-4:]
-        moving = sum(self.motion) >= 2 and not self._screen_stops(el)
+        stops, look = self._screen_stops(el), self._match(img, el)
+        moving = (look == "play") or (look is None and sum(self.motion) >= 2 and not stops)      # a clear match decides; else motion and the ledger
         if moving:
             self.static_n = 0
             if not self.alive:
@@ -167,6 +193,7 @@ class Agent:
                 peak = max([c for t, c in self.recent if el - 8 <= t <= el] or [0.0])
                 if peak >= WAKE_MIN:
                     self.stop_changes.append(peak)
+            self.bank["play" if rec["kind"] == "playing" else "stop"].append(small_grey(thumb))
             self.screens = (self.screens + [rec])[-40:]
             if rec["kind"] != self.screen_kind:
                 self.screen_kind = rec["kind"]
