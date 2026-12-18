@@ -177,7 +177,7 @@ def test_code_that_does_not_run_is_shown_its_error_and_corrected_at_most_three_t
     assert 'banana' in calls['text'][1][1] and 'Problem' in calls['text'][1][1], 'the model is told what went wrong'
     assert [f for f in IO.POLICY_DIR.iterdir() if f.name.startswith('rejected')], 'the failed version is saved as a file'
     try:
-        _write([BROKEN], ['plan'] + ["```python\n" + BROKEN + "\n```"] * 3)
+        _write([BROKEN], ['plan'] + ["```python\n" + BROKEN.replace("banana", "banana%d" % k) + "\n```" for k in range(3)])
         assert False, 'no version ran'
     except ValueError as e:
         assert 'banana' in str(e)
@@ -186,13 +186,19 @@ def test_code_that_does_not_run_is_shown_its_error_and_corrected_at_most_three_t
 
 
 def test_when_every_correction_breaks_the_code_the_last_version_that_ran_is_used():
-    calls, (code, fn, used) = _write([RIGHT], ['plan'] + ["```python\n" + BROKEN + "\n```"] * 3)
+    calls, (code, fn, used) = _write([RIGHT], ['plan'] + ["```python\n" + BROKEN.replace("banana", "banana%d" % k) + "\n```" for k in range(3)])
     assert code == RIGHT and used == 0, 'three worse versions, the good first one ships'
 
 
 def test_a_reply_without_code_ends_the_corrections():
     calls, (code, fn, used) = _write([RIGHT], ['plan', 'I think the output is wrong but cannot say how'])
     assert code == RIGHT and used == 0 and len(calls['text']) == 2
+
+
+def test_a_correction_that_is_the_same_code_ends_the_corrections():
+    calls, (code, fn, used) = _write([RIGHT], ['plan', "```python\n" + RIGHT.replace("    ", "      ") + "\n```", 'never asked'])
+    assert code == RIGHT and used == 0 and len(calls['text']) == 2, 'same code (only spaces differ): no more rounds'
+    assert 'is the same code as the last try' in IO.LOG.read_text()
 
 
 def test_every_policy_is_saved_as_a_file():

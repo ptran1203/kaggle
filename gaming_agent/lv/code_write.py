@@ -138,6 +138,9 @@ def write_policy(text, buf):
         new = extract_code(out)
         if new is None:
             break
+        if " ".join(new.split()) == " ".join(reply.split()):          # the model gave the same code back (it does not answer KEEP): another round would change nothing
+            log(f"[write] correction {n + 1} is the same code as the last try: stopped")
+            break
         reply = new
     if best is None:
         end_record(rec, "not installed")
