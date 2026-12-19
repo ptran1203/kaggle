@@ -276,11 +276,19 @@ def test_the_controller_plays_only_hostile_real_time_games():
     old_kind, old_w, old_every = AC.KIND, W.write_policy, AC.POLICY_EVERY_S
     AC.KIND = 'hostile'
     try:
-        agent, info = _agent(RIGHT)
-        for threat, pace, want in (('hostile, shots kill me in seconds', 'fast', True), ('Hostile', 'medium', True), ('benign, waiting only wastes time', 'fast', False),
+        for threat, pace, want in (('hostile, shots kill me in seconds', 'fast', True), ('Hostile', 'medium', False), ('benign, waiting only wastes time', 'fast', False),
                                    ('none, nothing happens until I act', 'turn', False), ('hostile, but', 'turn', False), ('hostile', 'slow', False), (None, 'fast', False)):
+            agent, info = _agent(RIGHT)
             agent.base.general = general(threat, pace)
             assert agent.eligible() is want, (threat, pace)
+        agent, info = _agent(RIGHT)
+        agent.base.general = general('hostile', 'unknown')
+        assert agent.eligible() is False and agent.gate_latched is None, 'unknown pace is not an answer yet'
+        agent.base.general = general('hostile', 'fast')
+        assert agent.eligible() is True
+        agent.base.general = general('hostile', 'slow')
+        assert agent.eligible() is True, 'a later pace label does not turn the controller off'
+        agent, info = _agent(RIGHT)
         agent.base.general = None
         assert agent.eligible() is False, 'before the coach has spoken the general agent plays'
         AC.KIND = 'any'

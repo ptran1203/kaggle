@@ -97,6 +97,7 @@ class Agent:
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.pstate = {}                       # scene.state of the running policy
         self.cmds = collections.deque(maxlen=8)      # the last inputs played
+        self.gate_latched = None               # eligible()'s first real answer, kept for the whole game
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.blocked_why, self.asked_t, self.status_t, self.policy_steps = None, 0.0, -1e9, 0     # last reason a due write did not start (logged on change), when the running write was asked, last status line, steps the policy played
         self.used_policy = False
@@ -105,13 +106,18 @@ class Agent:
         C.MEMORY = ""
 
     def eligible(self):
-        """May the controller play this game? With GGA_CODE_KIND=hostile only when the coach's THREAT line says hostile and the game is real-time (not turn-based or slow); until the coach has spoken the general agent plays."""
+        """May the controller play this game? With GGA_CODE_KIND=hostile only when the coach's THREAT line says hostile and the pace is "fast"; until the coach has spoken the general agent plays.
+        The first answer once THREAT and a known pace exist is kept for the whole game, because the pace label flips between cards."""
         if KIND == "any":
             return True
+        if self.gate_latched is not None:
+            return self.gate_latched
         g = self.base.general
         gm = getattr(g, "game_model", None) or {}
         pace = getattr(getattr(g, "nt", None), "pace", "unknown")
-        ok = str(gm.get("THREAT", "")).lower().startswith("hostile") and pace not in ("turn", "slow")
+        ok = str(gm.get("THREAT", "")).lower().startswith("hostile") and pace == "fast"
+        if gm.get("THREAT") and pace != "unknown":
+            self.gate_latched = ok
         if ok != self.gate_seen and gm.get("THREAT"):
             self.gate_seen = ok
             log(f"[controller] {'on' if ok else 'off'}: coach says THREAT {str(gm.get('THREAT'))[:60]!r}, pace {pace}")
