@@ -12,10 +12,12 @@ from PIL import Image, ImageFilter
 from lv import code_io as IO
 from lv.code_check import compile_policy, run_on_pictures
 from lv.code_io import FILES, log, save_policy
-from lv.code_prompts import PLAN_Q, REVISE_Q, WRITER_SYSTEM
+from lv import code_probe as CP
+from lv.code_prompts import ENDS_Q, PLAN_Q, PROBE_FINAL, PROBE_HISTORY, PROBE_MORE, PROBE_Q, PROBE_SYSTEM, REVISE_Q, WRITER_SYSTEM
 
 ADJUSTS = int(os.environ.get("GGA_ADJUSTS", 3))     # corrections after the first code (each one sees what the code decided on the pictures)
 PICTURES = max(1, int(os.environ.get("GGA_PICTURES", 6)))   # pictures taken from the last 30 s: the model looks at them (every call of a write) and the code is tested on them
+PROBES = int(os.environ.get("GGA_PROBES", 2))      # rounds in which the model tests its beliefs on the real pixels before the code is written (0 = off)
 PLAN_TOKENS = 700
 WRITES = {"n": 0, "system": False}
 
@@ -43,14 +45,14 @@ def shots_of(buf, idx):
 def thumbs_of(buf, idx, width=768):
     """The pictures the model looks at: shrunk with Lanczos (sharper than the default) and sharpened a little, since small sprites blur when shrunk.
     Only the model's copy: the code under test and the live policy read the real pixels."""
-    out = []
-    for i in idx:
-        im = _decode(buf[i][1])
-        k = min(1.0, width / max(im.size))
-        if k < 1.0:
-            im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
-        out.append(im.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2)))
-    return out
+    return [shrink(_decode(buf[i][1]), width) for i in idx]
+
+
+def shrink(im, width=768):
+    k = min(1.0, width / max(im.size))
+    if k < 1.0:
+        im = im.resize((max(1, round(im.width * k)), max(1, round(im.height * k))), Image.LANCZOS)
+    return im.filter(ImageFilter.UnsharpMask(radius=1.2, percent=60, threshold=2))
 
 
 def extract_code(reply):
@@ -92,25 +94,60 @@ def end_record(rec, outcome):
         pass
 
 
-def write_policy(text, buf):
+def probe_beliefs(brief, plan, pics, shots, rec):
+    """The model tests the plan's beliefs on the real pixels: up to PROBES rounds of (probe snippet -> printed numbers + pictures with its masks painted on), then the FACTS it can stand behind
+    and the beliefs it refuted. Returns that text ('' when it gave none)."""
+    history, cur, w, h = "", pics, shots[0]["w"], shots[0]["h"]
+    for k in range(PROBES + 1):
+        last = k == PROBES
+        msg = PROBE_Q.format(brief=brief, n=len(pics), plan=plan, w=w, h=h, k=w / max(1, pics[0].width),
+                             history=PROBE_HISTORY.format(history=history) if history else "", ask=PROBE_FINAL if last else PROBE_MORE)
+        t0, reply = time.time(), IO.ask_text(PROBE_SYSTEM, msg, cur, PLAN_TOKENS)
+        code = re.search(r"```(?:python)?\s*\n(.*?)(?:```|\Z)", reply, re.S)
+        entry = {"prompt": msg, "reply": reply, "code": code.group(1).strip() if code else None, "output": None, "secs": round(time.time() - t0, 1)}
+        rec["probes"].append(entry)
+        if code is None or last:
+            facts = re.sub(r"```.*?(```|\Z)", "", reply, flags=re.S).strip()
+            log("[probe] facts: " + facts.replace(chr(10), " | ")[:400])
+            return facts
+        entry["output"], marked = CP.run_probe(entry["code"], shots)
+        log(f"[probe {k + 1}] " + entry["output"].replace(chr(10), " | ")[:300])
+        history += f"Probe {k + 1}:" + chr(10) + "```python" + chr(10) + entry["code"] + chr(10) + "```" + chr(10) + "It printed:" + chr(10) + entry["output"] + chr(10)
+        cur = [shrink(Image.fromarray(a)) for _, a in marked] or pics
+    return ""
+
+
+def write_policy(text, buf, endings=()):
     """text: what the model is told (the game, its controls, the code that ran so far and how it did). buf: [(game seconds, jpeg bytes)] of the last 30 s of play.
+    endings: how the last runs ended, [{'note': text, 'jpegs': [jpeg bytes, oldest first]}], shown to the plan so it can say what went wrong.
     Returns (code, fn, corrections used). Raises ValueError when no version compiled and ran."""
     idx = pick(len(buf))
     pics, shots = thumbs_of(buf, idx), shots_of(buf, idx)
     times = ", ".join(f"{buf[i][0]:.0f}" for i in idx)
     plan_prompt = PLAN_Q.format(n=len(idx), times=times, brief=text)
+    end_pics = [shrink(_decode(j)) for e in endings for j in e["jpegs"]]
+    if end_pics:
+        plan_prompt += ENDS_Q.format(a=len(pics) + 1, b=len(pics) + len(end_pics), ends=" ".join(e["note"] for e in endings))
     rec = begin_record(pics, plan_prompt, text.split(chr(10) * 2)[0])
+    rec["probes"] = []
     plan = ""
     try:
         t0 = time.time()
-        plan = IO.ask_text("You look at game screenshots and think about how to play well.", plan_prompt, pics, PLAN_TOKENS)
+        plan = IO.ask_text("You look at game screenshots and think about how to play well.", plan_prompt, pics + end_pics, PLAN_TOKENS)
         if rec["spec"]:
             rec["spec"]["plan"] = plan
         rec["plan_secs"] = round(time.time() - t0, 1)
         log("[plan] " + plan.replace(chr(10), " | ")[:500])
     except Exception as e:
         log(f"[plan failed] {repr(e)[:120]}")
-    base = text + (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + plan if plan else "")
+    facts = ""
+    if PROBES > 0 and plan:
+        try:
+            facts = probe_beliefs(text.split(chr(10) * 2)[0], plan, pics, shots, rec)
+        except Exception as e:
+            log(f"[probe failed] {repr(e)[:160]}")
+    base = (text + (chr(10) * 2 + "PLAN (thought out before the code; follow it):" + chr(10) + plan if plan else "")
+            + (chr(10) * 2 + "FACTS CHECKED ON THE REAL PIXELS (probes on these pictures; use these colours and places, not the guesses of the plan where they differ):" + chr(10) + facts if facts else ""))
     msg = base + chr(10) * 2 + "Write policy(scene) now."
     best, problem, t_try = None, "no code", time.time()
     reply = IO.ask_model(WRITER_SYSTEM, msg, pics)

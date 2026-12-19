@@ -100,6 +100,7 @@ class Agent:
         self.gate_seen = None                  # the last answer of eligible() that was logged
         self.blocked_why, self.asked_t, self.status_t, self.policy_steps = None, 0.0, -1e9, 0     # last reason a due write did not start (logged on change), when the running write was asked, last status line, steps the policy played
         self.used_policy = False
+        self.endings = []                      # how the last runs the controller played ended: pictures from just before the end + the code's last keys and debug note (shown to the next write once)
         self.attempts, self.ops = [], collections.Counter()   # memory for the general agent: one record per finished attempt
         C.MEMORY = ""
 
@@ -245,6 +246,12 @@ class Agent:
         C.MEMORY = ("Earlier attempts in this game (survival time is the progress measure):" + chr(10) + chr(10).join(rows) + chr(10)
                     + f"Best so far: #{best['n']} ({best['secs']}s). Do more of what the best attempt did and change what the short attempts did.")
         log(f"[attempt] {who} survived {survived:.1f}s score={score}")
+        if self.used_policy and len(self.buf) >= 8:      # keep the moments before this end for the next write: it has to find out what killed the player
+            tail = list(self.buf)[-16:]
+            at = sorted({0, len(tail) // 3, 2 * len(tail) // 3, len(tail) - 1})
+            dbg = str(self.pstate.get("debug", "none"))[:160]
+            self.endings = (self.endings + [dict(secs=round(survived, 1), jpegs=[tail[i][1] for i in at],
+                                                 note=f"Run {len(self.attempts)} lived {survived:.0f} s; the code's last keys were: {'; '.join(list(self.cmds)[-5:]) or 'none'}; its debug note at the end: {dbg}.")])[-3:]
 
     # -- writing ----------------------------------------------------------------------------------------
     def _kpi(self):
@@ -265,6 +272,9 @@ class Agent:
         if self.code and self.cur is not None:
             text.append("The policy running now is:" + chr(10) + "```python" + chr(10) + self.code + chr(10) + "```")
             text.append("HOW IT DID: " + self._kpi() + (chr(10) + "Its last decisions: " + "; ".join(self.cmds) if self.cmds else ""))
+        if self.endings:
+            lived = ", ".join(f"{a['secs']:g} s" for a in self.attempts[-6:])
+            text.append(f"How long the last runs lived: {lived}. When several end at about the same second, one specific thing kills the player at that point: find out what it is from the pictures of the end, and make the code handle it.")
         if self.kind == "wake":
             text.append(f"The screen changed a lot at game time {self.wake_t:.0f} s (a new level, a menu, a death or another view); the general agent has played since. "
                         "The pictures below are from after the change. Check the code against them: does it still fit what is on the screen? Rewrite it if not.")
@@ -316,7 +326,8 @@ class Agent:
         self.kind, self.written_at, self.asked_t = kind, self.played_s, el
         FILES["el"], FILES["kind"] = el, self.kind
         log(f"[write] asked ({self.kind}) at {el:.0f} s with {len(self.buf)} recorded steps")
-        self.pending = self.pool.submit(W.write_policy, self._text(info), list(self.buf))
+        text, ends, self.endings = self._text(info), self.endings[-2:], []
+        self.pending = self.pool.submit(W.write_policy, text, list(self.buf), ends)
 
     def _poll(self):
         if self.pending is None or not self.pending.done():

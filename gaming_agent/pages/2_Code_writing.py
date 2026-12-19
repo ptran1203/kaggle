@@ -183,13 +183,21 @@ with tab2:
             cols = st.columns(len(sp["images"]))
             for k, (c, name) in enumerate(zip(cols, sp["images"])):
                 if name:
-                    c.image(draw_marks(Image.open(run / "policies" / name), sp["frames"][k], sp["screen"][0]), caption=f"test frame {k + 1}: cyan player, red hazards, yellow targets")
+                    said = next((l for t in reversed(w["tries"]) for l in (t.get("report") or "").splitlines() if l.startswith(f"picture {k + 1} ")), "")      # what the code decided on this picture
+                    c.image(str(run / "policies" / name), caption=f"picture {k + 1}, shown to the writer and used to test the code. Code said: {said or '(not tested)'}")
             with st.expander("what the model answered for each frame"):
                 for k, r in enumerate(sp.get("raws") or []):
                     st.text(f"frame {k + 1}:\n{r}")
             with st.expander("plan prompt"):
                 st.text(sp.get("plan_prompt") or "")
             st.text(sp["plan"] or "(no plan)")
+            for k, pr in enumerate(w.get("probes") or [], 1):
+                with st.expander(f"probe round {k}" + (" (answered with the facts)" if not pr.get("code") else "")):
+                    if pr.get("code"):
+                        st.code(pr["code"], language="python")
+                        st.text("it printed:\n" + str(pr.get("output")))
+                    else:
+                        st.text(pr.get("reply") or "")
         else:
             st.write("no spec for this write (older review path, spec off, or too few frames could be marked)")
         st.markdown("### 3. Prompt, reply, verdict, per try")

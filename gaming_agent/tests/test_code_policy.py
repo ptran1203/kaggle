@@ -16,6 +16,7 @@ import collections
 import tempfile
 from pathlib import Path
 _tmp = Path(tempfile.mkdtemp())
+W.PROBES = 0                          # the probe rounds have their own tests; the others count model calls without them
 AC.KIND = 'any'                       # most tests play the controller in a game whose coach says nothing about THREAT
 IO.LOG, IO.POLICY_DIR = _tmp / 'code_policies.log', _tmp / 'policies'          # the tests must not write into logs/
 RIGHT = "def policy(scene):\n    return ['ArrowRight']"
@@ -224,8 +225,8 @@ def _agent(policy_code=None, general=None):
 
 
 def _fake_write(written, code=RIGHT):
-    def write(text, buf):
-        written.append((text, buf))
+    def write(text, buf, endings=()):
+        written.append((text, buf, endings))
         return code, CK.compile_policy(code), 0
     return write
 
@@ -258,7 +259,7 @@ def test_the_general_agent_plays_the_first_30_s_then_the_written_policy_plays_an
         assert not written and ['ArrowRight'] not in first, 'nothing is written before 30 s of play'
         more = _run(agent, info, 140, 170)
         assert len(written) == 1, 'the first write comes after 30 s of play'
-        text, buf = written[0]
+        text, buf, _ends = written[0]
         assert 'Game: f' in text and 'Brief: Dodge.' in text and 'Controls: Arrows.' in text and 'Arrow keys move the ship' in text, text
         assert len(buf) >= 100 and isinstance(buf[0][1], bytes) and buf[-1][0] > buf[0][0], 'the writer gets about 30 s of recorded steps'
         assert ['Enter'] in more[:5] and more[-1] == ['ArrowRight'], 'the general agent plays until the policy is installed, then the policy plays'
@@ -303,7 +304,7 @@ def test_a_failed_write_leaves_the_general_agent_playing_and_stops_after_three_f
     old_w, old_every = W.write_policy, AC.POLICY_EVERY_S
     calls = []
 
-    def failing(text, buf):
+    def failing(text, buf, endings=()):
         calls.append(1)
         raise ValueError('did not compile')
     W.write_policy, AC.POLICY_EVERY_S = failing, 2.0
@@ -338,7 +339,7 @@ def test_a_big_scene_change_hands_the_game_to_the_general_agent_and_the_code_is_
 def test_a_failed_review_gives_the_game_back_to_the_old_policy():
     old_w, old_every = W.write_policy, AC.POLICY_EVERY_S
 
-    def failing(text, buf):
+    def failing(text, buf, endings=()):
         raise ValueError('did not compile')
     W.write_policy, AC.POLICY_EVERY_S = failing, 0.0
     try:
@@ -442,6 +443,94 @@ def test_a_menu_with_a_moving_background_is_not_playing_when_the_screen_record_s
         assert '[screen] not playing' in IO.LOG.read_text() and '[screen] playing' in IO.LOG.read_text()
     finally:
         AC.SCREENS, IO.screen_line = old
+
+
+# -- probes: the writer tests its beliefs on the pixels --------------------------------------------------
+def test_a_probe_prints_counts_paints_masks_and_reports_its_own_mistakes():
+    from lv import code_probe as CP
+    shots = W.shots_of(_buf(), W.pick(40))
+    text, marked = CP.run_probe("m = scenes[0].color_mask((235, 235, 235), (255, 255, 255))\nmark(1, m, 'white block')\nshow('real colour', scenes[0].rgb[190, 10].tolist())", shots)
+    assert 'mask white block on picture 1 is painted magenta' in text and 'pixels, centre' in text and 'real colour' in text, text
+    assert len(marked) == 1 and marked[0][0] == 1 and marked[0][1].shape == shots[0]['rgb'].shape
+    white = shots[0]['rgb'][..., 0] > 235
+    assert (marked[0][1][white] == (255, 0, 255)).all(), 'the selected pixels are painted magenta'
+    text, marked = CP.run_probe("mark(1, scenes[0].color_mask((1, 2, 3), (1, 2, 3)), 'nothing')", shots)
+    assert 'selected nothing' in text, text
+    text, marked = CP.run_probe("mark(1, scenes[0].small(4)[..., 0] > 5, 'small')", shots)
+    assert 'is smaller' in text and 'ERROR' in text and not marked, text
+    text, marked = CP.run_probe("import os", shots)
+    assert 'ERROR' in text, text
+    text, marked = CP.run_probe("x = 1", shots)
+    assert 'printed nothing' in text and marked == []
+
+
+def test_the_writer_probes_its_plan_then_writes_with_the_checked_facts():
+    W.PROBES = 2
+    try:
+        probe = "```python\nm = scenes[0].color_mask((235, 235, 235), (255, 255, 255))\nmark(1, m, 'block')\nshow(int(m.sum()))\n```"
+        calls, (code, fn, used) = _write([RIGHT], ['PLAN: the player is a dark square', 'First check:\n' + probe, 'FACTS: player | white block, 80x80 px | checked: mask selected 6400 px\nREFUTED: dark square', 'KEEP'])
+    finally:
+        W.PROBES = 0
+    assert code == RIGHT and len(calls['text']) == 4, 'plan, two probe rounds, one look at the test report'
+    first, second = calls['text'][1], calls['text'][2]
+    assert 'Check it on the real pixels' in first[1] and 'the player is a dark square' in first[1] and 'mark(i, mask, name)' in first[1]
+    assert 'Probe 1:' in second[1] and 'pixels, centre' in second[1] and 'Write ONE probe now' in second[1], 'the result of the probe goes into the next round'
+    assert len(second[2]) == 1 and len(calls['text'][0][2]) == W.PICTURES, 'the next round sees the one picture with the mask painted on it'
+    assert 'FACTS CHECKED ON THE REAL PIXELS' in calls['model'][0][1] and 'REFUTED: dark square' in calls['model'][0][1], 'the facts go to the code writer'
+    rec = _last_record()
+    assert len(rec['probes']) == 2 and rec['probes'][0]['code'] and 'pixels' in rec['probes'][0]['output'] and rec['probes'][1]['code'] is None
+
+
+def test_the_writer_goes_on_without_facts_when_a_probe_round_fails():
+    W.PROBES = 2
+    seen = []
+
+    def ask_text(system, question, image, n=200):
+        seen.append(question)
+        if 'Check it on the real pixels' in question:
+            raise RuntimeError('model down')
+        return 'plan' if len(seen) == 1 else 'KEEP'
+    old = IO.ask_model, IO.ask_text
+    IO.ask_model, IO.ask_text = (lambda system, text, image: RIGHT), ask_text
+    try:
+        code, fn, used = W.write_policy('Game: g\nBrief: b', _buf())
+    finally:
+        IO.ask_model, IO.ask_text = old
+        W.PROBES = 0
+    assert code == RIGHT and '[probe failed]' in IO.LOG.read_text()
+
+
+def test_a_run_that_ends_keeps_the_moments_before_the_end_for_the_next_write():
+    agent, info = _agent(RIGHT)
+    agent.buf.extend(_buf(20))
+    agent.used_policy = True
+    agent.cmds.extend(['hold ArrowRight', 'hold ArrowRight'])
+    agent.pstate['debug'] = 'player not found'
+    agent.alive_since = 0.0
+    agent.on_death(7.6)
+    assert len(agent.endings) == 1 and 2 <= len(agent.endings[0]['jpegs']) <= 4
+    note = agent.endings[0]['note']
+    assert 'lived 8 s' in note
+    assert 'hold ArrowRight' in note and 'player not found' in note, note
+    agent.on_death(7.6); agent.on_death(7.6); agent.on_death(7.6)
+    assert len(agent.endings) == 3, 'only the newest three are kept'
+    text = agent._text(info)
+    assert 'How long the last runs lived' in text and '7.6 s, 7.6 s' in text and 'one specific thing kills the player' in text, text
+
+
+def test_the_plan_sees_the_pictures_of_the_end_and_is_asked_why_it_ended():
+    ends = [{'note': 'Run 1 lived 8 s; the code\'s last keys were: none.', 'jpegs': [test_loop.frame(i) for i in range(3)]}]
+    old = IO.ask_model, IO.ask_text
+    seen = []
+    IO.ask_model = lambda system, text, image: RIGHT
+    IO.ask_text = lambda system, q, image, n=200: (seen.append((q, image)), 'WHY: it hit the wall' if len(seen) == 1 else 'KEEP')[1]
+    try:
+        W.write_policy('Game: g\nBrief: b', _buf(), ends)
+    finally:
+        IO.ask_model, IO.ask_text = old
+    q, images = seen[0]
+    assert len(images) == W.PICTURES + 3 and 'Pictures %d to %d are NOT from the current play' % (W.PICTURES + 1, W.PICTURES + 3) in q and 'WHY:' in q and 'Run 1 lived 8 s' in q
+    assert 'WHY: it hit the wall' in _last_record()['spec']['plan']
 
 
 def _fill_banks(agent, play_scene, stop_scene):

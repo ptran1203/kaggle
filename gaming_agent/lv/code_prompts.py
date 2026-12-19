@@ -40,3 +40,27 @@ PLAN_Q = ("These are {n} pictures of one browser game, taken over the last 30 se
 REVISE_Q = ("Your code was run on the {n} pictures above, in order, with the state kept between them (they are seconds apart, so a speed estimated from the state will not look right here). What it did:\n{report}\n"
             "{problem}If the decisions fit what each picture shows, answer exactly KEEP. Otherwise write the complete corrected function in a ```python block (you may change how it finds things or the rules). "
             "{left} correction(s) left after this one.")
+
+PROBE_SYSTEM = "You check beliefs about a game on its real pixels, with small Python snippets, before anything is written. You never write the control function here."
+
+PROBE_Q = """{brief}
+
+You looked at {n} pictures of this game and made this plan:
+{plan}
+
+The plan is a guess made from small pictures: colours, sizes and positions may be wrong. Check it on the real pixels before any code is written. The real screenshot is {w}x{h} pixels; the pictures you see were shrunk (and sharpened), so multiply a coordinate read from a picture by about {k:.1f}.
+A probe is a short Python snippet (numpy as np, cv2, no imports) that runs on the pictures. It has:
+  scenes: a list, scenes[0] is picture 1. Each has scene.rgb (h, w, 3 uint8; scene.rgb[y, x] is the real colour at a place), scene.color_mask(lo, hi), scene.centroid(mask), scene.small(step), scene.diff(k, step), scene.past_rgb(k), scene.w, scene.h
+  show(...): prints values for you to read
+  mark(i, mask, name): paints a boolean (h, w) mask on picture i and prints how many pixels it selected and where; you then see the marked pictures
+For each thing the plan names (the player, hazards, targets, a track or line, the arena), test your belief: read the real colour at a place where you saw it, make a colour mask from it, mark it, and look: does the mask select that thing and nothing else (not nothing, not half the screen)? Print counts for each picture, because a thing that is there in one picture may be absent in another.
+{history}{ask}"""
+
+PROBE_MORE = ("Write ONE probe now in a ```python block (it may check several things at once). If every belief in the plan is already checked and the numbers and marked pictures agree, write FACTS instead (format below).\n"
+              + "FACTS: one line per thing: name | how to find it in pixels (real colour range, size, where on the screen) | checked: what the probe showed. Then REFUTED: beliefs of the plan that the probes disproved. Under 150 words, no code.")
+PROBE_FINAL = ("No more probes. Write FACTS now: one line per thing: name | how to find it in pixels (real colour range, size, where on the screen) | checked: what the probe showed, or 'not checked'. "
+               "Then REFUTED: beliefs of the plan that the probes disproved. Under 150 words, no code.")
+PROBE_HISTORY = "Your probes so far, with what they printed (the pictures you see now have the masks painted on):\n{history}\n"
+
+ENDS_Q = ("\nPictures {a} to {b} are NOT from the current play: they show the moments before the last run(s) ended, oldest first (the last picture of each group is the final screen). {ends}\n"
+          "Add one more line to your answer: WHY: what ended the run, what the running code believed or did at that moment (its keys and debug note), and which belief or rule has to change.")
