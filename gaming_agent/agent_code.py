@@ -206,7 +206,7 @@ class Agent:
         menu / death / settings screens, not above 0.7 of the usual jump that led to them. Always between WAKE_MIN and WAKE_MAX."""
         h = sorted(self.changes)
         p95 = h[int(0.95 * (len(h) - 1))] if len(h) >= 30 else 0.0
-        thr = min(WAKE_MAX, max(WAKE_MIN, 2.5 * p95))
+        thr = min(WAKE_MAX, max(WAKE_MIN, 2.5 * p95)) if len(h) >= 30 else WAKE_MAX      # until the game's own level is known only a huge jump wakes the policy
         if self.stop_changes:
             s = sorted(self.stop_changes)
             thr = min(thr, max(WAKE_MIN, 2 * p95, 0.7 * s[len(s) // 2]))
@@ -373,8 +373,7 @@ class Agent:
         self._poll()
         self._status(el, alive)
         if alive:
-            if self.policy is not None and not self.suspended:
-                self.changes.append(self.big_change)
+            self.changes.append(self.big_change)            # learned from every playing step (the first 30 s too), whoever plays
             self._wake(el)
             self.buf.append((el, obs.image))
             self.played_s += dt

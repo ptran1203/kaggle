@@ -352,7 +352,7 @@ def test_a_failed_review_gives_the_game_back_to_the_old_policy():
 
 def test_the_scene_change_threshold_comes_from_the_games_own_screens():
     agent, info = _agent(RIGHT)
-    assert agent.wake_threshold() == AC.WAKE_MIN, 'no data: the lowest threshold'
+    assert agent.wake_threshold() == AC.WAKE_MAX, 'no data yet: only a huge jump wakes the policy, never the lowest threshold'
     agent.changes.extend([0.01] * 100)
     assert agent.wake_threshold() == AC.WAKE_MIN, 'a quiet screen'
     agent.changes.clear(); agent.changes.extend([0.1] * 100)
@@ -361,6 +361,21 @@ def test_the_scene_change_threshold_comes_from_the_games_own_screens():
     assert abs(agent.wake_threshold() - 0.2) < 1e-9, 'menus and death screens were seen after jumps of 0.2: do not ask for more than that'
     agent.changes.clear(); agent.changes.extend([0.3] * 100)
     assert agent.wake_threshold() == AC.WAKE_MAX, 'never above the cap'
+
+
+def test_a_fresh_policy_is_not_woken_by_an_ordinary_jump_before_the_games_change_level_is_known():
+    agent, info = _agent(RIGHT)
+    agent.alive_since = 0.0
+    agent.big_change = 0.2                       # above the lowest threshold, below the cap
+    agent._wake(10.0)
+    assert not agent.suspended, 'only 0 samples of what this game does: a 20% jump is not yet a scene change'
+    agent.big_change = 0.6
+    agent._wake(10.0)
+    assert agent.suspended
+    agent2, info = _agent(RIGHT)
+    agent2.pstate.clear()
+    _run(agent2, info, 0, 40)                    # the changes are learned from every playing step, before and after the first policy
+    assert len(agent2.changes) >= 30, len(agent2.changes)
 
 
 def test_a_scene_change_followed_by_a_death_screen_is_remembered_as_a_labelled_jump():
