@@ -209,6 +209,22 @@ def live_stats(out):
         return ""
 
 
+CONTROLLER_TAGS = ("[controller]", "[write]", "[match]", "[policy", "[new policy", "[wake]", "[restart]")      # the controller's own lines in code_policies.log
+
+
+def live_controller(out):
+    """The newest controller status line and the newest line about writing / matching / errors, from code_policies.log in the run folder; says so when there is no log (the controller did not run)."""
+    try:
+        lines = [l.strip() for l in (Path(out) / "code_policies.log").read_text(encoding="utf8", errors="replace").splitlines() if l.startswith(CONTROLLER_TAGS)]
+    except OSError:
+        return ["  controller: no code_policies.log yet (the controller code has not logged anything)"]
+    if not lines:
+        return ["  controller: log is empty"]
+    status = next((l for l in reversed(lines) if l.startswith("[controller] status")), None)
+    other = next((l for l in reversed(lines) if not l.startswith("[controller] status")), None)
+    return ["  " + l[:260] for l in (status, other) if l]
+
+
 def live(proc, out, title, timeout_s, show=False):
     """Without show: one text line every 30 s. With show: refresh one picture about once a second (the newest frame)."""
     if not show:
@@ -218,6 +234,8 @@ def live(proc, out, title, timeout_s, show=False):
             if int(time.time() - t0) % 30 == 0:
                 n = len(list((out / "frames").glob("*.jpg"))) if (out / "frames").exists() else 0
                 print(f"{title}: {time.time() - t0:5.0f}s" + (f", {n} frames" if (out / "frames").exists() else "") + live_stats(out), flush=True)
+                for l in live_controller(out):
+                    print(l, flush=True)
                 time.sleep(1.0)
         if proc.poll() is None:
             proc.kill()

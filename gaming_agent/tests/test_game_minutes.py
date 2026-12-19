@@ -12,6 +12,16 @@ def test_minutes_win_unless_it_is_the_rerun():
     assert exp_run.game_minutes(many, True) == 10 and exp_run.game_minutes({"games": [], "minutes": 1}, True) == 10
 
 
+def test_the_progress_shows_the_controller_status_and_says_when_there_is_no_controller_log():
+    import tempfile
+    from pathlib import Path
+    d = Path(tempfile.mkdtemp())
+    assert 'no code_policies.log' in exp_run.live_controller(d)[0]
+    (d / "code_policies.log").write_text("noise\n[controller] status at 30 s: policy=no\n[write] asked (first) at 31 s\n[controller] status at 60 s: policy=yes, game running=True\n[match] looks like play\n")
+    out = exp_run.live_controller(d)
+    assert len(out) == 2 and 'status at 60 s' in out[0] and '[match]' in out[1], out
+
+
 def test_the_progress_line_shows_decisions_per_second_by_mode():
     import json, tempfile
     from pathlib import Path
@@ -32,3 +42,4 @@ def test_the_progress_line_shows_decisions_per_second_by_mode():
 if __name__ == "__main__":
     test_minutes_win_unless_it_is_the_rerun(); print("ok   test_minutes_win_unless_it_is_the_rerun")
     test_the_progress_line_shows_decisions_per_second_by_mode(); print("ok   test_the_progress_line_shows_decisions_per_second_by_mode")
+    test_the_progress_shows_the_controller_status_and_says_when_there_is_no_controller_log(); print("ok   test_the_progress_shows_the_controller_status_and_says_when_there_is_no_controller_log")
