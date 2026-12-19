@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFilter
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
@@ -34,6 +34,8 @@ FRAMES_MIN = 15           # a write needs at least this many recorded steps
 BUFFER_STEPS = 160        # about 30 s of steps (0.2 s each) are kept as jpeg bytes for the writer
 KIND = os.environ.get("GGA_CODE_KIND", "hostile")   # where the written controller may play: 'hostile' = only games the coach calls hostile real-time (standing still gets you hurt) ; 'any' = every game
 SCREENS = os.environ.get("GGA_SCREENS", "1") == "1"   # a background call sorts the screen (playing / menu / death / settings / dialog) into screens.jsonl: it also stops the alive check on a menu with a moving background
+TRACE_MAX, TRACE_FRAMES = 400, 80          # notes / pictures kept per game in policy_trace/ (what the policy did, for review after the run)
+TRACE_SAMPLE_EVERY, TRACE_SPECIAL, TRACE_NOTES_FIRST = 50, 5, 20    # one sample every N policy steps; first N errors / hand-offs kept; first N scene.log notes kept, later ones only on sample steps
 MATCH_BANK = 40          # ledger pictures kept per class (playing / not playing)
 MATCH_MIN_BANK = 3       # pictures needed in each class before matching decides
 MATCH_RATIO = 0.8        # a class must be this much closer (distance ratio) than the other to decide
@@ -68,6 +70,30 @@ class Handoff(Exception):
     """The policy asked for help (returned 'handoff')."""
 
 
+TRACE_COLOURS = [(255, 0, 255), (0, 255, 255), (80, 255, 0), (255, 60, 60), (255, 200, 0), (120, 120, 255)]
+
+
+def painted(img, items):
+    """The picture (640x400) with each (label, mask) painted in its own colour and a legend with the pixel counts below it. Small masks are thickened so they stay visible."""
+    base = np.array(img.convert("RGB").resize((640, 400)))
+    lines = []
+    for i, (label, m) in enumerate(items[:6]):
+        m = np.asarray(m, dtype=bool)
+        n = int(m.sum())
+        lines.append((f"{label[:70]}: {n} px" + ("  EMPTY" if not n else ""), TRACE_COLOURS[i]))
+        if n:
+            small = np.array(Image.fromarray(m.astype(np.uint8) * 255).resize((640, 400), Image.NEAREST)) > 0
+            if small.sum() < 0.02 * small.size:
+                small = np.array(Image.fromarray(small.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(7))) > 0
+            base[small] = TRACE_COLOURS[i]
+    out = Image.new("RGB", (640, 400 + 14 * len(lines)), (25, 25, 25))
+    out.paste(Image.fromarray(base), (0, 0))
+    d = ImageDraw.Draw(out)
+    for i, (t, c) in enumerate(lines):
+        d.text((4, 402 + 14 * i), t, fill=c)
+    return out
+
+
 class Agent:
     def __init__(self):
         self.base = BaseAgent()
@@ -96,6 +122,7 @@ class Agent:
         self.screen_stop = False               # the ledger says the game is not running (menu, death, settings, dialog)
         self.restart_tries, self.restart_t, self.restarts = 0, -1e9, 0     # scripted restarts: presses since the screen last moved, time of the last one, total
         self.pstate = {}                       # scene.state of the running policy
+        self.trace_n, self.trace_frames, self.trace_notes, self.handoffs = 0, 0, 0, 0      # records / pictures / explicit scene.log notes kept in policy_trace/ so far
         self.cmds = collections.deque(maxlen=8)      # the last inputs played
         self.gate_latched = None               # eligible()'s first real answer, kept for the whole game
         self.gate_seen = None                  # the last answer of eligible() that was logged
@@ -122,6 +149,33 @@ class Agent:
             self.gate_seen = ok
             log(f"[controller] {'on' if ok else 'off'}: coach says THREAT {str(gm.get('THREAT'))[:60]!r}, pace {pace}")
         return ok
+
+    def _note_policy(self, el, img, why, text, frame, scene=None, masks=None):
+        """Keep a note (and the picture) of what the running policy did, in policy_trace/ next to the logs, so a run can be reviewed later: why is "sample" (every Nth step),
+        "error", "handoff" or "policy" (scene.log from the policy's own code, thinned out). A kept picture has the masks of this step painted on it (every scene.color_mask call, plus the masks=
+        the policy passed to scene.log) with the pixel counts written under it. Never raises."""
+        try:
+            if self.trace_n >= TRACE_MAX:
+                return
+            if why == "policy":
+                self.trace_notes += 1
+                if self.trace_notes > TRACE_NOTES_FIRST and self.policy_steps % TRACE_SAMPLE_EVERY:
+                    return
+            d = IO.LOG.parent / "policy_trace"
+            d.mkdir(exist_ok=True)
+            rec = {"t": round(el, 1), "step": self.policy_steps, "why": why, "policy": getattr(self.files.get(self.code), "name", None), "text": text, "last_cmd": self.cmds[-1] if self.cmds else None}
+            if frame and self.trace_frames < TRACE_FRAMES:
+                name = f"{self.trace_n:04d}.jpg"
+                items = (scene.seen_masks() if scene is not None else []) + list((masks or {}).items())
+                painted(img, items).save(d / name, quality=80)
+                rec["masks"] = [f"{label}: {int(np.asarray(m).sum())} px" for label, m in items[:12]]
+                rec["frame"] = name
+                self.trace_frames += 1
+            self.trace_n += 1
+            with (d / "trace.jsonl").open("a", encoding="utf8") as f:
+                f.write(json.dumps(rec) + "\n")
+        except Exception:
+            pass
 
     # -- is the game running? ---------------------------------------------------------------------------
     def _screen_stops(self, el):
@@ -399,14 +453,18 @@ class Agent:
             try:
                 self.pstate.pop("debug", None)
                 w, h = img.size
-                out = self.policy(PA.PixelView(PA.PolicyScene(w, h, [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate,
-                                                              past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None)))
+                scene = PA.PolicyScene(w, h, [], el - self.alive_since, rgb=lambda: np.asarray(img, dtype=np.uint8), state=self.pstate,
+                                       past=lambda k, fr=self.prev_frames: np.asarray(fr[-k], dtype=np.uint8) if len(fr) >= k else None,
+                                       sink=lambda text, fr, masks, el=el, img=img: self._note_policy(el, img, "policy", text, fr, scene, masks))
+                out = self.policy(PA.PixelView(scene))
                 ho = handoff_reason(out)
                 if ho is not None:
                     raise Handoff(ho)
                 keys, buttons, aim = parse_out(out, w, h)
                 self.used_policy = True
                 self.policy_steps += 1
+                if self.policy_steps % TRACE_SAMPLE_EVERY == 1:
+                    self._note_policy(el, img, "sample", f"keys {keys + buttons}" + (f" aim {aim}" if aim else "") + f"; debug {str(self.pstate.get('debug', 'none'))[:150]}", True, scene)
                 pressed = keys + [b.title() + "Mouse" for b in buttons]
                 self.cur["steps"] += 1; self.cur["idle"] += 0 if (keys or buttons or aim) else 1; self.cur["outs"][tuple(pressed)] += 1
                 cmd = "hold " + "+".join(pressed) + (f" @{aim[0]},{aim[1]}" if aim else "") if (keys or buttons or aim) else "none"
@@ -418,10 +476,14 @@ class Agent:
                 a = Action("sequence", {"steps": [step]})
                 a.meta = {"arm": "code", "mode": "code", "cmd": cmd, "notes": (self.code or "")[:300], "reply": "", "frozen": 0, "policy": getattr(self.files.get(self.code), "name", None)}
                 return a
-            except Handoff:
-                pass                                            # this step goes to the general agent
+            except Handoff as e:
+                self.handoffs += 1
+                if self.handoffs <= TRACE_SPECIAL:
+                    self._note_policy(el, img, "handoff", str(e), True, scene)         # this step goes to the general agent
             except Exception as e:
                 self.errors += 1
+                if self.errors <= TRACE_SPECIAL:
+                    self._note_policy(el, img, "error", repr(e)[:250], True, scene)
                 if self.errors <= 5 or self.errors % 50 == 0:
                     log(f"[policy error #{self.errors}] the policy raised on a live frame, that step went to the general agent: {repr(e)[:200]}")
         a = self.base.step(obs, tools)

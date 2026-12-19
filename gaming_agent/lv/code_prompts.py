@@ -13,6 +13,7 @@ def policy(scene):
     # scene.centroid(mask, rows=None): (x, y, count) of a mask, or None when it is empty
     # np (numpy) and cv2 (OpenCV: inRange, connectedComponentsWithStats, findContours, matchTemplate, morphologyEx, resize ...) are available; nothing else, no imports
     # scene.state['debug'] = anything short: shown to you next to the output when the code is tested on recorded pictures (use it to see what the code found)
+    # scene.log('text', frame=True, masks={'name': mask}): keeps a note and this picture (with every color_mask result and your masks painted on it) in the run's review folder; use it when something unexpected happens, e.g. the player was not found
     # return: keys, or (keys, aim)
     #   keys: list of keys to HOLD for the next 0.2 s, e.g. ['ArrowLeft'] or ['ArrowRight', 'ArrowUp'] or [] for none.
     #         Allowed: ArrowLeft ArrowRight ArrowUp ArrowDown Space Enter Shift Control, single letters a-z, and 'Mouse' (hold the left mouse button) or 'RightMouse'

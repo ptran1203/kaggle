@@ -423,6 +423,35 @@ def test_a_policy_that_raises_or_hands_over_leaves_that_step_to_the_general_agen
     assert all(k == ['Enter'] for k in _run(agent, info, 0, 30))
 
 
+def test_a_policy_can_leave_notes_and_pictures_and_errors_are_kept_for_review():
+    import shutil
+    d = IO.LOG.parent / 'policy_trace'
+    shutil.rmtree(d, ignore_errors=True)
+    agent, info = _agent("def policy(scene):\n    scene.log('found nothing', frame=True)\n    return ['ArrowRight']")
+    _run(agent, info, 0, 40)
+    recs = [json.loads(l) for l in (d / 'trace.jsonl').read_text().splitlines()]
+    assert any(r['why'] == 'policy' and r['text'] == 'found nothing' and r['frame'] for r in recs), recs[:3]
+    assert any(r['why'] == 'sample' for r in recs), 'the first policy step is sampled'
+    assert all((d / r['frame']).exists() for r in recs if 'frame' in r)
+    agent, info = _agent("def policy(scene):\n    m = scene.color_mask((0, 0, 0), (255, 255, 255))\n    scene.log('all', frame=True, masks={'mine': m})\n    return []")
+    shutil.rmtree(d, ignore_errors=True)
+    _run(agent, info, 0, 20)
+    r = [json.loads(l) for l in (d / 'trace.jsonl').read_text().splitlines()][0]
+    assert r['masks'][0].startswith('color_mask (0, 0, 0)') and r['masks'][1].startswith('mine') and r['masks'][0].endswith('px') and not r['masks'][0].endswith(': 0 px'), r
+    pic = Image.open(d / r['frame']).convert('RGB')
+    assert pic.size[0] == 640 and pic.size[1] > 400 and pic.getpixel((10, 10)) == AC.TRACE_COLOURS[1], 'the picture is painted with the mask'
+    shutil.rmtree(d, ignore_errors=True)
+    assert agent.trace_frames <= AC.TRACE_FRAMES and agent.trace_n <= AC.TRACE_MAX
+    shutil.rmtree(d, ignore_errors=True)
+    agent, info = _agent("def policy(scene):\n    return 1 / 0")
+    _run(agent, info, 0, 30)
+    recs = [json.loads(l) for l in (d / 'trace.jsonl').read_text().splitlines()]
+    assert [r['why'] for r in recs] == ['error'] * AC.TRACE_SPECIAL and 'division by zero' in recs[0]['text'] and recs[0]['frame']
+    from lv import policy_api as PA
+    scene = PA.PolicyScene(4, 4, [], rgb=None)
+    PA.PixelView(scene).log('no sink is fine')                      # a note with nowhere to go does nothing and does not raise
+
+
 def test_the_screen_ledger_is_one_background_job_at_a_time():
     import shutil
     from lv import judge as J

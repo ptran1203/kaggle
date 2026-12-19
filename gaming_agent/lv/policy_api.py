@@ -83,8 +83,10 @@ def cv2_for_policy():
 
 
 class PolicyScene:
-    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None, past=None, lib=None):
+    def __init__(self, w, h, blobs, t=0.0, rgb=None, state=None, past=None, lib=None, sink=None):
         self.w, self.h, self.blobs, self.t = w, h, blobs, t
+        self._sink = sink                                # sink(text, with_frame, masks): where scene.log goes (the live agent keeps it for later review); None = nowhere
+        self._seen = []                                  # (lo, hi, mask) of the first color_mask calls of this step, kept only when there is a sink: they are painted on the saved picture
         self._lib = lib
         self.rgb_s = 0.0                                 # seconds spent building the frame (the self-check does not count it against the policy)
         self._rgb_src, self._rgb = rgb, None            # rgb: an array, or a function that makes it (built only when a policy reads scene.rgb)
@@ -101,6 +103,18 @@ class PolicyScene:
             self._rgb.flags.writeable = False
             self.rgb_s = time.perf_counter() - t0
         return self._rgb
+
+    def seen_masks(self):
+        return [(f"color_mask {lo}..{hi}", m) for lo, hi, m in self._seen]
+
+    def log(self, text, frame=False, masks=None):
+        """Leave a note for later review (kept in the run folder, sampled so it cannot flood). frame=True also keeps this picture with what every scene.color_mask call
+        of this step selected painted on it; masks={'name': mask} paints masks you built yourself too. Never raises."""
+        if self._sink is not None:
+            try:
+                self._sink(str(text)[:300], bool(frame), dict(masks) if masks else None)
+            except Exception:
+                pass
 
     def past_rgb(self, k=1):
         if self._past is None or not (1 <= int(k) <= 4):
@@ -295,6 +309,8 @@ class PolicyScene:
         m = (a[..., 0] >= lo[0]) & (a[..., 0] <= hi[0])               # channel by channel: about three times faster than comparing the whole array
         m &= (a[..., 1] >= lo[1]) & (a[..., 1] <= hi[1])
         m &= (a[..., 2] >= lo[2]) & (a[..., 2] <= hi[2])
+        if self._sink is not None and len(self._seen) < 8:
+            self._seen.append((tuple(lo), tuple(hi), m))
         return m
 
     def centroid(self, mask, rows=None):
@@ -453,7 +469,7 @@ class ObjectLibrary:
 
 class PixelView:
     """The scene as a pixel-only policy sees it: the picture and a few functions over it, nothing that finds or tracks objects (those stay in PolicyScene, hidden)."""
-    _OK = frozenset(("w", "h", "t", "state", "rgb", "past_rgb", "diff", "small", "color_at", "color_mask", "centroid"))
+    _OK = frozenset(("w", "h", "t", "state", "rgb", "past_rgb", "diff", "small", "color_at", "color_mask", "centroid", "log"))
 
     def __init__(self, scene):
         object.__setattr__(self, "_scene", scene)
