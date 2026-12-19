@@ -1,6 +1,7 @@
 """Offline tests of agent_code.py (the model writes a control policy from the last 30 s of play) and lv/code_write.py.
 Run from gaming_agent/:  python tests/test_code_policy.py"""
 import io, json, os
+import numpy as np
 import sys
 import types
 
@@ -166,6 +167,7 @@ def test_a_good_first_code_is_kept_after_one_look_at_what_it_decided():
     assert len(calls['model']) == 1 and len(calls['text']) == 2, 'one code call, the plan, one look at the test report'
     plan_q, revise = calls['text'][0][1], calls['text'][1][1]
     assert 'Controls: arrows' in plan_q and 'ACTIONS' in plan_q and len(calls['text'][0][2]) == W.PICTURES, 'the controls go to the plan and the model sees the pictures'
+    assert 'numbered' in plan_q and 'picture 1:' in plan_q and 'real ' in plan_q, 'the plan is given the measured objects of every picture'
     assert 'PLAN' in calls['model'][0][1] and 'dodge' in calls['model'][0][1] and 'picture 1' in revise and 'KEEP' in revise
     rec = _last_record()
     assert rec['outcome'] == 'accepted' and len(rec['tries']) == 1 and rec['tries'][0]['problem'] is None and 'dodge' in rec['spec']['plan']
@@ -442,6 +444,7 @@ def test_a_policy_can_leave_notes_and_pictures_and_errors_are_kept_for_review():
     assert pic.size[0] == 640 and pic.size[1] > 400 and pic.getpixel((10, 10)) == AC.TRACE_COLOURS[1], 'the picture is painted with the mask'
     shutil.rmtree(d, ignore_errors=True)
     assert agent.trace_frames <= AC.TRACE_FRAMES and agent.trace_n <= AC.TRACE_MAX
+    assert all('objects' in r for r in recs if 'frame' in r), 'a kept picture comes with the numbered objects'
     shutil.rmtree(d, ignore_errors=True)
     agent, info = _agent("def policy(scene):\n    return 1 / 0")
     _run(agent, info, 0, 30)
@@ -450,6 +453,25 @@ def test_a_policy_can_leave_notes_and_pictures_and_errors_are_kept_for_review():
     from lv import policy_api as PA
     scene = PA.PolicyScene(4, 4, [], rgb=None)
     PA.PixelView(scene).log('no sink is fine')                      # a note with nowhere to go does nothing and does not raise
+
+
+def test_objects_are_numbered_with_size_colour_and_whether_they_moved():
+    from lv import objects as OBJ
+    def frame(blue_x, orange_y):
+        a = np.full((400, 640, 3), (250, 230, 200), np.uint8)
+        a[300:312, blue_x:blue_x + 12] = (20, 140, 250)               # a big blue square
+        a[120:125, 100:105] = (20, 140, 250)                           # a small blue one
+        a[orange_y:orange_y + 8, 200:208] = (250, 160, 10)
+        return a
+    first, second = OBJ.find(frame(300, 100)), OBJ.find(frame(300, 140))
+    assert len(first) == 3, first
+    OBJ.link(second, first, 640)
+    by = {(o['w'], o['colour'][2]): o for o in second}
+    assert by[(12, 250)]['move'] == 'stays' and by[(5, 250)]['move'] == 'stays' and by[(8, 10)]['move'] == 'moved +0,+40', [OBJ.line(o) for o in second]
+    big = [o for o in second if o['w'] == 12][0]
+    assert big['colour'] == (20, 140, 250) and (big['cx'], big['cy']) == (305, 305) and 'stays' in OBJ.line(big)
+    assert OBJ.draw(Image.fromarray(frame(300, 100)), first, 1).size == (640, 400)
+    assert 'picture 2:' in OBJ.table([first, second])
 
 
 def test_the_screen_ledger_is_one_background_job_at_a_time():

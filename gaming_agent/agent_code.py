@@ -23,6 +23,7 @@ from gga.protocol import Action  # noqa: E402
 from lv import code_io as IO  # noqa: E402   (model calls and the run folder; tests patch them there)
 from lv import code_write as W  # noqa: E402  (the policy writer)
 from lv import core as C  # noqa: E402
+from lv import objects as OBJ  # noqa: E402
 from lv import judge as J  # noqa: E402   (the background helper thread: the screen ledger runs on it)
 from lv import policy_api as PA  # noqa: E402
 from lv.code_check import handoff_reason, parse_out  # noqa: E402
@@ -73,8 +74,9 @@ class Handoff(Exception):
 TRACE_COLOURS = [(255, 0, 255), (0, 255, 255), (80, 255, 0), (255, 60, 60), (255, 200, 0), (120, 120, 255)]
 
 
-def painted(img, items):
-    """The picture (640x400) with each (label, mask) painted in its own colour and a legend with the pixel counts below it. Small masks are thickened so they stay visible."""
+def painted(img, items, objs=None):
+    """The picture (640x400) with each (label, mask) painted in its own colour and a legend with the pixel counts below it, and the numbered objects (lv/objects.py) boxed.
+    Small masks are thickened so they stay visible."""
     base = np.array(img.convert("RGB").resize((640, 400)))
     lines = []
     for i, (label, m) in enumerate(items[:6]):
@@ -87,7 +89,7 @@ def painted(img, items):
                 small = np.array(Image.fromarray(small.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(7))) > 0
             base[small] = TRACE_COLOURS[i]
     out = Image.new("RGB", (640, 400 + 14 * len(lines)), (25, 25, 25))
-    out.paste(Image.fromarray(base), (0, 0))
+    out.paste(OBJ.draw(Image.fromarray(base), objs, 1) if objs else Image.fromarray(base), (0, 0))
     d = ImageDraw.Draw(out)
     for i, (t, c) in enumerate(lines):
         d.text((4, 402 + 14 * i), t, fill=c)
@@ -150,6 +152,14 @@ class Agent:
             log(f"[controller] {'on' if ok else 'off'}: coach says THREAT {str(gm.get('THREAT'))[:60]!r}, pace {pace}")
         return ok
 
+    def _objects_of(self, img):
+        """Numbered objects of the (640x400) picture, with whether each stays or moved since the previous step's frame."""
+        objs = OBJ.find(np.array(img.convert("RGB").resize((640, 400))))
+        if self.prev_frames:
+            prev = OBJ.find(np.array(Image.fromarray(np.asarray(self.prev_frames[-1], dtype=np.uint8)).resize((640, 400))))
+            OBJ.link(objs, prev, 640)
+        return objs
+
     def _note_policy(self, el, img, why, text, frame, scene=None, masks=None):
         """Keep a note (and the picture) of what the running policy did, in policy_trace/ next to the logs, so a run can be reviewed later: why is "sample" (every Nth step),
         "error", "handoff" or "policy" (scene.log from the policy's own code, thinned out). A kept picture has the masks of this step painted on it (every scene.color_mask call, plus the masks=
@@ -167,7 +177,9 @@ class Agent:
             if frame and self.trace_frames < TRACE_FRAMES:
                 name = f"{self.trace_n:04d}.jpg"
                 items = (scene.seen_masks() if scene is not None else []) + list((masks or {}).items())
-                painted(img, items).save(d / name, quality=80)
+                objs = self._objects_of(img)
+                painted(img, items, objs).save(d / name, quality=80)
+                rec["objects"] = [OBJ.line(o) for o in objs]      # positions and sizes in pixels of the 640x400 picture
                 rec["masks"] = [f"{label}: {int(np.asarray(m).sum())} px" for label, m in items[:12]]
                 rec["frame"] = name
                 self.trace_frames += 1

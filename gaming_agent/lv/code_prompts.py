@@ -38,6 +38,9 @@ PLAN_Q = ("These are {n} pictures of one browser game, taken over the last 30 se
           "OBJECTS: the player, the hazards and the targets, each with how to tell it apart in pixels (colour, size, shape, whether it moves).\n"
           "ACTIONS: which of the allowed keys or mouse actions to use, and when.\n"
           "Keep the whole answer under 200 words and finish every section.")
+OBJ_Q = ("\nIn these pictures every object found by colour and size is boxed in yellow and numbered (numbers are local to each picture). Here is what was measured, in pixels of the real {w}x{h} frame "
+         "(position of the centre, width x height, mean colour, and whether a look-alike of the same size was in the same place in the previous picture: 'stays', 'moved dx,dy' or 'new'):\n{table}\n"
+         "In OBJECTS, name the player, the hazards and the targets by these numbers and give each one's colour, size and movement from the table, so that two objects of the same colour can be told apart.")
 REVISE_Q = ("Your code was run on the {n} pictures above, in order, with the state kept between them (they are seconds apart, so a speed estimated from the state will not look right here). What it did:\n{report}\n"
             "{problem}If the decisions fit what each picture shows, answer exactly KEEP. Otherwise write the complete corrected function in a ```python block (you may change how it finds things or the rules). "
             "{left} correction(s) left after this one.")

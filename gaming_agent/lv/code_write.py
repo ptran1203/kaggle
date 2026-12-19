@@ -13,7 +13,8 @@ from lv import code_io as IO
 from lv.code_check import compile_policy, run_on_pictures
 from lv.code_io import FILES, log, save_policy
 from lv import code_probe as CP
-from lv.code_prompts import ENDS_Q, PLAN_Q, PROBE_FINAL, PROBE_HISTORY, PROBE_MORE, PROBE_Q, PROBE_SYSTEM, REVISE_Q, WRITER_SYSTEM
+from lv import objects as OBJ
+from lv.code_prompts import ENDS_Q, OBJ_Q, PLAN_Q, PROBE_FINAL, PROBE_HISTORY, PROBE_MORE, PROBE_Q, PROBE_SYSTEM, REVISE_Q, WRITER_SYSTEM
 
 ADJUSTS = int(os.environ.get("GGA_ADJUSTS", 3))     # corrections after the first code (each one sees what the code decided on the pictures)
 PICTURES = max(1, int(os.environ.get("GGA_PICTURES", 6)))   # pictures taken from the last 30 s: the model looks at them (every call of a write) and the code is tested on them
@@ -125,15 +126,25 @@ def write_policy(text, buf, endings=()):
     pics, shots = thumbs_of(buf, idx), shots_of(buf, idx)
     times = ", ".join(f"{buf[i][0]:.0f}" for i in idx)
     plan_prompt = PLAN_Q.format(n=len(idx), times=times, brief=text)
+    plan_pics = pics
+    try:
+        frames = [np.asarray(_decode(buf[i][1])) for i in idx]
+        per = []
+        for fr in frames:
+            per.append(OBJ.link(OBJ.find(fr), per[-1] if per else None, fr.shape[1]))
+        plan_pics = [OBJ.draw(p, o, p.width / fr.shape[1]) for p, o, fr in zip(pics, per, frames)]
+        plan_prompt += OBJ_Q.format(w=frames[0].shape[1], h=frames[0].shape[0], table=OBJ.table(per))
+    except Exception as e:
+        log(f"[objects failed] {repr(e)[:120]}")
     end_pics = [shrink(_decode(j)) for e in endings for j in e["jpegs"]]
     if end_pics:
         plan_prompt += ENDS_Q.format(a=len(pics) + 1, b=len(pics) + len(end_pics), ends=" ".join(e["note"] for e in endings))
-    rec = begin_record(pics, plan_prompt, text.split(chr(10) * 2)[0])
+    rec = begin_record(plan_pics, plan_prompt, text.split(chr(10) * 2)[0])
     rec["probes"] = []
     plan = ""
     try:
         t0 = time.time()
-        plan = IO.ask_text("You look at game screenshots and think about how to play well.", plan_prompt, pics + end_pics, PLAN_TOKENS)
+        plan = IO.ask_text("You look at game screenshots and think about how to play well.", plan_prompt, plan_pics + end_pics, PLAN_TOKENS)
         if rec["spec"]:
             rec["spec"]["plan"] = plan
         rec["plan_secs"] = round(time.time() - t0, 1)
